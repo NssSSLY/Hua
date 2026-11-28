@@ -306,9 +306,24 @@ bool values_equal(const Value& a,const Value& b,const SourceSpan& s,unsigned dep
     if(auto p=hua::get_if<DequeValue>(&a.data)){const auto& q=hua::get<DequeValue>(b.data);if(p->data==q.data)return true;
         const auto& x=p->data->values;const auto& y=q.data->values;if(x.size()!=y.size())return false;
         for(std::size_t i=0;i<x.size();++i)if(!values_equal(x[i],y[i],s,depth+1))return false;return true;}
-    if(auto p=hua::get_if<ListValue>(&a.data)){const auto& q=hua::get<ListValue>(b.data);if(p->data==q.data)return true;
-        const auto& x=p->data->values;const auto& y=q.data->values;if(x.size()!=y.size())return false;
-        for(std::size_t i=0;i<x.size();++i)if(!values_equal(x[i],y[i],s,depth+1))return false;return true;}
+    if(auto p=hua::get_if<ListValue>(&a.data)){
+        const auto& q=hua::get<ListValue>(b.data);
+        if(p->data==q.data)return true;
+        const auto& x=*p->data;const auto& y=*q.data;
+        if(x.size()!=y.size())return false;
+        if(x.stores_ints()&&y.stores_ints()){
+            if(depth==128&&!x.ints.empty())runtime_error(s,"value nesting limit exceeded","E4099");
+            return x.ints==y.ints;
+        }
+        if(!x.stores_ints()&&!y.stores_ints()){
+            for(std::size_t i=0;i<x.size();++i)
+                if(!values_equal(x.values[i],y.values[i],s,depth+1))return false;
+        }else{
+            for(std::size_t i=0;i<x.size();++i)
+                if(!values_equal(x.item(i),y.item(i),s,depth+1))return false;
+        }
+        return true;
+    }
     if(auto p=cget_if<ResultValue>(&a.data)){const auto& q=cget<ResultValue>(b.data);if(p->ok!=q.ok)return false;
         if(!p->payload||!q.payload)return !p->payload&&!q.payload;return values_equal(*p->payload,*q.payload,s,depth+1);}
     if(auto p=hua::get_if<BytesValue>(&a.data))return *p->data==*hua::get<BytesValue>(b.data).data;
@@ -437,8 +452,10 @@ bool scan_file(const Value& v,unsigned depth,FileScan& scan){
         for(const auto& [_,x]:p->data->fields)if(nested(x))return true;
     if(auto p=hua::get_if<MapValue>(&v.data);p&&first(p->data.get()))
         for(const auto& [_,x]:p->data->entries)if(nested(x))return true;
-    if(auto p=hua::get_if<ListValue>(&v.data);p&&first(p->data.get()))
+    if(auto p=hua::get_if<ListValue>(&v.data);p&&first(p->data.get())){
+        if(depth==128&&!p->data->ints.empty())runtime_error({},"value nesting limit exceeded","E4099");
         for(const auto& x:p->data->values)if(nested(x))return true;
+    }
     if(auto p=hua::get_if<DequeValue>(&v.data);p&&first(p->data.get()))
         for(const auto& x:p->data->values)if(nested(x))return true;
     // Different views of one backing can expose different resources.
@@ -523,7 +540,18 @@ Value copy_value(const Value& v,bool deep,unsigned depth,bool resource_alias) {
     if(deep)if(auto p=hua::get_if<BufferValue>(&v.data))return Value(BufferValue{managed<std::string>(*p->data),true});
     if(deep)if(auto p=hua::get_if<RngValue>(&v.data))return Value(RngValue{managed<RngState>(*p->data),true});
     if(deep)if(auto p=hua::get_if<DequeValue>(&v.data)){auto data=managed<DequeData>();data->element_type=p->data->element_type;for(const auto& x:p->data->values)data->values.push_back(copy_value(x,deep,depth+1,resource_alias));return Value(DequeValue{data,true});}
-    if(deep)if(auto p=hua::get_if<ListValue>(&v.data)){auto data=managed<ListData>();data->element_type=p->data->element_type;data->values.reserve(p->data->values.size());for(const auto& x:p->data->values)data->values.push_back(copy_value(x,true,depth+1,resource_alias));return Value(ListValue{data,true});}
+    if(deep)if(auto p=hua::get_if<ListValue>(&v.data)){
+        const auto& source=*p->data;
+        auto data=managed<ListData>(source.element_type);
+        if(source.stores_ints()){
+            if(depth==128&&!source.ints.empty())runtime_error({},"value nesting limit exceeded","E4099");
+            data->ints=source.ints;
+        }else{
+            data->values.reserve(source.values.size());
+            for(const auto& x:source.values)data->values.push_back(copy_value(x,true,depth+1,resource_alias));
+        }
+        return Value(ListValue{data,true});
+    }
     if(deep) if(auto p=hua::get_if<MapValue>(&v.data)){auto data=managed<MapData>();data->key_type=p->data->key_type;data->item_type=p->data->item_type;for(const auto& [k,x]:p->data->entries)data->entries.emplace(k,copy_value(x,true,depth+1,resource_alias));return Value(MapValue{data,true});}
     if(auto p=cget_if<SliceValue>(&v.data);p&&(deep||p->fixed)) {
         auto storage=managed<std::vector<Value>>(); storage->reserve(p->length);
@@ -679,7 +707,7 @@ std::string show(const Value& v) {
     if(auto p=hua::get_if<BytesValue>(&v.data))return "<Bytes:"+std::to_string(p->data->size())+">";
     if(auto p=hua::get_if<BufferValue>(&v.data))return "<Buffer:"+std::to_string(p->data->size())+">";
     if(hua::holds_alternative<RngValue>(v.data))return "<Rng>";
-    if(auto p=hua::get_if<ListValue>(&v.data))return "<List:"+std::to_string(p->data->values.size())+">";
+    if(auto p=hua::get_if<ListValue>(&v.data))return "<List:"+std::to_string(p->data->size())+">";
     if(auto p=hua::get_if<DequeValue>(&v.data))return "<Deque:"+std::to_string(p->data->values.size())+">";
     if(value_kind(v)==0) return "nil";
     if(auto p=hua::get_if<bool>(&v.data)) return *p ? "true":"false";

@@ -15,12 +15,20 @@ def run(path, frame, extra=()):
     steps = json.loads(budget[-1])['steps'] if budget else None
     stderr = '\n'.join(l for l in p.stderr.splitlines() if not l.startswith('{"schema":"hua.execution.budget'))
     return p.returncode, p.stdout, stderr, steps
-def case(name, source, fast=True, extra=()):
+def case(name, source, fast=True, extra=(), archive=False):
     global checks
     path = work / (name + '.hua'); path.write_text(source, encoding='utf-8', newline='\n')
     a = run(path, False, extra); b = run(path, True, extra)
     assert a[:3] == b[:3], (name, 'register', a[:3], 'frame', b[:3])
     if fast: assert a[3] != b[3], (name, 'register path not taken', a[3], b[3])
+    if archive:
+        packaged = path.with_suffix('.huab')
+        subprocess.run([str(hua), 'build', str(path), '-o', str(packaged)], check=True,
+                       capture_output=True, timeout=120)
+        for frame, expected in ((False, a), (True, b)):
+            actual = run(packaged, frame, extra)
+            assert actual == expected, (name, 'HUAB', frame, expected, actual)
+
     checks += 1
     return a
 
@@ -290,4 +298,66 @@ case('unwrap_err_trace', '''fn bad() Result<int> { return err("boom") }
 fn use(n int) int { return unwrap(bad()) + n }
 fn main() { print(use(1)) }
 ''')
+assert case('bitwise_i64', '''fn bits(x int, y int) {
+    print(x & y, x | y, x ^ y)
+}
+fn main() {
+    let min = -9223372036854775807 - 1
+    var x = -1
+    x = x << 63
+    var y = -9
+    y = y >> 2
+    bits(-8, 3)
+    print(x, y, 0 << 63, min << 0, min >> 63)
+}
+''', archive=True)[1] == '0 -5 -5\n-9223372036854775808 -3 0 -9223372036854775808 -1\n'
+for name, expr, code in (
+    ('shift_negative', 'x >> n', 'E4005'),
+    ('shift_width', 'x << n', 'E4005'),
+    ('shift_positive_overflow', 'x << n', 'E4002'),
+    ('shift_negative_overflow', 'x << n', 'E4002'),
+):
+    x, n = {'shift_negative': (0, -1), 'shift_width': (0, 64),
+            'shift_positive_overflow': (1, 63), 'shift_negative_overflow': (-3, 62)}[name]
+    error = case(name, f'''fn shift(x int, n int) int {{ return {expr} }}
+fn main() {{ print(shift({x}, {n})) }}
+''', archive=True)
+    assert error[0] == 1 and code in error[2], error
+
+assert case('packed_scalar_record', '''struct Cell {
+    x int
+    ready bool
+    weight float
+}
+fn create(x int, ready bool) Cell {
+    return Cell { weight: 3, ready: ready, x: x }
+}
+fn score(c Cell) float {
+    if c.ready { return float(c.x) + c.weight }
+    return 0.0
+}
+fn main() {
+    var c = create(7, true)
+    let saved = c
+    c = Cell { x: 8, ready: false, weight: 9.5 }
+    print(score(saved), score(c), saved.x, c.x)
+}
+''', archive=True)[1] == '10 0 7 8\n'
+
+assert case('packed_record_aliases', '''struct Cell { x int }
+struct Outer { child Cell }
+fn Cell.add(n int) { self.x += n }
+fn increment(mut c Cell) { c.x += 1 }
+fn create(n int) Cell { return Cell { x: n } }
+fn main() {
+    var c = create(3)
+    let saved = c
+    let method = c.add
+    method(5)
+    increment(c)
+    var outer = Outer { child: c }
+    outer.child.add(2)
+    print(saved.x, c.x, outer.child.x)
+}
+''', fast=False, archive=True)[1] == '3 9 11\n'
 print(f'register VM differential OK ({checks} programs)')

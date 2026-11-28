@@ -39,14 +39,14 @@ std::vector<std::size_t> key_order(const std::vector<Value>& keys,Work& work){
 }
 // Bottom-up stable merge with a Hua `less`: the left run wins unless less(right,left).
 // `after` runs after every callback (the List revision check of the in-place sorts).
-template<class After> Routine<std::vector<std::size_t>> less_order(const std::vector<Value>& items,const Callable& less,CallbackHost& host,const SourceSpan& s,Work& work,After after){
+template<class Item,class After> Routine<std::vector<std::size_t>> less_order(const std::vector<Item>& items,const Callable& less,CallbackHost& host,const SourceSpan& s,Work& work,After after){
     auto order=identity(items.size());std::vector<std::size_t> scratch(items.size());
     for(std::size_t width=1;width<items.size();width*=2){
         for(std::size_t start=0;start<items.size();start+=2*width){
             auto middle=std::min(start+width,items.size()),end=std::min(start+2*width,items.size());auto left=start,right=middle;
             for(auto out=start;out<end;++out){
                 bool take_right=false;
-                if(left<middle&&right<end){work.tick();take_right=as_bool(co_await host.invoke(less,{items[order[right]],items[order[left]]},s),s);after();}
+                if(left<middle&&right<end){work.tick();take_right=as_bool(co_await host.invoke(less,{Value(items[order[right]]),Value(items[order[left]])},s),s);after();}
                 else take_right=left>=middle;
                 scratch[out]=take_right?order[right++]:order[left++];
             }
@@ -120,10 +120,8 @@ Routine<Value> alg_callback(const StandardFunction& f,std::vector<Value> args,co
 
 // heap.push_by_key/pop_by_key on List<T>: the sift path is found with key
 // callbacks first (each followed by the List revision check), then applied once.
-Routine<Value> heap_callback(const StandardFunction& f,std::vector<Value> args,const SourceSpan& s,CallbackHost& host,Work& work){
-    auto handle=hua::get_if<ListValue>(&args[0].data);if(!handle||!handle->data)runtime_error(s,"expected List<T>","E4003");
-    if(!handle->writable)runtime_error(s,"standard mutation requires a writable argument","E4007");
-    auto data=handle->data;auto& values=data->values;const auto& element=data->element_type;const bool push=f.name=="push_by_key";
+template<class Item> Routine<Value> heap_callback(const StandardFunction& f,const std::vector<Value>& args,const SourceSpan& s,CallbackHost& host,Work& work,std::vector<Item>& values){
+    auto data=hua::get<ListValue>(args[0].data).data;const auto& element=data->element_type;const bool push=f.name=="push_by_key";
     const auto& fn=callable_arg(args[push?2:1],s);auto shape=callback_shape(fn,1,s);require_key(shape,s);
     const auto revision=data->revision;
     auto unchanged=[data,revision,&s]{if(data->revision!=revision)runtime_error(s,"list modified during callback","E4003");};
@@ -134,58 +132,56 @@ Routine<Value> heap_callback(const StandardFunction& f,std::vector<Value> args,c
         std::vector<std::size_t> path;
         for(auto i=values.size();i>0;){
             auto parent=(i-1)/2;work.tick();
-            auto above=checked_key(co_await host.invoke(fn,{values[parent]},s),s);unchanged();
+            auto above=checked_key(co_await host.invoke(fn,{Value(values[parent])},s),s);unchanged();
             if(compare_keys(key,above,work)>=0)break;
             path.push_back(parent);i=parent;
         }
         values.emplace_back();auto hole=values.size()-1;
         for(auto parent:path){values[hole]=std::move(values[parent]);hole=parent;}
-        values[hole]=std::move(item);++data->revision;
+        values[hole]=list_storage_item<Item>(std::move(item));++data->revision;
         co_return standard_result(Value(static_cast<I>(values.size())),true,"int");
     }
     if(values.empty())co_return standard_result(Value(std::string("HEAP_EMPTY: heap is empty")),false,element);
     const auto n=values.size()-1;std::vector<std::size_t> path;
     if(n){
-        auto key=checked_key(co_await host.invoke(fn,{values[n]},s),s);unchanged();
+        auto key=checked_key(co_await host.invoke(fn,{Value(values[n])},s),s);unchanged();
         for(std::size_t i=0;2*i+1<n;){
             auto child=2*i+1;work.tick();
-            auto best=checked_key(co_await host.invoke(fn,{values[child]},s),s);unchanged();
-            if(child+1<n){auto other=checked_key(co_await host.invoke(fn,{values[child+1]},s),s);unchanged();if(compare_keys(other,best,work)<0){++child;best=std::move(other);}}
+            auto best=checked_key(co_await host.invoke(fn,{Value(values[child])},s),s);unchanged();
+            if(child+1<n){auto other=checked_key(co_await host.invoke(fn,{Value(values[child+1])},s),s);unchanged();if(compare_keys(other,best,work)<0){++child;best=std::move(other);}}
             if(compare_keys(best,key,work)>=0)break;
             path.push_back(child);i=child;
         }
     }
-    auto top=copy_value(read_only(values[0]));auto item=std::move(values[n]);values.pop_back();
+    auto top=copy_value(read_only(Value(values[0])));auto item=std::move(values[n]);values.pop_back();
     if(n){std::size_t hole=0;for(auto child:path){values[hole]=std::move(values[child]);hole=child;}values[hole]=std::move(item);}
     ++data->revision;
     co_return standard_result(std::move(top),true,element);
 }
 
-Routine<Value> list_callback(const StandardFunction& f,std::vector<Value> args,const SourceSpan& s,CallbackHost& host,Work& work){
-    auto handle=hua::get_if<ListValue>(&args[0].data);if(!handle||!handle->data)runtime_error(s,"expected List<T>","E4003");
-    if(!handle->writable)runtime_error(s,"standard mutation requires a writable argument","E4007");
-    auto data=handle->data;const auto& name=f.name;const auto& fn=callable_arg(args[1],s);
+template<class Item> Routine<Value> list_callback(const StandardFunction& f,const std::vector<Value>& args,const SourceSpan& s,CallbackHost& host,Work& work,std::vector<Item>& items){
+    auto data=hua::get<ListValue>(args[0].data).data;const auto& name=f.name;const auto& fn=callable_arg(args[1],s);
     auto shape=callback_shape(fn,name=="sort_by"?2:1,s);
     // E5: the result is computed first and written back once. Each callback is
     // followed by a revision check, so a callback that changes this List (through
     // a module global) stops the call before its elements are read again.
-    const auto revision=data->revision;const auto& items=data->values;
+    const auto revision=data->revision;
     auto unchanged=[data,revision,&s]{if(data->revision!=revision)runtime_error(s,"list modified during callback","E4003");};
     if(name=="retain"){
         require_result(shape,"bool",s);std::vector<bool> keep(items.size());
-        for(std::size_t i=0;i<items.size();++i){work.tick();keep[i]=as_bool(co_await host.invoke(fn,{items[i]},s),s);unchanged();}std::vector<Value> out;out.reserve(items.size());
-        for(std::size_t i=0;i<items.size();++i)if(keep[i])out.push_back(std::move(data->values[i]));
-        auto removed=items.size()-out.size();data->values.swap(out);++data->revision;co_return Value(static_cast<I>(removed));
+        for(std::size_t i=0;i<items.size();++i){work.tick();keep[i]=as_bool(co_await host.invoke(fn,{Value(items[i])},s),s);unchanged();}std::vector<Item> out;out.reserve(items.size());
+        for(std::size_t i=0;i<items.size();++i)if(keep[i])out.push_back(std::move(items[i]));
+        auto removed=items.size()-out.size();items.swap(out);++data->revision;co_return Value(static_cast<I>(removed));
     }
     std::vector<std::size_t> order;
     if(name=="sort_by"){require_result(shape,"bool",s);order=co_await less_order(items,fn,host,s,work,unchanged);}
     else{
         require_key(shape,s);std::vector<Value> keys;keys.reserve(items.size());
-        for(std::size_t i=0;i<items.size();++i){work.tick();keys.push_back(checked_key(co_await host.invoke(fn,{items[i]},s),s));unchanged();}
+        for(std::size_t i=0;i<items.size();++i){work.tick();keys.push_back(checked_key(co_await host.invoke(fn,{Value(items[i])},s),s));unchanged();}
         order=key_order(keys,work);
-    }std::vector<Value> sorted;sorted.reserve(order.size());
-    for(auto i:order)sorted.push_back(std::move(data->values[i]));
-    data->values.swap(sorted);++data->revision;co_return Value{};
+    }std::vector<Item> sorted;sorted.reserve(order.size());
+    for(auto i:order)sorted.push_back(std::move(items[i]));
+    items.swap(sorted);++data->revision;co_return Value{};
 }
 
 }
@@ -210,8 +206,15 @@ Routine<Value> invoke_callback_standard(const StandardFunction& f,std::vector<Va
     // standard call site as "called from".
     Work work{s,context};
     if(f.module=="alg")co_return co_await alg_callback(f,std::move(args),s,host,work);
-    if(f.module=="list")co_return co_await list_callback(f,std::move(args),s,host,work);
-    if(f.module=="heap")co_return co_await heap_callback(f,std::move(args),s,host,work);
+    if(f.module=="list"||f.module=="heap"){
+        auto handle=hua::get_if<ListValue>(&args[0].data);
+        if(!handle||!handle->data)runtime_error(s,"expected List<T>","E4003");
+        if(!handle->writable)runtime_error(s,"standard mutation requires a writable argument","E4007");
+        co_return co_await handle->data->with_items([&](auto& items){
+            if(f.module=="list")return list_callback(f,args,s,host,work,items);
+            return heap_callback(f,args,s,host,work,items);
+        });
+    }
     if(f.module=="maps"&&f.name=="update"){
         // Inline (one call per element in counting loops): read, call, then write;
         // a callback that changes this map meanwhile is overwritten for `key`.

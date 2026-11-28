@@ -50,9 +50,8 @@ void discard_task_results() {
     TaskResumeJob payload = [](RuntimeContext&, std::ostream& out) -> Routine<Value> {
         auto items = managed<std::vector<Value>>();
         for (int i = 0; i < 8; ++i) {
-            auto list = managed<ListData>();
-            list->element_type = "int";
-            list->values.push_back(number(i));
+            auto list = managed<ListData>("int");
+            list->ints.push_back(i);
             items->push_back(Value(ListValue{std::move(list), true}));
         }
         out << "child\\n";
@@ -67,10 +66,10 @@ void discard_task_results() {
 
     auto first = runtime.await(retained, {});
     auto& first_list = hua::get<ListValue>(cget<SliceValue>(first.data).storage->at(0).data);
-    first_list.data->values[0] = number(99);
+    first_list.data->ints[0] = 99;
     auto second = runtime.await(retained, {});
     auto& second_list = cget<ListValue>(cget<SliceValue>(second.data).storage->at(0).data);
-    check(as_int(second_list.data->values[0], {}) == 0, "await after join still delivers isolated copies");
+    check(second_list.data->ints[0] == 0, "await after join still delivers isolated copies");
     check(output.str() == "child\\n", "taskgroup and repeated await emit once");
 
     start();

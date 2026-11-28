@@ -46,7 +46,7 @@ void copies_and_lifetime(){
     auto shape=std::make_shared<const RecordLayout>(std::vector<std::string>{"child","items"});
     std::weak_ptr<const RecordLayout> weak=shape;auto parent=record(shape);shape.reset();
     auto child=record(std::make_shared<const RecordLayout>(std::vector<std::string>{"n"}));child->fields.emplace("n",Value(std::int64_t(3)));
-    auto list=managed<ListData>();list->element_type="int";list->values.emplace_back(std::int64_t(5));
+    auto list=managed<ListData>("int");list->ints.push_back(5);
     parent->fields.emplace("child",Value(StructValue{child,true}));parent->fields.emplace("items",Value(ListValue{list,true}));
     auto copied=hua::get<StructValue>(copy_value(Value(StructValue{parent,false})).data);
     auto nested=hua::get<StructValue>(copied.data->fields.at("child").data);nested.data->fields.at("n")=Value(std::int64_t(8));

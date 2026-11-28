@@ -69,7 +69,11 @@ std::optional<Value> plain_record_field(const PlainRecord& input,const std::stri
     const auto& fields=input.layout->fields;
     auto found=std::lower_bound(fields.begin(),fields.end(),name,[](const auto& f,const auto& n){return f.name<n;});
     if(found==fields.end()||found->name!=name)return {};
-    const auto& field=*found;
+    return plain_record_field(input,static_cast<std::size_t>(found-fields.begin()));
+}
+std::optional<Value> plain_record_field(const PlainRecord& input,std::size_t index){
+    if(index>=input.layout->fields.size())return {};
+    const auto& field=input.layout->fields[index];
     if(field.child){PlainRecord child;child.layout=field.child;child.writable=input.writable;std::copy_n(input.cells.begin()+field.offset,child.layout->slots,child.cells.begin());return Value(std::move(child));}
     auto bits=input.cells[field.offset];
     if(field.tag==1)return Value(bits!=0);
@@ -84,6 +88,7 @@ StructValue* materialize_record(Value& value){
     if(auto input=cget_if<PlainRecord>(&value.data)){
         // Publish only after the complete boxed record is ready. The old inline
         // snapshot remains usable if allocation or field construction throws.
+        HUA_PROFILE_COUNT(vm_plain_record_materialized);
         auto data=managed<StructData>();data->name=input->layout->name;data->fields=RecordFields(input->layout->shape);
         for(const auto& field:input->layout->fields)data->fields.emplace(field.name,*plain_record_field(*input,field.name));
         bool writable=input->writable;value=Value(StructValue{std::move(data),writable});

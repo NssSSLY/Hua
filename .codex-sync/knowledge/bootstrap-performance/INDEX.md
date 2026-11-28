@@ -1,5 +1,29 @@
 # Hua自举性能项目记忆索引
 
+## HUAB 寄存器列表融合、PlainRecord 标量传播、对齐修复与原生 `float(int)` 直发（2026-11-28）
+
+消除 `run_registers` 对齐回退（`w02_int_loop` `80.08 → 68.22 ms`，`-14.8%`），落地寄存器 VM `list.* + unwrap` 融合（`w04_list_vec` `214.62 → 16.04 ms`，`13.4×`）、`PlainRecord` 字段标量传播与直建快径（`w07_struct_compute` `222.38 → 90.89 ms`，`2.45×`）及原生 `float(int)` 直发（`w10_float` `216.58 → 8.23 ms`，`26.3×`，追平 C++ `8.10 ms`）。重建 `huaBin/` 达成 16 模块 `G1 == G2` 与 `C2 == C3` 逐字节不动点（`d1ccd905...`），9 项 VM 回归与 5 项 SDK 回归全过。[实测记录](runs/2026-11-28-huab-vm-list-struct-native-float.md)
+
+## HUAB 整数列表连续存储（2026-11-28）
+
+30 万项整数列表峰值工作集 58.34 → 14.55 MiB，预热 223.47 → 212.67 ms。含任务快照、回调和原生桥回归及 C2/C3 核对。[实测记录](runs/2026-11-28-huab-int-list-storage.md)
+
+## HUAB 位运算与结构体直建（2026-11-28）
+
+寄存器整数位运算、两个 VM 的标量记录直建，含逐项诊断计数、同输入 A/B、A07 回归及两次完整自举字节核对。[实测记录](runs/2026-11-28-huab-register-bitwise-plain-record.md)
+
+## Hua、C++、Go、Java 同机复测（2026-11-28）
+
+记录 11 项端到端、9 项预热、四档并行度、构建和内存，以及同算法排序和浮点转换对照。[实测记录](runs/2026-11-28-cross-language-current.md)
+
+## 对标 C++ `-O2` 性能攻坚第一批验收与第二、三批任务级方案（2026-11-28）
+
+完成第一批原生性能改造：原位内联整型 `& | ^ << >> **` 与非负 `floor_div`/`mod` + 标量栈深头文件内联、`std.list` 23/23 全内联（含 64 位空趟跳过基数排序）+ `std.bytes.{len,at}` + `unwrap` 窥孔融合、未逃逸 POD 结构体去 `RecordStorage` 包装。Ryzen 7 9700X 同机对标 C++ `-O2`：预热 `02_int_loop` `122.06 → 4.55 ms`（`26.8×`，`1.00×` C++ `4.53 ms`，体积 `0.46 MiB`），预热 `09_sort_algo` `27.39 → 0.94 ms`（`29.1×`，反超 C++ `std::sort` `1.94 ms` 达 `2.05×`，内存 `-65.8%`），`08_file_io`/`03_fib_rec`/`04_list_vec`/`07_struct_compute` 全面反超 Go 并逼近 C++。重装配 `huaBin/` 达成 `G1 == G2`（`0353c36b...`）与 `C2(9.64s) == C3(98.46s)` 不动点（`d1ccd905...`）。第二批（`hn::Str` 24B SSO + `Map` 异构直连）与第三批（VM 零装箱数据面 + Copy-and-Patch 基线 JIT）任务级方案已落盘（约定每批完成后移除活文档待办描述）。[第一批实测记录](runs/2026-11-28-native-perf-batch1-vs-cpp.md) · [第二、三批任务级方案](designs/2026-11-28-cpp-parity-batch2-batch3-plan.md)
+
+## `selfhost/` 编译期 `const` 折叠、`@test`/属性与 `HUA-D010` 警告清零（2026-11-27）
+
+在 `selfhost/` 完整补齐编译期 `const` 折叠（含溢出 `E4002`、除零 `E4004`、负整数幂/移位越界 `E4005`、非常量 `E3007` 对齐）、全部 6 项语言属性与 `@test` 语义检查，并在 `selfhost/native_cpp.hua` 为无通配符穷尽枚举/`bool` `match` 追加 `[[noreturn]] hn::fail` 终止路径，实现 13.3 MiB 完整自举生成器 `g2-self.cpp` 在 Clang `-Wreturn-type -Werror=return-type` 下 0 警告通过（关闭 `HUA-D010` 警告项）。重装配 `huaBin/` 达成 16 模块 `G1 == G2` PE/C++（`abaa6424...` / `ffbccc3a...`）与 `C2(9.42s) == C3(93.12s, 873,558,023 步)` HUAB 逐字节不动点（`d1ccd905...`，`6,746,020` 字节）；`selfhost_const_test_attr_tests.py`（`5.18s`）、`selfhost_methods_interface_generics_tests.py`（`3.72s`）与 `step5_direction_a_tests.py`（`3.38s`）全过。[验收记录](runs/2026-11-27-selfhost-const-test-d010.md)
+
 ## 方向 B1/B2/B3：`selfhost/` 固有方法、`interface` 与显式用户泛型全四路径（2026-11-27）
 
 在不升级 HUAB 格式（保持 `HUAB format 33`）前提下，于 `selfhost/` 完整补齐 B1 固有方法（隐式 `self` + 传递 `mutating` 不动点）、B2 结构化 `interface`（含 `--release` `hn::Interface<Tag>` 动态派发、`mut` 借用与 `clone`）及 B3 显式用户泛型（`pending_gt` `>>` 拆合 + 新增 `selfhost/generics.hua` AST 单态化）。重装配 `huaBin/` 达成 16 模块 `G1 == G2`（`d9dafe29...`）与 `C2(19.94s) == C3(158.69s, 848,906,965 步)` 逐字节不动点（`669d061e...`）；`selfhost_methods_interface_generics_tests.py`（`10.51s`）、`step5_direction_a_tests.py`（`7.56s`）及 3 项契约 CTest 全过。[验收记录](runs/2026-11-27-selfhost-methods-interface-generics.md)

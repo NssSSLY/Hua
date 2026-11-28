@@ -3,6 +3,7 @@
 // The generated scalar entry uses the same source locations and checked
 // integer operations as the full native runtime, without boxed containers.
 #include "hua/source.hpp"
+#include <array>
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
@@ -22,13 +23,27 @@ inline Value to_value(bool value) { return value; }
 inline Value to_value(const Str& value) { return std::string_view(value); }
 
 [[noreturn]] void fail(const SourceSpan& site, const char* message, const char* code);
-unsigned enter_scalar(const SourceSpan& site);
-void leave_scalar(unsigned depth);
-template<bool CountSteps, bool Tasks> unsigned enter(const SourceSpan& site) {
+
+struct ScalarState {
+    static constexpr unsigned call_limit = 128;
+    std::array<const SourceSpan*, call_limit> sites{};
+    unsigned depth = 0;
+};
+inline ScalarState scalar_state;
+
+inline unsigned enter_scalar(const SourceSpan& site) {
+    const unsigned d = scalar_state.depth;
+    if (d >= ScalarState::call_limit) [[unlikely]] fail(site, "function call depth limit exceeded (128)", "E4099");
+    scalar_state.sites[d] = &site;
+    scalar_state.depth = d + 1;
+    return d;
+}
+inline void leave_scalar(unsigned previous) { scalar_state.depth = previous; }
+template<bool CountSteps, bool Tasks> inline unsigned enter(const SourceSpan& site) {
     static_assert(!CountSteps && !Tasks);
     return enter_scalar(site);
 }
-template<bool Tasks> void leave(unsigned depth) {
+template<bool Tasks> inline void leave(unsigned depth) {
     static_assert(!Tasks);
     leave_scalar(depth);
 }
@@ -51,6 +66,7 @@ inline I mul(I a, I b, const SourceSpan& site) {
 inline I neg(I value, const SourceSpan& site) { return sub(0, value, site); }
 inline I floor_div(I a, I b, const SourceSpan& site) {
     if (!b) [[unlikely]] fail(site, "division by zero", "E4004");
+    if (a >= 0 && b > 0) return a / b;
     if (a == std::numeric_limits<I>::min() && b == -1) [[unlikely]]
         fail(site, "integer division overflow", "E4002");
     const I r = a % b;
@@ -58,11 +74,46 @@ inline I floor_div(I a, I b, const SourceSpan& site) {
 }
 inline I mod(I a, I b, const SourceSpan& site) {
     if (!b) [[unlikely]] fail(site, "division by zero", "E4004");
+    if (a >= 0 && b > 0) return a % b;
     if (a == std::numeric_limits<I>::min() && b == -1) return 0;
     const I r = a % b;
     return r != 0 && ((r < 0) != (b < 0)) ? r + b : r;
 }
+inline I bit_and(I a, I b, const SourceSpan&) {
+    return static_cast<I>(static_cast<std::uint64_t>(a) & static_cast<std::uint64_t>(b));
+}
+inline I bit_or(I a, I b, const SourceSpan&) {
+    return static_cast<I>(static_cast<std::uint64_t>(a) | static_cast<std::uint64_t>(b));
+}
+inline I bit_xor(I a, I b, const SourceSpan&) {
+    return static_cast<I>(static_cast<std::uint64_t>(a) ^ static_cast<std::uint64_t>(b));
+}
+inline I shl(I a, I b, const SourceSpan& site) {
+    if (static_cast<std::uint64_t>(b) >= 64) [[unlikely]] fail(site, "shift count must be in 0..64", "E4005");
+    const unsigned s = static_cast<unsigned>(b);
+    const I out = static_cast<I>(static_cast<std::uint64_t>(a) << s);
+    if ((out >> s) != a) [[unlikely]] fail(site, "integer overflow", "E4002");
+    return out;
+}
+inline I shr(I a, I b, const SourceSpan& site) {
+    if (static_cast<std::uint64_t>(b) >= 64) [[unlikely]] fail(site, "shift count must be in 0..64", "E4005");
+    return a >> static_cast<unsigned>(b);
+}
+inline I ipow(I a, I b, const SourceSpan& site) {
+    if (b < 0) [[unlikely]] fail(site, "negative integer exponent requires explicit float operands", "E4005");
+    I result = 1;
+    std::uint64_t exp = static_cast<std::uint64_t>(b);
+    while (exp) {
+        if (exp & 1) result = mul(result, a, site);
+        exp >>= 1;
+        if (exp) a = mul(a, a, site);
+    }
+    return result;
+}
 inline Str concat(const Str& a, const Str& b, const SourceSpan&) { return a + b; }
 void print(const SourceSpan& site, std::initializer_list<Value> arguments);
 int run_main(int argc, char** argv, const SourceSpan& main_site, Value (*body)());
+inline int run_main(int argc, char** argv, const SourceSpan& main_site, Value (*body)(), bool) {
+    return run_main(argc, argv, main_site, body);
+}
 }

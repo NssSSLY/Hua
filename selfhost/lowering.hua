@@ -122,8 +122,40 @@ fn lowered(s mut State, u modules.Unit, id ast.NodeId, depth int, role string) R
     let info = annotation(s,u,n)
     var t = info.type_name
     var w = info.writable
-    if k == "Let" || k == "Var" || k == "Parameter" { t = info.declared }
-    if k == "Const" || k == "Enum" || k == "Variant" || k == "Import" || k == "Program" || k == "Parameters" {
+    if k == "Let" || k == "Var" || k == "Const" || k == "Parameter" { t = info.declared }
+    if k == "Const" {
+        let ckey = key(u,n)
+        if !has(s.model.const_nodes,ckey) { return err(fail(u,n,"E8201","missing folded const value")) }
+        let cv = unwrap(s.model.const_nodes[ckey])
+        var val_id = 0
+        if cv.kind == 0 { val_id = add(s,u,n,"Nil","nil","nil",false,[],role)? }
+        else if cv.kind == 1 { val_id = add(s,u,n,"Boolean",str(cv.bool_val),"bool",false,[],role)? }
+        else if cv.kind == 2 {
+            let i_min = int("-9223372036854775808")
+            if cv.int_val < 0 {
+                var mag = "9223372036854775808"
+                if cv.int_val != i_min { mag = str(-cv.int_val) }
+                let lit = add(s,u,n,"Integer",mag,"int",false,[],role)?
+                val_id = add(s,u,n,"Unary","-","int",false,[lit],role)?
+            } else {
+                val_id = add(s,u,n,"Integer",str(cv.int_val),"int",false,[],role)?
+            }
+        } else if cv.kind == 3 {
+            let ftext = str(cv.float_val)
+            if strings.starts_with(ftext,"-") {
+                let lit = add(s,u,n,"Float",rules.cut(ftext,1,len(ftext)),"float",false,[],role)?
+                val_id = add(s,u,n,"Unary","-","float",false,[lit],role)?
+            } else {
+                val_id = add(s,u,n,"Float",ftext,"float",false,[],role)?
+            }
+        } else {
+            val_id = add(s,u,n,"String",cv.str_val,"string",false,[],role)?
+        }
+        var lname = text
+        if decl != "" { lname = runtime_name(s,decl) }
+        return add(s,u,n,"Let",lname,t,false,[val_id],role)
+    }
+    if k == "Enum" || k == "Variant" || k == "Import" || k == "Program" || k == "Parameters" {
         return err(fail(u,n,"E8201","node outside C05 core"))
     }
     if (k == "Call" && len(s.recursive_async)>0) || (k == "Unary" && text == "spawn") {

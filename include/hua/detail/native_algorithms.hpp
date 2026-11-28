@@ -282,43 +282,6 @@ template<class T,class Fn> void list_sort_by_key(List<T> list,Fn fn,const Source
     });
     commit_list_order(list,order);
 }
-template<class T> bool equal_list_items(const T& a,const T& b,CallbackWork& work){
-    if constexpr(std::is_same_v<T,Str>){work.tick(a.text().size()/64);return a==b;}
-    else if constexpr(std::is_arithmetic_v<T>)return a==b;
-    else return general_binary<bool>("==",a,b,work.site);
-}
-template<class T> I list_dedup(List<T> items,const SourceSpan& site){
-    require_writable(items,site);
-    CallbackWork work{site,0,"collection work limit exceeded (32000000)"};
-    ++items.data->revision;
-    const auto count=items.data->size();
-    std::vector<unsigned char> keep(count,1);
-    std::size_t last=0;
-    for(std::size_t i=1;i<count;++i){
-        work.tick();
-        if(equal_list_items<T>((*items.data)[i],(*items.data)[last],work))keep[i]=0;
-        else last=i;
-    }
-    std::size_t kept=0;
-    for(std::size_t i=0;i<count;++i)if(keep[i]){
-        if(i!=kept)(*items.data)[kept]=std::move((*items.data)[i]);
-        ++kept;
-    }
-    items.data->resize(kept);
-    return static_cast<I>(count-kept);
-}
-template<class T> void list_sort(List<T> items,const SourceSpan& site){
-    require_writable(items,site);
-    CallbackWork work{site,0,"collection work limit exceeded (32000000)"};
-    ++items.data->revision;
-    auto order=indices(items.data->size());
-    std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){
-        return compare_callback_keys((*items.data)[a],(*items.data)[b],work)<0;
-    });
-    std::vector<T> sorted;sorted.reserve(order.size());
-    for(auto i:order)sorted.push_back(std::move((*items.data)[i]));
-    items.data->swap(sorted);
-}
 template<class K,class V> auto map_entries(const Map<K,V>& map,const SourceSpan& site){
     CallbackWork work{site,0,"collection work limit exceeded (32000000)"};
     std::vector<K> keys;std::vector<V> values;

@@ -1,6 +1,8 @@
 #include "hua/enum_value.hpp"
 #include "hua/performance.hpp"
 #include "hua/location.hpp"
+#include <array>
+#include <bit>
 #include <exception>
 #include "hua/vm.hpp"
 #include "hua/runtime.hpp"
@@ -223,6 +225,19 @@ const VirtualMachine::MethodInfo* VirtualMachine::method_info(const std::string&
 void VirtualMachine::classify_writes(const Code& code,CodeLayout& layout){
     const auto n=code.instructions.size();
     layout.write_mode.assign(n,0);
+    layout.snapshot_load.assign(n,false);
+    struct Builder {
+        const std::shared_ptr<const PlainRecordLayout>* layout;
+        std::array<std::size_t,8> initializers{};
+        unsigned fields{};
+        bool rejected{};
+    };
+    std::unordered_map<std::size_t,Builder> builders;
+    auto current_builder=[&](const auto& stack)->Builder*{
+        if(stack.empty()||builders.empty())return nullptr;
+        auto it=builders.find(stack.back());
+        return it==builders.end()?nullptr:&it->second;
+    };
     constexpr std::size_t none=static_cast<std::size_t>(-1);
     struct Use { std::size_t pc=static_cast<std::size_t>(-1);std::size_t operand{};bool unknown{}; };
     std::vector<Use> use(n);
@@ -251,18 +266,39 @@ void VirtualMachine::classify_writes(const Code& code,CodeLayout& layout){
             return producers;
         };
         switch(op.op){
-        case Op::Constant:case Op::Load:case Op::LocateName:case Op::MakeArray:case Op::MakeStruct:case Op::MakeMap:case Op::Closure:stack.push_back(pc);break;
-        case Op::Bind:case Op::Pop:case Op::ArrayAppend:case Op::InitField:case Op::BindMulti:case Op::SliceInit:take(1);break;
+        case Op::MakeStruct:
+            if(auto plan=scalar_record_layout(op.text))builders.emplace(pc,Builder{plan});
+            [[fallthrough]];
+        case Op::Constant:case Op::Load:case Op::LocateName:case Op::MakeArray:case Op::MakeMap:case Op::Closure:stack.push_back(pc);break;
+        case Op::InitField:{
+            take(1);
+            if(auto* builder=current_builder(stack)){
+                const auto field=(*builder->layout)->shape->index(op.text);
+                if(field==RecordLayout::missing||(builder->fields&(1u<<field)))builder->rejected=true;
+                else{builder->fields|=1u<<field;builder->initializers[field]=pc;}
+            }
+            break;}
+        case Op::ArrayAppend:
+            take(1);
+            if(auto* builder=current_builder(stack))builder->rejected=true;
+            break;
+        case Op::Bind:case Op::Pop:case Op::BindMulti:case Op::SliceInit:take(1);break;
         case Op::Unary:case Op::LocateField:case Op::Member:case Op::Propagate:take(1);stack.push_back(pc);break;
         case Op::Binary:case Op::LocateIndex:case Op::Store:case Op::Index:take(2);stack.push_back(pc);break;
         case Op::Slice:take(3);stack.push_back(pc);break;
-        case Op::MapInsert:take(2);break;
+        case Op::MapInsert:
+            take(2);
+            if(auto* builder=current_builder(stack))builder->rejected=true;
+            break;
         case Op::RangeInit:take(3);break;
         case Op::MakeMulti:take(op.argument);stack.push_back(pc);break;
         case Op::StoreMulti:take(op.argument+1);break;
         case Op::Defer:take(op.argument+1);break;
         case Op::Call:{auto producers=take(op.argument+1);callee[pc]=producers.empty()?none:producers[0];stack.push_back(pc);break;}
-        case Op::EnterScope:case Op::LeaveScope:case Op::Unwind:case Op::IterEnd:case Op::CheckIndex:case Op::CheckSlice:case Op::ExternalInit:break;
+        case Op::CheckIndex:case Op::CheckSlice:
+            if(auto* builder=current_builder(stack))builder->rejected=true;
+            break;
+        case Op::EnterScope:case Op::LeaveScope:case Op::Unwind:case Op::IterEnd:case Op::ExternalInit:break;
         case Op::JumpFalse:case Op::JumpTrue:take(1);if(op.target>pc)save(op.target,stack);break;
         case Op::IterNext:if(op.target>pc)save(op.target,stack);break;
         case Op::Jump:if(op.target>pc)save(op.target,stack);reachable=false;break;
@@ -286,6 +322,44 @@ void VirtualMachine::classify_writes(const Code& code,CodeLayout& layout){
         if(target.op==Op::Member){auto info=method_info(target.text);if(!info)return true;return index>=64||((info->mut_params>>index)&1);}
         return true;
     };
+    auto snapshot_use=[&](const Use& use){
+        if(use.unknown||use.pc==none)return false;
+        switch(code.instructions[use.pc].op){
+            case Op::Bind:case Op::Return:return true;
+            case Op::Store:return use.operand==1;
+            case Op::Call:return use.operand>0&&!borrowed(use.pc,use.operand-1);
+            default:return false;
+        }
+    };
+    if(!builders.empty()){
+        std::vector<bool> barrier(n,false), target(n,false);
+        for(std::size_t i=0;i<n;++i){
+            const auto& op=code.instructions[i];
+            switch(op.op){
+            case Op::Jump:case Op::JumpFalse:case Op::JumpTrue:case Op::IterNext:
+                barrier[i]=true;
+                if(op.target<n)barrier[op.target]=target[op.target]=true;
+                break;
+            case Op::Fail:case Op::Return:barrier[i]=true;break;
+            default:break;
+            }
+        }
+        std::vector<std::size_t> barriers(n+1);
+        for(std::size_t pc=0;pc<n;++pc)barriers[pc+1]=barriers[pc]+barrier[pc];
+        for(const auto& [pc,builder]:builders){
+            const auto& consumer=use[pc];
+            const auto fields=(*builder.layout)->fields.size();
+            if(builder.rejected||builder.fields!=(1u<<fields)-1||!snapshot_use(consumer)||consumer.pc<=pc)continue;
+            // A branch into the consumer could bypass one or more initializers.
+            if(barriers[consumer.pc]!=barriers[pc+1]||target[consumer.pc])continue;
+            if(layout.plain_builds.empty()){
+                layout.plain_builds.resize(n);
+                layout.plain_initializers.resize(n);
+            }
+            layout.plain_builds[pc]=builder.layout;
+            for(std::size_t field=0;field<fields;++field)layout.plain_initializers[builder.initializers[field]]=true;
+        }
+    }
     // Calls before pc: a value still on the stack when user code may run again.
     std::vector<std::size_t> calls(n+1,0);
     for(std::size_t pc=0;pc<n;++pc)calls[pc+1]=calls[pc]+(code.instructions[pc].op==Op::Call||code.instructions[pc].op==Op::Defer);
@@ -319,7 +393,60 @@ void VirtualMachine::classify_writes(const Code& code,CodeLayout& layout){
         // observed: make the body private now and pin it until the consumer takes the value.
         if(mode==0&&!u.unknown&&u.pc!=none&&calls[u.pc]>calls[i+1])mode=3;
         layout.write_mode[i]=mode;
+        if(op.op==Op::Load&&mode==0)layout.snapshot_load[i]=snapshot_use(u);
     }
+}
+const std::shared_ptr<const PlainRecordLayout>* VirtualMachine::scalar_record_layout(const std::string& name){
+    auto [entry,fresh]=scalar_record_layouts_.try_emplace(name);
+    if(!fresh)return entry->second?&entry->second:nullptr;
+    if(name=="std.error.Value"||name=="std.file.File"||name=="std.file.IOFailure")return nullptr;
+    auto model=model_.structures.find(name);
+    if(model==model_.structures.end()||model->second->children.empty()||model->second->children.size()>8)return nullptr;
+    if(enum_layout(*model->second))return nullptr;
+    auto [shape,added]=record_layouts_.try_emplace(name);
+    if(added)shape->second=record_layout(*model->second);
+    auto plain=std::make_shared<PlainRecordLayout>();
+    plain->shape=shape->second;
+    plain->name=plain->shape->nominal_name;
+    if(plain->name!=name)return nullptr;
+    for(const auto& field:plain->shape->names){
+        auto type=plain->shape->annotations.find(field);
+        if(type==plain->shape->annotations.end())return nullptr;
+        const unsigned tag=type->second=="bool"?1:type->second=="int"?2:type->second=="float"?3:0;
+        if(!tag)return nullptr;
+        plain->fields.push_back({field,type->second,plain->slots++,tag,{}});
+    }
+    plain->depth=1;
+    // Preserve the identity used by the existing packer, including when a
+    // parent record packs this shape as a child.
+    {
+        std::lock_guard lock(plain->shape->plain_mutex);
+        if(auto existing=plain->shape->plain_cache.lock())entry->second=std::move(existing);
+        else{plain->shape->plain_cache=plain;entry->second=std::move(plain);}
+    }
+    return &entry->second;
+}
+std::size_t VirtualMachine::plain_slot(FieldAccess& cache,const PlainRecord& record,const std::string& name){
+    if(cache.layout.get()==record.layout->shape.get()){
+        HUA_PROFILE_COUNT(vm_plain_record_slot_hits);
+        return cache.index;
+    }
+    cache.layout=record.layout->shape;
+    return cache.index=cache.layout->index(name);
+}
+std::optional<Value> VirtualMachine::read_plain(FieldAccess& cache,const PlainRecord& record,const std::string& name,bool scalar_only){
+    const auto index=plain_slot(cache,record,name);
+    if(index>=record.layout->fields.size()||(scalar_only&&record.layout->fields[index].child))return {};
+    return plain_record_field(record,index);
+}
+void VirtualMachine::init_plain(FieldAccess& cache,PlainRecord& record,const Instruction& op,Value item){
+    const auto index=plain_slot(cache,record,op.text);
+    if(index>=record.layout->fields.size())invalid(op.span);
+    const auto& field=record.layout->fields[index];
+    const auto value=enforce_type(std::move(item),field.type,op.span,op.flag);
+    if(field.tag==1)record.cells[field.offset]=hua::get<bool>(value.data);
+    else if(field.tag==2)record.cells[field.offset]=std::bit_cast<std::uint64_t>(hua::get<std::int64_t>(value.data));
+    else record.cells[field.offset]=std::bit_cast<std::uint64_t>(hua::get<double>(value.data));
 }
 namespace {
 [[noreturn]] void unprepared_write(const SourceSpan& span){runtime_error(span,"internal: write to a shared struct body outside a write path","E6001");}
@@ -671,20 +798,28 @@ Routine<void> VirtualMachine::dispatch(std::size_t stop_depth) {
             // Superinstruction (D4, 2026-11-08: one step): `Load s; Member field` reading a field
             // pushes the field straight from the binding, without the shared struct copy that
             // Member would pop again. Methods, `len` and write paths take the two-step path.
-            if(value.data.index()==6&&f.pc<f.code->instructions.size()){
+            if((value.data.index()==6||holds<PlainRecord>(value.data))&&f.pc<f.code->instructions.size()){
                 const auto& next=f.code->instructions[f.pc];
                 if(next.op==Op::Member&&!f.layout->write_mode[f.pc-1]&&!f.layout->write_mode[f.pc]&&next.text!="len"){
-                    auto& object=hua::get<StructValue>(value.data);++f.pc;
+                    ++f.pc;
+                    if(auto record=cget_if<PlainRecord>(&value.data)){
+                        if(auto item=read_plain(access(f).field,*record,next.text,true)){
+                            HUA_PROFILE_OP(Op::Member);HUA_PROFILE_ADD(fused_steps,1);
+                            stack_.emplace_back(std::move(*item));break;
+                        }
+                    }else{
+                    auto& object=hua::get<StructValue>(value.data);
                     if(auto* item=read_field(access(f).field,object,next.text)){
                         HUA_PROFILE_OP(Op::Member);HUA_PROFILE_ADD(fused_steps,1);
                         if(hua::holds_alternative<StructValue>(item->data)||holds<PlainRecord>(item->data)){
                             auto* alias=field(access(f).field,object,next.text);retain_record_alias(*alias);item=alias;}
                         if(object.writable&&object.fields_readonly)[[unlikely]]{stack_.emplace_back(copy_value(read_only(*item)));break;}
                         stack_.emplace_back(object.writable?*item:read_only(*item));break;}
+                    }
                     --f.pc;
                 }
             }
-            if(f.layout->write_mode[f.pc-1]&&(value.data.index()==6||holds<PlainRecord>(value.data))&&load_for_write(value))break;if(auto p=cget_if<PlainRecord>(&value.data);p&&p->writable)materialize_record(value);stack_.emplace_back(value);break;}
+            if(f.layout->write_mode[f.pc-1]&&(value.data.index()==6||holds<PlainRecord>(value.data))&&load_for_write(value))break;if(!f.layout->snapshot_load[f.pc-1])if(auto p=cget_if<PlainRecord>(&value.data);p&&p->writable)materialize_record(value);stack_.emplace_back(value);break;}
         case Op::Bind:{HUA_PROFILE_CONSTRAINT_SOURCE(binding);auto v=enforce_type(pop(s),op.type,s,!op.contextual.empty()&&op.contextual[0]);const auto& where=f.layout->bind_slots[f.pc-1];bind_slot(where.scope,where.slot,op.text,op.type,op.flag,s,std::move(v));break;}
         case Op::Pop:
             // Only struct values need pop()'s enum completeness check.
@@ -809,6 +944,11 @@ Routine<void> VirtualMachine::dispatch(std::size_t stop_depth) {
         case Op::MakeStruct: {
             if(op.text=="std.error.Value")runtime_error(s,"standard Error must be constructed through std.error","E4003");
         if(op.text=="std.file.File"||op.text=="std.file.IOFailure")runtime_error(s,"opaque File/IOFailure must be constructed through std.file","E4003");
+            if(!f.layout->plain_builds.empty())if(auto plan=f.layout->plain_builds[f.pc-1]){
+                HUA_PROFILE_COUNT(vm_plain_record_built);
+                stack_.emplace_back(Value(PlainRecord{*plan,{},true}));break;
+            }
+            HUA_PROFILE_COUNT(vm_boxed_record_built);
             auto object=managed<StructData>();object->name=op.text;
             auto [layout,inserted]=enum_layouts_.try_emplace(op.text);
             if(inserted)layout->second=enum_layout(*model_.structures.at(op.text));
@@ -818,14 +958,19 @@ Routine<void> VirtualMachine::dispatch(std::size_t stop_depth) {
         }
         case Op::InitField: {
             auto item=pop(s);if(stack_.empty() || !hua::holds_alternative<Value>(stack_.back()))invalid(s);
-            auto object=hua::get_if<StructValue>(&hua::get<Value>(stack_.back()).data);if(!object)invalid(s);
+            auto& builder=hua::get<Value>(stack_.back());
+            if(!f.layout->plain_initializers.empty()&&f.layout->plain_initializers[f.pc-1])
+                if(auto plain=hua::get_if<PlainRecord>(&builder.data)){
+                    init_plain(access(f).field,*plain,op,std::move(item));break;
+                }
+            auto object=hua::get_if<StructValue>(&builder.data);if(!object)invalid(s);
             auto value=enforce_type(std::move(item),field_type(access(f).field,object->data->name,op.text,s),s,op.flag);
             initialize_field(*object->data,op.text,std::move(value),s);break;
         }
         case Op::Member: {
             auto value=pop(s);
             if(op.text=="len"&&(holds<SliceValue>(value.data)||hua::holds_alternative<MapValue>(value.data)||is_string(value.data))){stack_.emplace_back(aggregate_member(value,op.text,s));break;}
-            if(auto p=cget_if<PlainRecord>(&value.data)){if(auto item=plain_record_field(*p,op.text)){stack_.emplace_back(std::move(*item));break;}}
+            if(auto p=cget_if<PlainRecord>(&value.data)){if(auto item=read_plain(access(f).field,*p,op.text,false)){stack_.emplace_back(std::move(*item));break;}}
             auto object=materialize_record(value);if(!object)runtime_error(s,"member access requires a struct","E4003");
             const auto mode=f.layout->write_mode[f.pc-1];
             if(mode&&object->writable&&!object->fields_readonly&&member_for_write(access(f).field,*object,op.text))break;

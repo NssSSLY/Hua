@@ -1,5 +1,34 @@
 # 当前状态
 
+## 2026-11-28 HUAB 寄存器列表融合、PlainRecord 标量传播、对齐修复与原生 `float(int)` 直发验收
+
+基于本地工作区完成四项优化并重装 `huaBin/`（尚未提交/推送 Git）：
+- **对齐修复与 `ListData` 快径**：`src/register_vm.cpp` 增加 `-falign-functions=64 -falign-loops=32` 消除 Step 2A 的 `+6%` 回退，`ListData` 缓存 `int_storage`、`binary_stdlib.cpp` 补齐 `List<int>` 标量快径；预热 `w02_int_loop` `80.08 → 68.22 ms`（`-14.8%`，反超 `step2` `10.0%`）。
+- **寄存器 VM `list.* + unwrap` 融合（Step 2B）**：新增 `R::ListLen`/`ListGetI`/`ListSetI`/`ListAppendI` 与 `VLoad` 消除；预热 `w04_list_vec` `214.62 → 16.04 ms`（`13.4×`），端到端 `225.84 → 28.55 ms`（`7.9×`），保持 `14.52 MiB` 峰值工作集。
+- **寄存器 VM `PlainRecord` 标量传播与直建快径（Step 2C）**：新增 `R::PlainMakeStruct`/`PlainInitField`/`PlainBind`/`PlainField`；预热 `w07_struct_compute` `222.38 → 90.89 ms`（`2.45×`），端到端 `238.10 → 103.87 ms`（`2.29×`）。
+- **原生 `float(int)` 直发**：`selfhost/native_cpp.hua` 对 `int`/`float` 参数的 `float(x)` 直发 `static_cast<hn::F>(x)`；预热 `w10_float` `216.58 → 8.23 ms`（`26.3×`，追平 C++ `-O2` `8.10 ms`）。
+- **不动点与回归**：`huaBin/` 16 模块 `G1 == G2` C++（`56152bac...`）与 `C2(9.02s) == C3(100.62s, 868,695,635 步)` 逐字节不动点（`d1ccd905...`）通过，9 项 VM/运行时回归与 5 项 SDK 回归全过。[实测记录](knowledge/bootstrap-performance/runs/2026-11-28-huab-vm-list-struct-native-float.md)
+
+## 2026-11-28 HUAB 整数列表连续存储验收
+
+30 万项列表峰值工作集 58.34 → 14.55 MiB，预热 223.47 → 212.67 ms。原生桥、任务隔离与 18 项定向 CTest 通过。固定 C2 与完整 C3 逐字节一致。下一切片为寄存器 List 操作与 unwrap 融合。[实测记录](knowledge/bootstrap-performance/runs/2026-11-28-huab-int-list-storage.md)
+
+## 2026-11-28 对标 C++ `-O2` 性能攻坚第一批完成 + 第二、三批方案落盘
+
+基于本地最新工作区完成第一批原生性能改造并重装 `huaBin/`（尚未提交/推送 Git）：
+- **算术与标量快径**：原位内联 `bit_and`/`bit_or`/`bit_xor`/`shl`/`shr`/`ipow`、非负 `floor_div`/`mod` 快径与头文件内联 `enter_scalar`/`leave_scalar`，消除纯表达式 `({...})` 包裹并放开 `supports_scalar()` 位运算白名单；预热 `02_int_loop` 由 `122.06 ms` 降至 **`4.55 ms`（`26.8×`，追平 C++ `-O2` `4.53 ms`）**，EXE 由 `2.13 MiB` 缩至 `0.46 MiB`。
+- **`std.list` 全内联、基数排序与 `unwrap` 窥孔融合**：清零 `std.list` 剩余 11 项桥接与 `std.bytes.{len,at}`，实现 64 位空趟跳过基数排序 `radix_sort_i64` 与 `unwrap(list.get/append/set)` / `unwrap(bytes.at)` 融合；预热 10 万整数排序由 `27.39 ms` 降至 **`0.94 ms`（`29.1×`，反超 C++ `std::sort` `1.94 ms` 达 `2.05×`）**，内存 `27.29 → 9.33 MiB`；`08_file_io` `27.28 → 11.40 ms`、`04_list_vec` `18.97 → 12.53 ms`。
+- **未逃逸 POD 结构体去 `RecordStorage` 包装**：静态收集 `e.pinned`，纯值结构体直出扁平 POD `struct` + 标量 `inline capture_value/clone`；`07_struct_compute` `18.10 → 13.29 ms`、`03_fib_rec` `22.94 → 13.48 ms`。
+- **不动点与文档**：`huaBin/` 达成 `G1 == G2` PE/C++（`0353c36b...` / `1c8eb764...`）与 `C2(9.64s) == C3(98.46s)` 不动点（`d1ccd905...`）；`native_perf_batch1_tests.py` 与 `stdlib_contract` 全过。第二、三批任务级方案已写入 `docs/VM与自举性能改造分析.md` 0.3 节与 [方案文档](knowledge/bootstrap-performance/designs/2026-11-28-cpp-parity-batch2-batch3-plan.md)（按用户要求，完成后移除活文档中的待办方案描述）。[实测记录](knowledge/bootstrap-performance/runs/2026-11-28-native-perf-batch1-vs-cpp.md)
+
+## 2026-11-27 `selfhost/` 收尾：编译期 `const` 折叠、`@test`/属性与 `HUA-D010` 警告清零
+
+基于 `main@0c2afec` 完成三项自举收尾工作（尚未提交/推送 Git；`HUA-D036`/`HUA-D037` 按用户安排列入后续待办）：
+- **编译期 `const` 折叠**：`selfhost/{types,lowering}.hua` 替换原 `E8201`，支持标量字面量、前序 `const` 引用、一元/二元算术逻辑位运算折叠并降级为折叠字面量 `Let`，与宿主对齐溢出 `E4002`、除零 `E4004`、负整数幂/移位越界 `E4005` 及非常量 `E3007`。
+- **`@test` 与全部 6 项属性**：`selfhost/{parser,types}.hua` 补齐 `@deprecated`/`@doc`/`@inline`/`@noinline`/`@entry`/`@test` 解析校验（`E2002`）与 `@test` 顶层/无参/非异步/`void` 或 `Result<void,E>` 语义核验（`E3004`）。
+- **`HUA-D010` Clang `-Wreturn-type` 清零**：`selfhost/native_cpp.hua` 对无通配符穷尽枚举/`bool` `match` 追加 `else{hn::fail(...,"invalid match discriminant","E4001");}`（`[[noreturn]]`），同时补齐原生 `~` 与浮点 `**` 代码生成；13.3 MiB 完整 `g2-self.cpp` 通过 Clang `-Wreturn-type -Werror=return-type` 0 警告门禁。
+- **不动点与验收**：重装配 `huaBin/` 达成 16 模块 `G1 == G2` PE/C++（`abaa6424...` / `ffbccc3a...`）与 `C2(9.42s) == C3(93.12s, 873,558,023 步)` HUAB 逐字节不动点（`d1ccd905...`，`6,746,020` 字节，`100,911` 指令，`format 17`）；`tests/selfhost_const_test_attr_tests.py --sdk huaBin`（四路径 + `hua test` + `-Werror=return-type` + 13 项负例，`5.18s`）、`selfhost_methods_interface_generics_tests.py`（`3.72s`）与 `step5_direction_a_tests.py`（`3.38s`）全过。[验收记录](knowledge/bootstrap-performance/runs/2026-11-27-selfhost-const-test-d010.md)
+
 ## 2026-11-27 方向 B1/B2/B3 完成：`selfhost/` 补齐固有方法、`interface` 与显式用户泛型
 
 基于 `main@269e76c` 完成方向 B1/B2/B3（尚未提交/推送 Git）：

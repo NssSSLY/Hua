@@ -62,8 +62,10 @@ bool can_discard_result(const Value& value, unsigned depth = 0) {
     if (depth > 128) return false;
     if (value_kind(value) <= 4 || holds<NumericValue>(value.data)) return true;
     auto safe = [depth](const Value& item) { return can_discard_result(item, depth + 1); };
-    if (auto list = cget_if<ListValue>(&value.data))
+    if (auto list = cget_if<ListValue>(&value.data)) {
+        if (list->data->stores_ints()) return depth < 128 || list->data->ints.empty();
         return std::all_of(list->data->values.begin(), list->data->values.end(), safe);
+    }
     if (auto map = cget_if<MapValue>(&value.data))
         return std::all_of(map->data->entries.begin(), map->data->entries.end(),
                            [&](const auto& entry) { return safe(entry.second); });

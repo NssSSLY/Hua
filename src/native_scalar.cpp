@@ -9,10 +9,6 @@
 
 namespace hn {
 namespace {
-constexpr unsigned call_limit = 128;
-std::array<const SourceSpan*, call_limit> sites{};
-unsigned depth = 0;
-
 void write(FILE* stream, std::string_view text) {
     std::fwrite(text.data(), 1, text.size(), stream);
 }
@@ -21,12 +17,6 @@ void write(FILE* stream, std::string_view text) {
 [[noreturn]] void fail(const SourceSpan& site, const char* message, const char* code) {
     throw hua::Diagnostic(code, site, message);
 }
-unsigned enter_scalar(const SourceSpan& site) {
-    if (depth >= call_limit) [[unlikely]] fail(site, "function call depth limit exceeded (128)", "E4099");
-    sites[depth] = &site;
-    return depth++;
-}
-void leave_scalar(unsigned previous) { depth = previous; }
 
 void print(const SourceSpan&, std::initializer_list<Value> arguments) {
     bool first = true;
@@ -44,14 +34,14 @@ void print(const SourceSpan&, std::initializer_list<Value> arguments) {
 }
 
 int run_main(int, char**, const SourceSpan& main_site, Value (*body)()) {
-    sites[0] = &main_site;
-    depth = 1;
+    scalar_state.sites[0] = &main_site;
+    scalar_state.depth = 1;
     try {
         body();
         return 0;
     } catch (const hua::Diagnostic& error) {
         auto reported = error;
-        for (unsigned i = depth; i-- > 0;) reported.add_context(*sites[i], "called from");
+        for (unsigned i = scalar_state.depth; i-- > 0;) reported.add_context(*scalar_state.sites[i], "called from");
         const auto& file = reported.span().file_id;
         if (!file.empty()) {
             const std::filesystem::path path(std::u8string(file.begin(), file.end()));

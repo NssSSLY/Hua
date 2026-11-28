@@ -127,7 +127,7 @@ void gc_fallback(){
     file_checkpoint(&f.context);check(f.stats->closes==1,"host checkpoint drains fallback");check(used(f.context,R::Metric::handles)==0,"fallback refund");
 }
 void clone_boundaries(){
-    ++cases;Fixture f;auto list=managed<ListData>();list->element_type="std.file.File";list->values.push_back(f.file);
+    ++cases;Fixture f;auto list=managed<ListData>("std.file.File");list->values.push_back(f.file);
     auto map=managed<MapData>();map->key_type="string";map->item_type="std.file.File";map->entries.emplace(std::string("x"),f.file);
     auto structure=managed<StructData>();structure->name="Box";structure->fields.emplace("x",f.file);
     auto storage=managed<std::vector<Value>>();storage->push_back(f.file);

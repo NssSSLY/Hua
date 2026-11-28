@@ -29,6 +29,7 @@
 #include "hua/file.hpp"
 #include "hua/enum_value.hpp"
 #include "hua/location.hpp"
+#include <algorithm>
 #include <set>
 #include <bit>
 #include <cstdlib>
@@ -52,12 +53,15 @@ Kind declared_kind(std::string_view type){if(type.empty()||type=="void")return K
 enum class R : std::uint8_t {
     Mov, IntToFloat,
     AddI, SubI, MulI, FloorDivI, ModI, LtI, LeI, GtI, GeI, EqI, NeI,
+    BitAndI, BitOrI, BitXorI, ShlI, ShrI,
     AddF, SubF, MulF, DivF, LtF, LeF, GtF, GeF, EqF, NeF,
     EqB, NeB, NotB, NegI, NegF,
     Binary, Unary, // general evaluation of scalar operands with a scalar result
     Jump, JumpFalse, JumpTrue,
     RangeInit, IterNext,
     Call, CallBuiltin, Return, ReturnVoid, ReturnValue,
+    ListLen, ListGetI, ListSetI, ListAppendI,
+    PlainMakeStruct, PlainInitField, PlainBind, PlainField,
     // Value instructions (frame VM semantics of the bytecode instruction at origin).
     VMov, VLoad, VLoadGlobal, VBind, VStore, VBinary, VUnary, VJumpFalse, VJumpTrue, VCheck,
     VMember, VIndex, VCheckIndex, VCheckSlice, VPropagate,
@@ -101,6 +105,7 @@ Kind general_unary(std::string_view text,Kind k){
 }
 struct VirtualMachine::RegisterCode {
     std::vector<Ins> code;
+    std::vector<const std::shared_ptr<const PlainRecordLayout>*> plain_builds;
     std::vector<const Instruction*> origin;
     std::vector<RegisterValue> constants;
     std::vector<Value> value_constants;
@@ -116,6 +121,10 @@ struct VirtualMachine::RegisterCode {
     std::vector<bool> scalar_calls; // every argument is a scalar of its parameter's kind (no conversion)
     struct Builtin { std::string name; const BuiltinInfo* info{}; std::vector<Kind> kinds; };
     std::vector<Builtin> builtins;
+    struct FusedList { std::uint32_t inner_builtin{}, unwrap_builtin{}; const Instruction* unwrap_origin{}; };
+    std::vector<FusedList> fused_lists;
+    struct PlainFieldInfo { const PlainRecordLayout* layout{}; unsigned offset{}; };
+    std::vector<PlainFieldInfo> plain_fields;
     std::vector<Binding*> globals;
     std::vector<std::string> types; // declared local types used by VStore
     mutable std::vector<std::unique_ptr<AccessCache>> caches;
@@ -124,14 +133,18 @@ struct VirtualMachine::RegisterCode {
 };
 struct RegisterTranslator {
     using RegisterCode=VirtualMachine::RegisterCode;
-    struct Entry { Kind kind{Kind::Bad}; std::uint16_t reg{}; const Node* function{}; std::string builtin; Kind target_kind{}; bool target_mutable{}; std::uint32_t target_type{}; bool write_root{};
+    struct Entry { Kind kind{Kind::Bad}; std::uint16_t reg{}; const Node* function{}; std::string builtin; Kind target_kind{}; bool target_mutable{}; std::uint32_t target_type{}; bool write_root{}; const PlainRecordLayout* plain{};
         bool same(const Entry& o)const{return kind==o.kind&&function==o.function&&builtin==o.builtin;} };
-    struct Local { std::uint16_t reg; Kind kind; bool mutable_binding; std::uint32_t type; }; // type: index+1 into out.types, 0 unknown
+    struct Local { std::uint16_t reg; Kind kind; bool mutable_binding; std::uint32_t type; const PlainRecordLayout* plain{}; }; // type: index+1 into out.types, 0 unknown
     struct Iterator { bool range; std::uint16_t base, value; };
     const Code& code;RegisterCode& out;
     std::function<VirtualMachine::Binding*(const std::string&)> global;
     std::function<const VirtualMachine::FunctionLayout&(const Node*)> layout_of;
+    std::function<const PlainRecordLayout*(const std::string&)> plain_layout_of;
     const std::vector<std::uint8_t>& write_mode;
+    const std::vector<bool>& snapshot_load;
+    const std::vector<const std::shared_ptr<const PlainRecordLayout>*>& plain_builds;
+    const std::vector<bool>& plain_initializers;
     std::set<std::pair<std::size_t,std::size_t>>& boxed; // (label pc, depth) slots merged as Value
     std::vector<Entry> stack;
     std::vector<std::unordered_map<std::string,Local>> scopes;
@@ -202,6 +215,9 @@ struct RegisterTranslator {
         if(l.kind==Kind::Int&&r.kind==Kind::Int){
             if(text=="+"){op=R::AddI;k=Kind::Int;}else if(text=="-"){op=R::SubI;k=Kind::Int;}else if(text=="*"){op=R::MulI;k=Kind::Int;}
             else if(text=="//"){op=R::FloorDivI;k=Kind::Int;}else if(text=="%"){op=R::ModI;k=Kind::Int;}
+            else if(text=="&"){op=R::BitAndI;k=Kind::Int;}else if(text=="|"){op=R::BitOrI;k=Kind::Int;}
+            else if(text=="^"){op=R::BitXorI;k=Kind::Int;}else if(text=="<<"){op=R::ShlI;k=Kind::Int;}
+            else if(text==">>"){op=R::ShrI;k=Kind::Int;}
             else if(text=="<"){op=R::LtI;k=Kind::Bool;}else if(text=="<="){op=R::LeI;k=Kind::Bool;}else if(text==">"){op=R::GtI;k=Kind::Bool;}
             else if(text==">="){op=R::GeI;k=Kind::Bool;}else if(text=="=="){op=R::EqI;k=Kind::Bool;}else if(text=="!="){op=R::NeI;k=Kind::Bool;}
         }else if(l.kind==Kind::Float&&r.kind==Kind::Float){
@@ -226,7 +242,8 @@ struct RegisterTranslator {
         for(const auto& p:layout.parameters){
             auto k=declared_kind(p.type);if(k==Kind::Bad||(p.mutable_view&&!handle_type(p.type))){why="param:"+p.type+(p.mutable_view?":mut":"");reject();}
             out.parameter_kinds.push_back(k);out.parameter_types.push_back(p.type);out.parameter_mut.push_back(p.mutable_view);
-            scopes.back()[p.name]=Local{new_register(k),k,false,type_index(p.type)};
+            const PlainRecordLayout* pl=(k==Kind::Any&&!p.mutable_view)?plain_layout_of(p.type):nullptr;
+            scopes.back()[p.name]=Local{new_register(k),k,false,type_index(p.type),pl};
         }
         out.returns=layout.returns;
         if(layout.returns.size()>1){why="multi-return";reject();}
@@ -265,8 +282,8 @@ struct RegisterTranslator {
             case Op::Load:{
                 if(auto local=find(op.text)){
                     if(local->kind!=Kind::Any){push(Entry{local->kind,local->reg});break;}
-                    const auto dst=T(stack.size());emit({R::VLoad,Kind::Any,fa|fb,fa|fb,dst,local->reg});
-                    Entry e{Kind::Any,dst};e.write_root=mode&&mode!=3;push(std::move(e));break;}
+                    const auto dst=T(stack.size());emit({R::VLoad,Kind::Any,fa|fb,fa|fb,dst,local->reg,0,0,snapshot_load[pc]?1u:0u});
+                    Entry e{Kind::Any,dst};e.write_root=mode&&mode!=3;e.plain=local->plain;push(std::move(e));break;}
                 auto binding=global(op.text);if(!binding)reject();
                 if(auto c=cget_if<Callable>(&binding->value.data)){
                     if(c->extra)reject();
@@ -284,10 +301,13 @@ struct RegisterTranslator {
                 Kind k=op.type.empty()?(scalar(v.kind)?v.kind:Kind::Any):declared;if(k==Kind::Bad)reject();
                 auto reg=new_register(k);
                 std::uint32_t type=op.type.empty()?(scalar(k)?type_index(std::string(k==Kind::Int?"int":k==Kind::Float?"float":"bool")):0):type_index(op.type);
+                const PlainRecordLayout* pl=nullptr;
+                if(k==Kind::Any)pl=op.type.empty()?v.plain:plain_layout_of(op.type);
                 if(scalar(k)&&k==v.kind)emit({R::Mov,k,fa|fb,0,reg,v.reg});
                 else if(k==Kind::Float&&v.kind==Kind::Int&&contextual)emit({R::IntToFloat,k,fa|fb,0,reg,v.reg});
+                else if(k==Kind::Any&&v.kind==Kind::Any&&v.plain&&(op.type.empty()||op.type==v.plain->name))emit({R::PlainBind,k,fa|fb,fa|fb,reg,v.reg,0,0,(static_cast<std::uint32_t>(v.kind)<<8)|(op.flag?1u:0u)|(contextual?2u:0u)});
                 else emit({R::VBind,k,fa|fb,static_cast<std::uint8_t>(file(k,fa)|file(v.kind,fb)),reg,v.reg,0,0,(static_cast<std::uint32_t>(v.kind)<<8)|(op.flag?1u:0u)|(contextual?2u:0u)});
-                scopes.back()[op.text]=Local{reg,k,op.flag,type};break;}
+                scopes.back()[op.text]=Local{reg,k,op.flag,type,pl};break;}
             case Op::LocateIndex:{
                 auto index=pop(),v=pop();if(!data(v.kind)||!data(index.kind))reject();
                 const auto slot=locations++;
@@ -376,6 +396,17 @@ struct RegisterTranslator {
                 if(v.kind==Kind::Any&&!out.code.empty()&&out.code.back().op==R::VLoad&&out.code.back().a==v.reg&&(v.reg&temp_tag)&&!is_target[pc]&&write_mode[pc]==0&&pc>0&&write_mode[pc-1]==0){
                     v.reg=out.code.back().b;out.code.pop_back();out.origin.pop_back(); // read the local in place
                 }
+                if(v.kind==Kind::Any&&v.plain){
+                    const auto& fields=v.plain->fields;
+                    auto found=std::lower_bound(fields.begin(),fields.end(),op.text,[](const auto& f,const auto& n){return f.name<n;});
+                    if(found!=fields.end()&&found->name==op.text&&!found->child&&(found->tag==1||found->tag==2||found->tag==3)){
+                        const Kind fk=found->tag==1?Kind::Bool:found->tag==2?Kind::Int:Kind::Float;
+                        const std::uint32_t idx=static_cast<std::uint32_t>(out.plain_fields.size());
+                        out.plain_fields.push_back({v.plain,found->offset});
+                        emit({R::PlainField,fk,fa|fb,fb,dst,v.reg,0,0,idx});
+                        push(Entry{fk,dst});break;
+                    }
+                }
                 emit({R::VMember,v.kind,fa|fb,static_cast<std::uint8_t>(fa|file(v.kind,fb)),dst,v.reg});push(Entry{Kind::Any,dst});break;}
             case Op::Index:{
                 auto index=pop(),v=pop();if(!data(v.kind)||!data(index.kind))reject();const auto dst=T(stack.size());
@@ -389,12 +420,33 @@ struct RegisterTranslator {
                 auto v=pop();if(!data(v.kind))reject();const auto dst=T(stack.size());
                 emit({R::VPropagate,v.kind,fa|fb,static_cast<std::uint8_t>(fa|file(v.kind,fb)),dst,v.reg});push(Entry{Kind::Any,dst});break;}
             case Op::MakeArray:{const auto dst=T(stack.size());emit({R::VMakeArray,Kind::Any,fa,fa,dst});push(Entry{Kind::Any,dst});break;}
-            case Op::MakeStruct:{const auto dst=T(stack.size());emit({R::VMakeStruct,Kind::Any,fa,fa,dst});push(Entry{Kind::Any,dst});break;}
+            case Op::MakeStruct:{
+                const auto dst=T(stack.size());
+                std::uint32_t plan=0;
+                const PlainRecordLayout* pl=nullptr;
+                if(!plain_builds.empty()&&plain_builds[pc]){
+                    out.plain_builds.push_back(plain_builds[pc]);plan=static_cast<std::uint32_t>(out.plain_builds.size());
+                    pl=plain_builds[pc]->get();
+                }
+                if(plan&&op.text!="std.error.Value"&&op.text!="std.file.File"&&op.text!="std.file.IOFailure"){
+                    emit({R::PlainMakeStruct,Kind::Any,fa,fa,dst,0,0,0,plan});
+                }else{
+                    emit({R::VMakeStruct,Kind::Any,fa,fa,dst,0,0,0,plan});
+                }
+                Entry e{Kind::Any,dst};e.plain=pl;push(std::move(e));break;}
             case Op::MakeMap:{const auto dst=T(stack.size());emit({R::VMakeMap,Kind::Any,fa,fa,dst});push(Entry{Kind::Any,dst});break;}
             case Op::ArrayAppend:case Op::InitField:{
                 auto item=pop();if(!data(item.kind)||stack.empty()||stack.back().kind!=Kind::Any)reject();
                 canonical(stack.size()-1); // the literal under construction is a temporary
-                emit({op.op==Op::ArrayAppend?R::VAppend:R::VInitField,item.kind,fa|fb,static_cast<std::uint8_t>(fa|file(item.kind,fb)),stack.back().reg,item.reg});break;}
+                if(op.op==Op::InitField&&!plain_initializers.empty()&&plain_initializers[pc]&&stack.back().plain&&scalar(item.kind)){
+                    const auto& fields=stack.back().plain->fields;
+                    auto found=std::lower_bound(fields.begin(),fields.end(),op.text,[](const auto& f,const auto& n){return f.name<n;});
+                    if(found!=fields.end()&&found->name==op.text&&!found->child&&((found->tag==1&&item.kind==Kind::Bool)||(found->tag==2&&item.kind==Kind::Int)||(found->tag==3&&item.kind==Kind::Float))){
+                        emit({R::PlainInitField,item.kind,fa|fb,fa,stack.back().reg,item.reg,static_cast<std::uint16_t>(found->offset),0,1u});break;
+                    }
+                }
+                emit({op.op==Op::ArrayAppend?R::VAppend:R::VInitField,item.kind,fa|fb,static_cast<std::uint8_t>(fa|file(item.kind,fb)),stack.back().reg,item.reg,0,0,
+                    op.op==Op::InitField&&!plain_initializers.empty()&&plain_initializers[pc]?1u:0u});break;}
             case Op::MapInsert:{
                 auto item=pop(),key=pop();if(!data(item.kind)||!data(key.kind)||stack.empty()||stack.back().kind!=Kind::Any)reject();
                 canonical(stack.size()-1);
@@ -402,15 +454,87 @@ struct RegisterTranslator {
             case Op::Call:{
                 const std::size_t n=op.argument;if(stack.size()<n+1)reject();
                 const std::size_t base=stack.size()-n-1;
+                auto callee=stack[base];
+                if(callee.kind==Kind::Builtin){
+                    const auto& info=builtin_info(callee.builtin);
+                    if((info.standard&&info.standard->callback)||info.always_suspends||info.suspends_in_task||info.core==CoreBuiltin::task_start||info.core==CoreBuiltin::parallel_map||info.core==CoreBuiltin::task_await||info.core==CoreBuiltin::task_group_begin||info.core==CoreBuiltin::task_group_end)reject();
+                    auto try_elide_list_load=[&](std::uint16_t& list_reg){
+                        if(!out.code.empty()&&out.code.back().op==R::VLoad&&out.code.back().a==list_reg&&(list_reg&temp_tag)){
+                            const std::size_t load_pc=static_cast<std::size_t>(out.origin.back()-ins.data());
+                            bool safe=true;
+                            for(std::size_t p=load_pc+1;p<=pc;++p)if(is_target[p]){safe=false;break;}
+                            if(safe){list_reg=out.code.back().b;out.code.pop_back();out.origin.pop_back();}
+                        }
+                    };
+                    if(callee.builtin=="$std$list$len"&&n==1&&stack[base+1].kind==Kind::Any&&scalar_kind(op.type)==Kind::Int){
+                        stack[base+1].write_root=false;
+                        auto list_reg=stack[base+1].reg;
+                        try_elide_list_load(list_reg);
+                        std::vector<Kind> args{Kind::Any};
+                        out.builtins.push_back({callee.builtin,&info,std::move(args)});
+                        const auto bidx=static_cast<std::uint32_t>(out.builtins.size()-1);
+                        emit({R::ListLen,Kind::Int,fa|fb,fb,T(base),list_reg,0,0,bidx});
+                        stack.resize(base);push(Entry{Kind::Int,T(base)});break;
+                    }
+                    const bool fused_unwrap=base>=1&&stack[base-1].kind==Kind::Builtin&&stack[base-1].builtin=="unwrap"
+                        &&pc+1<ins.size()&&!is_target[pc+1]&&ins[pc+1].op==Op::Call&&ins[pc+1].argument==1;
+                    if(fused_unwrap){
+                        const auto& uinfo=builtin_info("unwrap");
+                        const auto ukind=scalar_kind(ins[pc+1].type);
+                        if(callee.builtin=="$std$list$get"&&n==2&&stack[base+1].kind==Kind::Any&&stack[base+2].kind==Kind::Int&&ukind==Kind::Int){
+                            stack[base+1].write_root=false;
+                            auto list_reg=stack[base+1].reg;
+                            const auto idx_reg=stack[base+2].reg;
+                            try_elide_list_load(list_reg);
+                            const auto inner_idx=static_cast<std::uint32_t>(out.builtins.size());
+                            out.builtins.push_back({callee.builtin,&info,{Kind::Any,Kind::Int}});
+                            const auto unwrap_idx=static_cast<std::uint32_t>(out.builtins.size());
+                            out.builtins.push_back({"unwrap",&uinfo,{Kind::Any}});
+                            const auto fidx=static_cast<std::uint32_t>(out.fused_lists.size());
+                            out.fused_lists.push_back({inner_idx,unwrap_idx,&ins[pc+1]});
+                            emit({R::ListGetI,Kind::Int,fa|fb|fc,fb,T(base-1),list_reg,idx_reg,0,fidx});
+                            stack.resize(base-1);push(Entry{Kind::Int,T(base-1)});++pc;break;
+                        }
+                        if(callee.builtin=="$std$list$set"&&n==3&&stack[base+1].kind==Kind::Any&&stack[base+2].kind==Kind::Int&&stack[base+3].kind==Kind::Int&&ukind==Kind::Bool){
+                            stack[base+1].write_root=false;
+                            auto list_reg=stack[base+1].reg;
+                            const auto idx_reg=stack[base+2].reg;
+                            const auto val_reg=stack[base+3].reg;
+                            try_elide_list_load(list_reg);
+                            const auto inner_idx=static_cast<std::uint32_t>(out.builtins.size());
+                            out.builtins.push_back({callee.builtin,&info,{Kind::Any,Kind::Int,Kind::Int}});
+                            const auto unwrap_idx=static_cast<std::uint32_t>(out.builtins.size());
+                            out.builtins.push_back({"unwrap",&uinfo,{Kind::Any}});
+                            const auto fidx=static_cast<std::uint32_t>(out.fused_lists.size());
+                            out.fused_lists.push_back({inner_idx,unwrap_idx,&ins[pc+1]});
+                            emit({R::ListSetI,Kind::Bool,fa|fb|fc|fd,fb,T(base-1),list_reg,idx_reg,val_reg,fidx});
+                            stack.resize(base-1);push(Entry{Kind::Bool,T(base-1)});++pc;break;
+                        }
+                        if(callee.builtin=="$std$list$append"&&n==2&&stack[base+1].kind==Kind::Any&&stack[base+2].kind==Kind::Int&&ukind==Kind::Int){
+                            stack[base+1].write_root=false;
+                            auto list_reg=stack[base+1].reg;
+                            const auto val_reg=stack[base+2].reg;
+                            try_elide_list_load(list_reg);
+                            const auto inner_idx=static_cast<std::uint32_t>(out.builtins.size());
+                            out.builtins.push_back({callee.builtin,&info,{Kind::Any,Kind::Int}});
+                            const auto unwrap_idx=static_cast<std::uint32_t>(out.builtins.size());
+                            out.builtins.push_back({"unwrap",&uinfo,{Kind::Any}});
+                            const auto fidx=static_cast<std::uint32_t>(out.fused_lists.size());
+                            out.fused_lists.push_back({inner_idx,unwrap_idx,&ins[pc+1]});
+                            emit({R::ListAppendI,Kind::Int,fa|fb|fc,fb,T(base-1),list_reg,val_reg,0,fidx});
+                            stack.resize(base-1);push(Entry{Kind::Int,T(base-1)});++pc;break;
+                        }
+                    }
+                }
                 // A write-mode load lent to a `mut` handle parameter is consumed here.
                 for(std::size_t d=base+1;d<stack.size();++d){stack[d].write_root=false;canonical(d);}
                 std::vector<Kind> args;for(std::size_t d=base+1;d<stack.size();++d)args.push_back(stack[d].kind);
-                auto callee=stack[base];
-                Kind result;R call;std::uint32_t index;
+                Kind result;R call;std::uint32_t index;const PlainRecordLayout* ret_plain=nullptr;
                 if(callee.kind==Kind::Function){
                     const auto& l=layout_of(callee.function);
                     if(l.parameters.size()!=n||l.returns.size()>1)reject();
                     result=l.returns.empty()?Kind::Void:declared_kind(l.returns[0]);if(result==Kind::Bad)reject();
+                    if(result==Kind::Any&&l.returns.size()==1)ret_plain=plain_layout_of(l.returns[0]);
                     index=static_cast<std::uint32_t>(out.callees.size());out.callees.push_back(callee.function);out.call_arguments.push_back(std::move(args));call=R::Call;
                 }else if(callee.kind==Kind::Builtin){
                     const auto& info=builtin_info(callee.builtin);
@@ -419,7 +543,7 @@ struct RegisterTranslator {
                     out.builtins.push_back({callee.builtin,&info,std::move(args)});index=static_cast<std::uint32_t>(out.builtins.size()-1);call=R::CallBuiltin;
                 }else reject();
                 emit({call,result,static_cast<std::uint8_t>((result==Kind::Void?0:fa)|fb|fd),static_cast<std::uint8_t>(file(result,fa)|fd),T(base),T(base+1),static_cast<std::uint16_t>(n),T(base+1),index});
-                stack.resize(base);push(Entry{result,result==Kind::Void?std::uint16_t(0):T(base)});break;}
+                stack.resize(base);Entry re{result,result==Kind::Void?std::uint16_t(0):T(base)};re.plain=ret_plain;push(std::move(re));break;}
             case Op::Return:{
                 auto v=pop();
                 if(out.result==Kind::Void){if(v.kind!=Kind::Void)reject();emit({R::ReturnVoid});}
@@ -475,7 +599,9 @@ VirtualMachine::RegisterCode* VirtualMachine::register_code(const Node& root){
                     code=std::make_shared<RegisterCode>();code->function=fn;
                     RegisterTranslator t{body->second,*code,[this](const std::string& name)->Binding*{
                         for(auto env=global_.get();env;env=env->parent.get())if(auto b=env->own(name))return b;return nullptr;},
-                        [this](const Node* callee)->const FunctionLayout&{return function_layout(*callee);},slots.write_mode,boxed};
+                        [this](const Node* callee)->const FunctionLayout&{return function_layout(*callee);},
+                        [this](const std::string& type)->const PlainRecordLayout*{auto* p=scalar_record_layout(type);return (p&&*p)?p->get():nullptr;},
+                        slots.write_mode,slots.snapshot_load,slots.plain_builds,slots.plain_initializers,boxed};
                     try{t.run(layout);t.finish();break;}
                     catch(const RegisterTranslator::Retry&){if(attempt<1024)continue;code.reset();break;}
                     catch(const RegisterTranslator::Reject&){code.reset();break;}
@@ -591,8 +717,30 @@ std::int64_t VirtualMachine::run_registers(const RegisterCode& c,RegisterValue* 
             case R::MulI:{std::int64_t x;if(__builtin_mul_overflow(r[i.b].i,r[i.c].i,&x)){general(i,pc-1);break;}r[i.a].i=x;break;}
             case R::FloorDivI:case R::ModI:{
                 const auto x=r[i.b].i,y=r[i.c].i;
+                if(x>=0&&y>0){
+                    HUA_PROFILE_COUNT(vm_register_nonnegative_divmod);
+                    r[i.a].i=i.op==R::ModI?x%y:x/y;break;
+                }
                 if(y==0||(x==std::numeric_limits<std::int64_t>::min()&&y==-1)){general(i,pc-1);break;}
                 std::int64_t q=x/y,rem=x%y;if(rem&&((rem<0)!=(y<0))){--q;rem+=y;}r[i.a].i=i.op==R::ModI?rem:q;break;}
+            case R::BitAndI:HUA_PROFILE_COUNT(vm_register_bitwise_fast);r[i.a].i=r[i.b].i&r[i.c].i;break;
+            case R::BitOrI:HUA_PROFILE_COUNT(vm_register_bitwise_fast);r[i.a].i=r[i.b].i|r[i.c].i;break;
+            case R::BitXorI:HUA_PROFILE_COUNT(vm_register_bitwise_fast);r[i.a].i=r[i.b].i^r[i.c].i;break;
+            case R::ShlI:case R::ShrI:{
+                const auto x=r[i.b].i,y=r[i.c].i;
+                if(y>=0&&y<64){
+                    if(i.op==R::ShrI){
+                        HUA_PROFILE_COUNT(vm_register_bitwise_fast);r[i.a].i=x>>y;break;
+                    }
+                    // Unsigned shift has defined wraparound. The signed round trip
+                    // tests the same range as the evaluator's checked doubling.
+                    const auto shifted=std::bit_cast<std::int64_t>(static_cast<std::uint64_t>(x)<<y);
+                    if((shifted>>y)==x){
+                        HUA_PROFILE_COUNT(vm_register_bitwise_fast);r[i.a].i=shifted;break;
+                    }
+                }
+                HUA_PROFILE_COUNT(vm_register_bitwise_fallback);
+                general(i,pc-1);break;}
             case R::LtI:r[i.a].i=r[i.b].i<r[i.c].i;break;
             case R::LeI:r[i.a].i=r[i.b].i<=r[i.c].i;break;
             case R::GtI:r[i.a].i=r[i.b].i>r[i.c].i;break;
@@ -673,6 +821,65 @@ std::int64_t VirtualMachine::run_registers(const RegisterCode& c,RegisterValue* 
                 }else raw=run_registers(callee,next,nextv,depth+1,call.span,&out);
                 if(i.x==Kind::Any)v[i.a]=std::move(out);else if(i.x!=Kind::Void)r[i.a].i=raw;
                 break;}
+            case R::ListLen:{
+                const auto& src=V(i.b);
+                if(auto* lv=hua::get_if<ListValue>(&src.data);lv&&lv->data)[[likely]]{
+                    r[i.a].i=static_cast<std::int64_t>(lv->data->size());break;
+                }
+                register_list_fallback(c,pc-1,r,v);break;}
+            case R::ListGetI:{
+                const auto& src=V(i.b);const auto idx=r[i.c].i;
+                if(auto* lv=hua::get_if<ListValue>(&src.data);lv&&lv->data&&lv->data->int_storage&&idx>=0&&static_cast<std::size_t>(idx)<lv->data->ints.size())[[likely]]{
+                    r[i.a].i=lv->data->ints[static_cast<std::size_t>(idx)];break;
+                }
+                register_list_fallback(c,pc-1,r,v);break;}
+            case R::ListSetI:{
+                const auto& src=V(i.b);const auto idx=r[i.c].i;
+                if(auto* lv=hua::get_if<ListValue>(&src.data);lv&&lv->writable&&lv->data&&lv->data->int_storage&&idx>=0&&static_cast<std::size_t>(idx)<lv->data->ints.size())[[likely]]{
+                    ++lv->data->revision;
+                    lv->data->ints[static_cast<std::size_t>(idx)]=r[i.d].i;
+                    r[i.a].i=1;break;
+                }
+                register_list_fallback(c,pc-1,r,v);break;}
+            case R::ListAppendI:{
+                constexpr std::size_t max_list_items=1'000'000;
+                const auto& src=V(i.b);
+                if(auto* lv=hua::get_if<ListValue>(&src.data);lv&&lv->writable&&lv->data&&lv->data->int_storage&&lv->data->ints.size()<max_list_items)[[likely]]{
+                    ++lv->data->revision;
+                    lv->data->ints.push_back(r[i.c].i);
+                    r[i.a].i=static_cast<std::int64_t>(lv->data->ints.size());break;
+                }
+                register_list_fallback(c,pc-1,r,v);break;}
+            case R::PlainMakeStruct:{
+                HUA_PROFILE_COUNT(vm_plain_record_built);
+                v[i.a]=Value(PlainRecord{*c.plain_builds[i.t-1],{},true});break;}
+            case R::PlainInitField:{
+                if(auto* plain=hua::get_if<PlainRecord>(&v[i.a].data))[[likely]]{
+                    plain->cells[i.c]=i.x==Kind::Bool?static_cast<std::uint64_t>(r[i.b].i!=0):std::bit_cast<std::uint64_t>(r[i.b].i);
+                    break;
+                }
+                register_value_op(c,pc-1,r,v,places);break;}
+            case R::PlainBind:{
+                const auto& op=*c.origin[pc-1];
+                if(i.temps&fb){
+                    if(auto* p=hua::get_if<PlainRecord>(&v[i.b].data);p&&(op.type.empty()||p->layout->name==op.type))[[likely]]{
+                        p->writable=(i.t&1)!=0;
+                        v[i.a]=std::move(v[i.b]);break;
+                    }
+                }
+                if(const auto* cp=cget_if<PlainRecord>(&V(i.b).data);cp&&(op.type.empty()||cp->layout->name==op.type))[[likely]]{
+                    PlainRecord copy=*cp;
+                    copy.writable=(i.t&1)!=0;
+                    v[i.a]=Value(std::move(copy));break;
+                }
+                register_value_op(c,pc-1,r,v,places);break;}
+            case R::PlainField:{
+                const auto& pf=c.plain_fields[i.t];
+                const auto& src=V(i.b);
+                if(const auto* p=cget_if<PlainRecord>(&src.data);p&&p->layout.get()==pf.layout)[[likely]]{
+                    r[i.a].i=std::bit_cast<std::int64_t>(p->cells[pf.offset]);break;
+                }
+                register_value_op(c,pc-1,r,v,places);break;}
             case R::Return:{const auto x=r[i.a].i;clear();return x;}
             case R::ReturnVoid:clear();return 0;
             case R::ReturnValue:{
@@ -742,8 +949,12 @@ void VirtualMachine::register_value_op(const RegisterCode& c,std::size_t at,Regi
                 if(i.x!=Kind::Void)put(i.x,i.a,std::move(out),at);
                 break;}
             case R::VMov:v[i.a]=V(i.b);break;
-            case R::VLoad:{auto& local=v[i.b];if(auto p=cget_if<PlainRecord>(&local.data);p&&p->writable)materialize_record(local);v[i.a]=local;break;}
+            case R::VLoad:{
+                auto& local=v[i.b];
+                if(!i.t)if(auto p=cget_if<PlainRecord>(&local.data);p&&p->writable)materialize_record(local);
+                v[i.a]=local;break;}
             case R::VLoadGlobal:{auto& value=c.globals[i.t]->value;if(auto p=cget_if<PlainRecord>(&value.data);p&&p->writable)materialize_record(value);v[i.a]=value;break;}
+            case R::PlainBind:
             case R::VBind:{
                 const auto& op=*c.origin[at];const Kind sk=static_cast<Kind>((i.t>>8)&0xf);
                 HUA_PROFILE_CONSTRAINT_SOURCE(binding);
@@ -767,10 +978,39 @@ void VirtualMachine::register_value_op(const RegisterCode& c,std::size_t at,Regi
                 v[i.a]=binary_value(op.text,left,right,op.span,op.flag);break;}
             case R::VUnary:{const auto& op=*c.origin[at];Value value=take(i,fb,Kind::Any,i.b);popped(value,op.span);v[i.a]=unary_value(op.text,value,op.span);break;}
             case R::VCheck:popped(V(i.a),c.span(at));break;
+            case R::PlainField:{
+                const auto& op=*c.origin[at];const auto& s=op.span;
+                auto finish_field=[&](Value out){put(i.x,i.a,std::move(out),at);};
+                if(!(i.temps&fb)&&!(i.b&const_tag)){
+                    auto& local=v[i.b];
+                    if(local.data.index()==6&&op.text!="len"){
+                        auto& object=hua::get<StructValue>(local.data);auto& cache=c.cache(at);
+                        if(auto* item=read_field(cache.field,object,op.text)){
+                            if(hua::holds_alternative<StructValue>(item->data)||holds<PlainRecord>(item->data)){
+                                auto* alias=field(cache.field,object,op.text);retain_record_alias(*alias);item=alias;}
+                            if(object.writable&&object.fields_readonly)[[unlikely]]{finish_field(copy_value(read_only(*item)));break;}
+                            finish_field(object.writable?*item:read_only(*item));break;}
+                    }
+                    if(auto p=cget_if<PlainRecord>(&local.data)){
+                        if(auto item=read_plain(c.cache(at).field,*p,op.text,true)){finish_field(std::move(*item));break;}
+                        if(p->writable)materialize_record(local);
+                    }
+                }
+                Value value=take(i,fb,Kind::Any,i.b);popped(value,s);
+                if(auto p=cget_if<PlainRecord>(&value.data)){if(auto item=read_plain(c.cache(at).field,*p,op.text,false)){finish_field(std::move(*item));break;}}
+                auto object=materialize_record(value);if(!object)runtime_error(s,"member access requires a struct","E4003");
+                auto& cache=c.cache(at);
+                if(auto* item=read_field(cache.field,*object,op.text)){
+                    if(hua::holds_alternative<StructValue>(item->data)||holds<PlainRecord>(item->data)){
+                        auto* alias=field(cache.field,*object,op.text);retain_record_alias(*alias);item=alias;
+                    }
+                    if(object->writable&&object->fields_readonly)[[unlikely]]{finish_field(copy_value(read_only(*item)));break;}
+                    finish_field(object->writable?*item:read_only(*item));break;}
+                runtime_error(s,"unknown struct member","E4003");break;}
             case R::VMember:{
                 const auto& op=*c.origin[at];const auto& s=op.span;
                 // A struct local read in place (the frame VM's Load+Member superinstruction);
-                // otherwise a local is loaded as Load does (PlainRecord materialized) first.
+                // Scalar PlainRecord fields can be read without materializing the local.
                 if(i.x==Kind::Any&&!(i.temps&fb)&&!(i.b&const_tag)){
                     auto& local=v[i.b];
                     if(local.data.index()==6&&op.text!="len"){
@@ -781,11 +1021,14 @@ void VirtualMachine::register_value_op(const RegisterCode& c,std::size_t at,Regi
                             if(object.writable&&object.fields_readonly)[[unlikely]]{v[i.a]=copy_value(read_only(*item));break;}
                             v[i.a]=object.writable?*item:read_only(*item);break;}
                     }
-                    if(auto p=cget_if<PlainRecord>(&local.data);p&&p->writable)materialize_record(local);
+                    if(auto p=cget_if<PlainRecord>(&local.data)){
+                        if(auto item=read_plain(c.cache(at).field,*p,op.text,true)){v[i.a]=std::move(*item);break;}
+                        if(p->writable)materialize_record(local);
+                    }
                 }
                 Value value=take(i,fb,i.x,i.b);popped(value,s);
                 if(op.text=="len"&&(holds<SliceValue>(value.data)||hua::holds_alternative<MapValue>(value.data)||is_string(value.data))){v[i.a]=aggregate_member(value,op.text,s);break;}
-                if(auto p=cget_if<PlainRecord>(&value.data)){if(auto item=plain_record_field(*p,op.text)){v[i.a]=std::move(*item);break;}}
+                if(auto p=cget_if<PlainRecord>(&value.data)){if(auto item=read_plain(c.cache(at).field,*p,op.text,false)){v[i.a]=std::move(*item);break;}}
                 auto object=materialize_record(value);if(!object)runtime_error(s,"member access requires a struct","E4003");
                 auto& cache=c.cache(at);
                 if(auto* item=read_field(cache.field,*object,op.text)){
@@ -842,15 +1085,24 @@ void VirtualMachine::register_value_op(const RegisterCode& c,std::size_t at,Regi
                 const auto& op=*c.origin[at];const auto& s=op.span;
                 if(op.text=="std.error.Value")runtime_error(s,"standard Error must be constructed through std.error","E4003");
                 if(op.text=="std.file.File"||op.text=="std.file.IOFailure")runtime_error(s,"opaque File/IOFailure must be constructed through std.file","E4003");
+                if(i.t){
+                    HUA_PROFILE_COUNT(vm_plain_record_built);
+                    v[i.a]=Value(PlainRecord{*c.plain_builds[i.t-1],{},true});break;
+                }
+                HUA_PROFILE_COUNT(vm_boxed_record_built);
                 auto object=managed<StructData>();object->name=op.text;
                 auto [layout,inserted]=enum_layouts_.try_emplace(op.text);
                 if(inserted)layout->second=enum_layout(*model_.structures.at(op.text));
                 object->enumeration=layout->second;
                 if(!object->enumeration){auto [shape,fresh]=record_layouts_.try_emplace(op.text);if(fresh)shape->second=record_layout(*model_.structures.at(op.text));object->fields=RecordFields(shape->second);}
                 v[i.a]=Value(StructValue{object,true});break;}
+            case R::PlainInitField:
             case R::VInitField:{
                 const auto& op=*c.origin[at];const auto& s=op.span;
                 Value item=take(i,fb,i.x,i.b);popped(item,s);
+                if(i.t)if(auto plain=hua::get_if<PlainRecord>(&v[i.a].data)){
+                    init_plain(c.cache(at).field,*plain,op,std::move(item));break;
+                }
                 auto object=hua::get_if<StructValue>(&v[i.a].data);if(!object)invalid(s);
                 auto value=enforce_type(std::move(item),field_type(c.cache(at).field,object->data->name,op.text,s),s,op.flag);
                 initialize_field(*object->data,op.text,std::move(value),s);break;}
@@ -871,5 +1123,37 @@ void VirtualMachine::register_value_op(const RegisterCode& c,std::size_t at,Regi
                 v[i.a]=std::move(value);break;}
     default:invalid(c.span(at));
     }
+}
+
+void VirtualMachine::register_list_fallback(const RegisterCode& c,std::size_t at,RegisterValue* r,Value* v){
+    const Ins& i=c.code[at];
+    auto V=[&](std::uint16_t x)->const Value&{return (x&const_tag)?c.value_constants[x&index_mask]:v[x];};
+    auto take_val=[&](std::uint8_t f,std::uint16_t x)->Value{if(i.temps&f)return std::move(v[x]);return V(x);};
+    auto put=[&](Kind k,std::uint16_t dst,Value value){
+        if(!unbox(value,k,r[dst]))runtime_error(c.span(at),"register VM result kind mismatch","E8002");
+    };
+    if(i.op==R::ListLen){
+        const auto& b=c.builtins[i.t];const auto& call=*c.origin[at];
+        ArgumentLease lease(*this);auto& args=lease.values;args.reserve(1);
+        args.push_back(take_val(fb,i.b));popped(args.back(),call.span);
+        HUA_PROFILE_COUNT(builtin_calls);
+        auto out=invoke_builtin(*b.info,b.name,args,call.span,output_,call.contextual,call.type,context_);
+        put(Kind::Int,i.a,std::move(out));return;
+    }
+    const auto& fl=c.fused_lists[i.t];
+    const auto& ib=c.builtins[fl.inner_builtin];
+    const auto& ub=c.builtins[fl.unwrap_builtin];
+    const auto& icall=*c.origin[at];
+    const auto& ucall=*fl.unwrap_origin;
+    ArgumentLease lease(*this);auto& args=lease.values;args.reserve(3);
+    args.push_back(take_val(fb,i.b));popped(args.back(),icall.span);
+    args.push_back(box(r[i.c],Kind::Int));
+    if(i.op==R::ListSetI)args.push_back(box(r[i.d],Kind::Int));
+    HUA_PROFILE_COUNT(builtin_calls);
+    auto res=invoke_builtin(*ib.info,ib.name,args,icall.span,output_,icall.contextual,icall.type,context_);
+    args.clear();args.push_back(std::move(res));
+    HUA_PROFILE_COUNT(builtin_calls);
+    auto out=invoke_builtin(*ub.info,ub.name,args,ucall.span,output_,ucall.contextual,ucall.type,context_);
+    put(i.x,i.a,std::move(out));
 }
 }

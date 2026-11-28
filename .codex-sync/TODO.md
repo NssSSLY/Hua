@@ -15,7 +15,15 @@
      - 后续分批（按需推进）：剩余 `86` 项（`random` 句柄 5、`deque`/`random` 多态+类型 14、多态 39、高阶回调 19、`task` 原生 9）。
   3. **【已完成 · 第 3 步】SQLite 原生扩展包**：已落地同步 Native ABI v2（`Bytes`、`NativeHandle` 代次控制块与 LIFO 清理、结构化 `Result` 错误、`HUAB 30 / native_abi 2`）、`native_libs` 随包 DLL 分发、零 `wasmtime` `NativeExternalHost` 与 `packages/sqlite/`；仓库外四路径（含干净目录实跑、N3 缓存恢复 DLL、缺 DLL `E7001`）、ABI v2 6 项负向诊断与百科 61 项错误码补全全过。[验收记录](knowledge/bootstrap-performance/runs/2026-11-26-step3-sqlite-extension.md)
   4. **【已完成 · 第 4 步】流式 I/O（`std.stream`）与 HTTPS 客户端（`std.url`/`std.http` + 纯 Hua `std.sse`）**：已落地 `std.stream`（14 函数）、`std.url`（4 函数）、平台无关 `HttpBackend` + Windows 零三方 DLL `WinHttpBackend`（14 函数，严格 TLS/`ca_cert_pem`、重定向剥离凭证头、响应上限、超时与真取消）、`HUAB 31` 与纯 Hua SDK 模块 `std.sse`；4A+4B+4C（HTTPS/SSE→SQLite Agent 闭环）四路径与三路径异步取消全过。[验收记录](knowledge/bootstrap-performance/runs/2026-11-27-step4-stream-http-sse.md)
-  5. **【全部完成 · 第 5 步 + 方向 A + 方向 B1/B2/B3】**第一波（5A/5B-regex/5C）、第二波（5B-gzip/5D 非回调/5E）、方向 A（32/32 内建模块 422/422 内建函数 100% 四路径全通）与方向 B1/B2/B3（`selfhost/` 固有方法、`interface` 与显式用户泛型全 4 路径 + 16 模块 `G1==G2`/`C2==C3` 不动点）均已验收（[方向 A](knowledge/bootstrap-performance/runs/2026-11-27-direction-a-422-stdlib-100pct.md) · [方向 B1/B2/B3](knowledge/bootstrap-performance/runs/2026-11-27-selfhost-methods-interface-generics.md)）。下一主线可选：自举 `const` 折叠与 `@test` / 跨平台 `HttpBackend` / 新生态包或 `HUA-D036`/`HUA-D037`。
+  5. **【全部完成 · 第 5 步 + 方向 A + 方向 B1/B2/B3 + `const`/`@test`/`HUA-D010`】**第一波（5A/5B-regex/5C）、第二波（5B-gzip/5D 非回调/5E）、方向 A（32/32 内建模块 422/422 内建函数 100% 四路径全通）、方向 B1/B2/B3（`selfhost/` 固有方法、`interface` 与显式用户泛型全 4 路径）及 `selfhost/` 编译期 `const` 折叠、`@test`/6 项属性与 `HUA-D010` 穷尽枚举 `-Wreturn-type` 0 警告均已验收，16 模块 `G1==G2`（`abaa6424...`）/`C2==C3`（`d1ccd905...`，`9.42s / 93.12s`）已同步至 `huaBin/`（[方向 A](knowledge/bootstrap-performance/runs/2026-11-27-direction-a-422-stdlib-100pct.md) · [方向 B1/B2/B3](knowledge/bootstrap-performance/runs/2026-11-27-selfhost-methods-interface-generics.md) · [const/@test/D010](knowledge/bootstrap-performance/runs/2026-11-27-selfhost-const-test-d010.md)）。
+  6. **【进行中 · 对标 C++ `-O2` 性能三批路线（第一批 + 寄存器 VM 列表/结构体融合 + 原生 `float(int)` 已验收）】**：
+     - **第一批 + HUAB 2A/2B/2C + 原生 `float(int)`（已完成）**：原生 `02_int_loop` `4.55 ms` 追平 C++、`09_sort_algo` `0.94 ms` 反超 C++ `2.05×`、`w10_float` `8.23 ms` 追平 C++ `8.10 ms`；HUAB `w02_int_loop` `68.22 ms`、`w04_list_vec` `214.62 → 16.04 ms`（`13.4×`，`14.58 MiB`）、`w07_struct_compute` `222.38 → 90.89 ms`（`2.45×`），`huaBin/` 已更新并达成 `G1 == G2` 与 `C2 == C3` 不动点（`d1ccd905...`）。[第一批实测](knowledge/bootstrap-performance/runs/2026-11-28-native-perf-batch1-vs-cpp.md) · [HUAB 融合与原生浮点实测](knowledge/bootstrap-performance/runs/2026-11-28-huab-vm-list-struct-native-float.md)
+     - **第二批（待执行 · 完成后从活文档移除待办方案描述）**：`hn::Str` 24B SSO + 高频 `std.strings`（`format_int` 等）去桥接 + `Map<Str, V>` 透明异构查询融合（目标：`05_map_ops` `<= 7.0 ms` 反超 C++ `std::unordered_map`，`06_string_ops` `<= 19.5 ms` 追平 C++）。[任务级方案](knowledge/bootstrap-performance/designs/2026-11-28-cpp-parity-batch2-batch3-plan.md)
+     - **第三批（待执行 · 完成后从活文档移除待办方案描述）**：阶段 3A（VM 同构无装箱 `ListData`、开放寻址 `MapData`、加载期 `CodeLayout` 超指令融合、`PlainRecord` 原位构造、16B `Value` + `[[clang::musttail]]`）与阶段 3B（静态类型 Copy-and-Patch 基线 JIT）。[任务级方案](knowledge/bootstrap-performance/designs/2026-11-28-cpp-parity-batch2-batch3-plan.md)
+  7. **其他后续待办优先级**：
+     - **自举前端与脱离 C++ 阶段 1**：`selfhost/` 精确数值（`i8`–`u64`/`f32`/`f64`/`byte`/`isize`/`usize`/`sizeof`/`alignof`）与局部结构补齐；用纯 Hua 重写 `hua` CLI 主入口并逐步退役历史 C++ 前端；完整运行时 `--release` EXE 体积瘦身、静态单文件 EXE 与 Wasmtime 可选包化（`HUA-D013`/`HUA-D021`）。
+     - **质量债务（已明确后置）**：`HUA-D036`（宿主 C++ `sema` 耗时与测试时限）、`HUA-D037`（3 项既有测试断言漂移与 `archives_extensions` 变异测试）。
+     - **跨平台/运行时与性能深化**：Linux/macOS/iOS `HttpBackend` 与 POSIX Task（`HUA-D003`/`HUA-D012`）、通用 TCP/UDP/HTTP Server、`packages/python/` 深度实跑；非 C04 自举阶段剖析优化（`HUA-D028`）与 `C09`/`A12`/`B10`/`G1–G3` 总验收（`HUA-D034`）。
 
 ## 当前待办 · Hua 自身工具链与发行（2026-11-18）
 
@@ -157,3 +165,9 @@ Windows N2.1–N2.5 已验。当前结果包括普通结构体和枚举快照、
 - 进入第 2 步：建立单一权威公共签名与 since 版本数据，自动校验各端目录并分批补齐剩余标准库双端覆盖。
 
 - 待用户确认第 2 步方案后开始实施，或先提交当前第 1 步及文档成果。
+
+- 后续按需选择：1) selfhost 精确数值/局部结构补齐与纯 Hua CLI 退役 C++ 前端；2) HUA-D036/HUA-D037；3) 跨平台 HttpBackend / POSIX Task 或 EXE 体积瘦身。
+
+- 下一优先：执行第二批任务（hn::Str 24B SSO + std.strings 高频函数去桥接 + Map<Str,V> 异构查找融合，冲击反超 C++ std::unordered_map），完成后移除文档中第二批待办方案描述。
+
+- 按 0.3 节验证 list.get/set/append 与 unwrap 的寄存器融合，分开计数与真实输入复验。

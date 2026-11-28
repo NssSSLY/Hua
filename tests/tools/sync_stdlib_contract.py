@@ -42,6 +42,8 @@ STD_NATIVE_INLINE = {
     ("strings", "starts_with"),
     ("strings", "ends_with"),
     ("strings", "slice"),
+    ("bytes", "len"),
+    ("bytes", "at"),
     ("list", "clear"),
     ("list", "extend"),
     ("list", "from_slice"),
@@ -51,6 +53,17 @@ STD_NATIVE_INLINE = {
     ("list", "get"),
     ("list", "pop"),
     ("list", "set"),
+    ("list", "reserve"),
+    ("list", "insert"),
+    ("list", "remove_at"),
+    ("list", "index_of"),
+    ("list", "contains"),
+    ("list", "reverse"),
+    ("list", "sort"),
+    ("list", "swap"),
+    ("list", "truncate"),
+    ("list", "slice"),
+    ("list", "dedup"),
 }
 
 MODULE_TYPE_EXPORTS: dict[str, list[str]] = {

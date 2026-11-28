@@ -7,6 +7,13 @@ import signatures as signatures
 import std.list as list
 import std.strings as strings
 import std.alg as alg
+import std.json as json
+import std.math as math
+pub struct ConstValue { kind int
+    int_val int
+    float_val float
+    bool_val bool
+    str_val string }
 pub struct Info { type_name string
     declared string
     writable bool
@@ -43,6 +50,8 @@ pub struct Model { graph modules.Graph
     abstracts map[string]bool
     relations map[string]map[string]bool
     facts map[string]Info
+    constants map[string]ConstValue
+    const_nodes map[string]ConstValue
     capabilities map[string]flow.Fact
     work int
     capability_passes int }
@@ -1181,6 +1190,242 @@ fn binding(m mut Model, e mut Environment, n ast.Node, actual Info, value ast.No
     m.facts[key(e.unit.id,n.id.index)] = result
     return ok()
 }
+fn const_int(v int) ConstValue { return ConstValue{kind:2,int_val:v,float_val:0.0,bool_val:false,str_val:""} }
+fn const_float(v float) ConstValue { return ConstValue{kind:3,int_val:0,float_val:v,bool_val:false,str_val:""} }
+fn const_bool(v bool) ConstValue { return ConstValue{kind:1,int_val:0,float_val:0.0,bool_val:v,str_val:""} }
+fn const_str(v string) ConstValue { return ConstValue{kind:4,int_val:0,float_val:0.0,bool_val:false,str_val:v} }
+fn const_nil() ConstValue { return ConstValue{kind:0,int_val:0,float_val:0.0,bool_val:false,str_val:""} }
+fn parse_const_float(e Environment, n ast.Node, raw string) Result<float> {
+    var t = strings.replace(raw,"_","")
+    var sign = ""
+    if strings.starts_with(t,"-") { sign = "-"
+        t = rules.cut(t,1,len(t)) }
+    while len(t)>1 && rules.cut(t,0,1)=="0" && strings.contains("0123456789",rules.cut(t,1,2)) { t = rules.cut(t,1,len(t)) }
+    if len(t)>0 && rules.cut(t,0,1)=="." { t = "0"+t }
+    if strings.ends_with(t,".") { t += "0" }
+    let decoded = json.decode(sign+t)
+    if is_err(decoded) { return err(fail(e,n,"E4002","floating literal is outside finite float64 range")) }
+    let fv = json.as_float(unwrap(decoded))
+    if is_err(fv) { return err(fail(e,n,"E4002","floating literal is outside finite float64 range")) }
+    return ok(unwrap(fv))
+}
+fn check_const_float(e Environment, n ast.Node, v float) Result<ConstValue> {
+    let encoded = json.encode(v)
+    if is_err(encoded) { return err(fail(e,n,"E4002","floating result is not finite")) }
+    return ok(const_float(v))
+}
+fn eval_const(m Model, e Environment, id ast.NodeId) Result<ConstValue> {
+    let n = get(e,id)
+    let k = ast.kind(n.payload)
+    let text = ast.payload_text(n.payload)
+    let i_min = int("-9223372036854775808")
+    let i_max = 9223372036854775807
+    if k == "Integer" {
+        let parsed = rules.integer_literal(text,false)
+        if is_err(parsed) { return err(fail(e,n,"E4002",unwrap_err(parsed))) }
+        return ok(const_int(int(unwrap(parsed))))
+    }
+    if k == "Float" { return ok(const_float(parse_const_float(e,n,text)?)) }
+    if k == "String" { return ok(const_str(text)) }
+    if k == "Boolean" { return ok(const_bool(text == "true")) }
+    if k == "Nil" { return ok(const_nil()) }
+    if k == "Name" {
+        let name = target(m,e,n)
+        if !has(m.constants,name) { return err(fail(e,n,"E3007","const initializer requires only compile-time constants")) }
+        return ok(unwrap(m.constants[name]))
+    }
+    if k == "Unary" {
+        let child = get(e,n.children[0])
+        if text == "-" && ast.kind(child.payload) == "Integer" {
+            let parsed = rules.integer_literal(ast.payload_text(child.payload),true)
+            if is_err(parsed) { return err(fail(e,n,"E4002",unwrap_err(parsed))) }
+            return ok(const_int(int(unwrap(parsed))))
+        }
+        let v = eval_const(m,e,n.children[0])?
+        if text == "+" {
+            if v.kind == 2 || v.kind == 3 { return ok(v) }
+            return err(fail(e,n,"E3007","const unary + requires numeric value"))
+        }
+        if text == "-" {
+            if v.kind == 2 {
+                if v.int_val == i_min { return err(fail(e,n,"E4002","integer overflow")) }
+                return ok(const_int(-v.int_val))
+            }
+            if v.kind == 3 { return ok(const_float(-v.float_val)) }
+            return err(fail(e,n,"E3007","const unary - requires numeric value"))
+        }
+        if text == "!" {
+            if v.kind == 1 { return ok(const_bool(!v.bool_val)) }
+            return err(fail(e,n,"E3007","const unary ! requires bool value"))
+        }
+        if text == "~" {
+            if v.kind == 2 { return ok(const_int(-1 - v.int_val)) }
+            return err(fail(e,n,"E3007","const unary ~ requires int value"))
+        }
+        return err(fail(e,n,"E3007","const initializer is not a supported compile-time expression"))
+    }
+    if k == "Binary" {
+        let left = eval_const(m,e,n.children[0])?
+        if text == "&&" {
+            if left.kind != 1 { return err(fail(e,n,"E3007","const && requires bool")) }
+            if !left.bool_val { return ok(const_bool(false)) }
+            let right = eval_const(m,e,n.children[1])?
+            if right.kind != 1 { return err(fail(e,n,"E3007","const && requires bool")) }
+            return ok(const_bool(right.bool_val))
+        }
+        if text == "||" {
+            if left.kind != 1 { return err(fail(e,n,"E3007","const || requires bool")) }
+            if left.bool_val { return ok(const_bool(true)) }
+            let right = eval_const(m,e,n.children[1])?
+            if right.kind != 1 { return err(fail(e,n,"E3007","const || requires bool")) }
+            return ok(const_bool(right.bool_val))
+        }
+        let right = eval_const(m,e,n.children[1])?
+        if text == "+" && left.kind == 4 && right.kind == 4 { return ok(const_str(left.str_val + right.str_val)) }
+        if text == "==" || text == "!=" {
+            var eq = false
+            if left.kind == right.kind {
+                if left.kind == 0 { eq = true }
+                else if left.kind == 1 { eq = left.bool_val == right.bool_val }
+                else if left.kind == 2 { eq = left.int_val == right.int_val }
+                else if left.kind == 3 { eq = left.float_val == right.float_val }
+                else if left.kind == 4 { eq = left.str_val == right.str_val }
+            } else if (left.kind == 2 && right.kind == 3) || (left.kind == 3 && right.kind == 2) {
+                var lf = left.float_val
+                if left.kind == 2 { lf = float(left.int_val) }
+                var rf = right.float_val
+                if right.kind == 2 { rf = float(right.int_val) }
+                eq = lf == rf
+            }
+            if text == "!=" { eq = !eq }
+            return ok(const_bool(eq))
+        }
+        if (text == "<" || text == "<=" || text == ">" || text == ">=") && left.kind == 4 && right.kind == 4 {
+            if text == "<" { return ok(const_bool(left.str_val < right.str_val)) }
+            if text == "<=" { return ok(const_bool(left.str_val <= right.str_val)) }
+            if text == ">" { return ok(const_bool(left.str_val > right.str_val)) }
+            return ok(const_bool(left.str_val >= right.str_val))
+        }
+        if left.kind == 2 && right.kind == 2 {
+            let a = left.int_val
+            let b = right.int_val
+            if text == "+" {
+                if (b > 0 && a > i_max - b) || (b < 0 && a < i_min - b) { return err(fail(e,n,"E4002","integer overflow")) }
+                return ok(const_int(a + b))
+            }
+            if text == "-" {
+                if (b < 0 && a > i_max + b) || (b > 0 && a < i_min + b) { return err(fail(e,n,"E4002","integer overflow")) }
+                return ok(const_int(a - b))
+            }
+            if text == "*" {
+                if a == 0 || b == 0 { return ok(const_int(0)) }
+                if (a == i_min && b == -1) || (b == i_min && a == -1) { return err(fail(e,n,"E4002","integer overflow")) }
+                if a > 0 {
+                    if b > 0 && a > i_max // b { return err(fail(e,n,"E4002","integer overflow")) }
+                    if b < 0 && b < i_min // a { return err(fail(e,n,"E4002","integer overflow")) }
+                } else {
+                    if b > 0 && a < i_min // b { return err(fail(e,n,"E4002","integer overflow")) }
+                    if b < 0 && a < i_max // b { return err(fail(e,n,"E4002","integer overflow")) }
+                }
+                return ok(const_int(a * b))
+            }
+            if text == "/" {
+                if b == 0 { return err(fail(e,n,"E4004","division by zero")) }
+                return check_const_float(e,n,float(a) / float(b))
+            }
+            if text == "//" {
+                if b == 0 { return err(fail(e,n,"E4004","division by zero")) }
+                if a == i_min && b == -1 { return err(fail(e,n,"E4002","integer overflow")) }
+                return ok(const_int(a // b))
+            }
+            if text == "%" {
+                if b == 0 { return err(fail(e,n,"E4004","division by zero")) }
+                if a == i_min && b == -1 { return err(fail(e,n,"E4002","integer overflow")) }
+                return ok(const_int(a % b))
+            }
+            if text == "**" {
+                if b < 0 { return err(fail(e,n,"E4005","negative integer exponent requires explicit float operands")) }
+                var res = 1
+                var base = a
+                var exp = b
+                while exp > 0 {
+                    if (exp % 2) == 1 {
+                        if res != 0 && base != 0 {
+                            if (res == i_min && base == -1) || (base == i_min && res == -1) { return err(fail(e,n,"E4002","integer overflow")) }
+                            if res > 0 {
+                                if base > 0 && res > i_max // base { return err(fail(e,n,"E4002","integer overflow")) }
+                                if base < 0 && base < i_min // res { return err(fail(e,n,"E4002","integer overflow")) }
+                            } else {
+                                if base > 0 && res < i_min // base { return err(fail(e,n,"E4002","integer overflow")) }
+                                if base < 0 && res < i_max // base { return err(fail(e,n,"E4002","integer overflow")) }
+                            }
+                        }
+                        res = res * base
+                    }
+                    exp = exp // 2
+                    if exp > 0 {
+                        if base != 0 {
+                            if base == i_min { return err(fail(e,n,"E4002","integer overflow")) }
+                            if base > 0 && base > i_max // base { return err(fail(e,n,"E4002","integer overflow")) }
+                            if base < 0 && (-base) > i_max // (-base) { return err(fail(e,n,"E4002","integer overflow")) }
+                        }
+                        base = base * base
+                    }
+                }
+                return ok(const_int(res))
+            }
+            if text == "&" { return ok(const_int(a & b)) }
+            if text == "|" { return ok(const_int(a | b)) }
+            if text == "^" { return ok(const_int(a ^ b)) }
+            if text == "<<" {
+                if b < 0 || b > 63 { return err(fail(e,n,"E4005","shift count out of range")) }
+                return ok(const_int(a << b))
+            }
+            if text == ">>" {
+                if b < 0 || b > 63 { return err(fail(e,n,"E4005","shift count out of range")) }
+                return ok(const_int(a >> b))
+            }
+            if text == "<" { return ok(const_bool(a < b)) }
+            if text == "<=" { return ok(const_bool(a <= b)) }
+            if text == ">" { return ok(const_bool(a > b)) }
+            if text == ">=" { return ok(const_bool(a >= b)) }
+        }
+        if (left.kind == 2 || left.kind == 3) && (right.kind == 2 || right.kind == 3) {
+            var a = left.float_val
+            if left.kind == 2 { a = float(left.int_val) }
+            var b = right.float_val
+            if right.kind == 2 { b = float(right.int_val) }
+            if text == "+" { return check_const_float(e,n,a + b) }
+            if text == "-" { return check_const_float(e,n,a - b) }
+            if text == "*" { return check_const_float(e,n,a * b) }
+            if text == "/" {
+                if b == 0.0 { return err(fail(e,n,"E4004","division by zero")) }
+                return check_const_float(e,n,a / b)
+            }
+            if text == "**" {
+                if b == 0.0 { return ok(const_float(1.0)) }
+                if a == 0.0 {
+                    if b < 0.0 { return err(fail(e,n,"E4002","zero cannot be raised to a negative power")) }
+                    return ok(const_float(0.0))
+                }
+                if a > 0.0 {
+                    let lg = math.log(a)
+                    if is_err(lg) { return err(fail(e,n,"E4002",unwrap_err(lg))) }
+                    let ex = math.exp(b * unwrap(lg))
+                    if is_err(ex) { return err(fail(e,n,"E4002",unwrap_err(ex))) }
+                    return check_const_float(e,n,unwrap(ex))
+                }
+                return err(fail(e,n,"E4002","negative float base in const power"))
+            }
+            if text == "<" { return ok(const_bool(a < b)) }
+            if text == "<=" { return ok(const_bool(a <= b)) }
+            if text == ">" { return ok(const_bool(a > b)) }
+            if text == ">=" { return ok(const_bool(a >= b)) }
+        }
+        return err(fail(e,n,"E3007","const initializer is not a supported compile-time expression"))
+    }
+    return err(fail(e,n,"E3007","const initializer is not a supported compile-time expression"))
+}
 fn statement(m mut Model, e mut Environment, id ast.NodeId) Result<void> {
     let n = get(e,id)
     tick(m,e,n)?
@@ -1189,6 +1434,7 @@ fn statement(m mut Model, e mut Environment, id ast.NodeId) Result<void> {
     if k == "Function" {
         let name = declaration(m,e,n)
         if !rules.lexical_target(name) { return ok() }
+        if strings.contains(text," @test") { return err(fail(e,n,"E3004","@test functions must be top-level")) }
         let f = unwrap(m.functions[name])
         var inner = environment(e.unit,clone(e.values))
         inner.function = true
@@ -1219,9 +1465,19 @@ fn statement(m mut Model, e mut Environment, id ast.NodeId) Result<void> {
         return ok() }
     if k == "Let" || k == "Var" || k == "Const" {
         let value = get(e,n.children[len(n.children)-1])
-        if k == "Const" { return err(fail(e,n,"E8201","C04-T1 const folding pending")) }
         let actual = expression(m,e,value.id)?
-        return binding(m,e,n,actual,value,k == "Var")
+        binding(m,e,n,actual,value,k == "Var")?
+        if k == "Const" {
+            let decl = declaration(m,e,n)
+            var folded = eval_const(m,e,value.id)?
+            if decl != "" && has(m.symbols,decl) {
+                let expected = unwrap(m.symbols[decl]).declared
+                if expected == "float" && folded.kind == 2 { folded = const_float(float(folded.int_val)) }
+                m.constants[decl] = folded
+            }
+            m.const_nodes[key(e.unit.id,n.id.index)] = folded
+        }
+        return ok()
     }
     if k == "MultiBinding" || k == "MultiAssignment" {
         let names = get(e,n.children[0])
@@ -1435,7 +1691,7 @@ pub fn analyze(entry string) Result<Model> {
     for u in list.snapshot(graph.units) { units[u.id] = u }
     let pending []TaskFieldCheck=[]
     let symbols=list.snapshot(graph.symbols)
-    var m = Model{graph:graph,refs:map[string]string{},declarations:map[string]string{},symbols:map[string]Info{},fields:map[string]string{},task_fields:map[string][]string{},task_field_checks:list.from_slice(pending),collecting_task_fields:true,functions:map[string]Function{},variants:map[string]Function{},mutating:map[string]bool{},self_targets:map[string]string{},interfaces:map[string]bool{},abstracts:map[string]bool{},relations:map[string]map[string]bool{},facts:map[string]Info{},capabilities:map[string]flow.Fact{},work:0,capability_passes:0}
+    var m = Model{graph:graph,refs:map[string]string{},declarations:map[string]string{},symbols:map[string]Info{},fields:map[string]string{},task_fields:map[string][]string{},task_field_checks:list.from_slice(pending),collecting_task_fields:true,functions:map[string]Function{},variants:map[string]Function{},mutating:map[string]bool{},self_targets:map[string]string{},interfaces:map[string]bool{},abstracts:map[string]bool{},relations:map[string]map[string]bool{},facts:map[string]Info{},constants:map[string]ConstValue{},const_nodes:map[string]ConstValue{},capabilities:map[string]flow.Fact{},work:0,capability_passes:0}
     for ref in list.snapshot(graph.references) { m.refs[key(ref.module,ref.node)] = ref.target }
     for symbol in symbols { m.declarations[key(symbol.module,symbol.node)] = symbol.target }
     for symbol in symbols {
@@ -1487,6 +1743,14 @@ pub fn analyze(entry string) Result<Model> {
         f.published=symbol.published
         if symbol.scope!=0 { f.writable=false }
         if symbol.target==unwrap(list.get(graph.units,0)).id+"#main" && len(f.parameters)>0 { return err(fail(e,n,"E3005","main must take no parameters")) }
+        if strings.contains(ast.payload_text(n.payload)," @test") {
+            if symbol.scope != 0 || method_owner(symbol.target) != "" { return err(fail(e,n,"E3004","@test functions must be top-level")) }
+            if len(f.parameters) > 0 { return err(fail(e,n,"E3004","@test functions take no parameters")) }
+            let rargs = rules.arguments(f.result,"Result")
+            if f.asynchronous || !(f.result == "void" || (len(rargs) == 2 && rargs[0] == "void")) {
+                return err(fail(e,n,"E3004","@test functions return void or Result<void,E> and are not async"))
+            }
+        }
         m.functions[symbol.target]=f
         if strings.contains(ast.payload_text(n.payload)," abstract") {
             m.abstracts[symbol.target] = true

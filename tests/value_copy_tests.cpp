@@ -18,7 +18,7 @@ int main(){
  auto& nested=hua::get<StructValue>(separate.data).data->fields.at("child");
  hua::get<StructValue>(nested.data).data->fields.at("n")=Value(std::int64_t(7));check(number(child)==3);
  // A readonly record copy opens its scalar surface and preserves readonly shared descendants.
- auto list=managed<ListData>();list->element_type="int";list->values.emplace_back(std::int64_t(1));
+ auto list=managed<ListData>("int");list->ints.push_back(1);
  auto data=managed<StructData>();data->name="WithList";data->fields.emplace("items",Value(ListValue{list,true}));
  Value ro(StructValue{std::move(data),false});auto surface=copy_value(std::move(ro));auto s=hua::get<StructValue>(surface.data);
  check(s.writable);auto view=hua::get<ListValue>(s.data->fields.at("items").data);check(!view.writable);check(view.data==list);

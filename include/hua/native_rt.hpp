@@ -848,8 +848,12 @@ template<class T,class E> Value to_value(const Result<T,E>& v){
     return Value(std::move(out));
 }
 template<class T> Value to_value(const List<T>& v){
-    auto data=hua::managed<hua::ListData>();data->element_type=TypeName<T>::get();
-    for(const auto& x:*v.data)data->values.push_back(to_value(x));
+    auto data=hua::managed<hua::ListData>(TypeName<T>::get());
+    if constexpr(std::is_same_v<T,I>) data->ints.assign(v.data->begin(),v.data->end());
+    else {
+        data->values.reserve(v.data->size());
+        for(const auto& x:*v.data)data->values.push_back(to_value(x));
+    }
     return Value(hua::ListValue{data,v.writable});
 }
 inline hua::MapKey map_key(bool k){return hua::MapKey(k);}
@@ -1050,7 +1054,12 @@ template<class T,std::size_t N> struct From<Fixed<T,N>>{
 };
 template<class T> struct From<List<T>>{static List<T> get(const Value& v){
     auto p=hua::get_if<hua::ListValue>(&v.data);if(!p)bad_unbox("List");
-    std::vector<T> items;items.reserve(p->data->values.size());for(const auto& x:p->data->values)items.push_back(from_value<T>(x));
+    std::vector<T> items;
+    if constexpr(std::is_same_v<T,I>){
+        if(p->data->stores_ints())return make_list<T>(p->data->ints);
+    }
+    items.reserve(p->data->size());
+    for(std::size_t i=0;i<p->data->size();++i)items.push_back(from_value<T>(p->data->item(i)));
     return make_list<T>(std::move(items));}};
 
 template<class... T> struct From<std::tuple<T...>> {
@@ -1085,9 +1094,16 @@ template<class T> inline void sync_from_value(T&,const Value&){}
 template<class T> inline void sync_from_value(List<T>& target,const Value& boxed){
     auto* p=hua::get_if<hua::ListValue>(&boxed.data);
     if(!p||!p->data)return;
+    if constexpr(std::is_same_v<T,I>){
+        if(p->data->stores_ints()){
+            target.data->assign(p->data->ints.begin(),p->data->ints.end());
+            ++target.data->revision;
+            return;
+        }
+    }
     target.data->clear();
-    target.data->reserve(p->data->values.size());
-    for(const auto& x:p->data->values)target.data->push_back(from_value<T>(x));
+    target.data->reserve(p->data->size());
+    for(std::size_t i=0;i<p->data->size();++i)target.data->push_back(from_value<T>(p->data->item(i)));
     ++target.data->revision;
 }
 template<class K,class V> inline void sync_from_value(Map<K,V>& target,const Value& boxed){
@@ -1130,10 +1146,29 @@ inline I sub(I a,I b,const SourceSpan& s){I r;if(__builtin_sub_overflow(a,b,&r))
 inline I mul(I a,I b,const SourceSpan& s){I r;if(__builtin_mul_overflow(a,b,&r))[[unlikely]]return general_binary<I>("*",a,b,s);return r;}
 inline I floor_div(I a,I b,const SourceSpan& s){
     if(b==0||(a==std::numeric_limits<I>::min()&&b==-1))[[unlikely]]return general_binary<I>("//",a,b,s);
+    if(a>=0&&b>0)return a/b;
     I q=a/b,r=a%b;if(r&&((r<0)!=(b<0)))--q;return q;}
 inline I mod(I a,I b,const SourceSpan& s){
     if(b==0||(a==std::numeric_limits<I>::min()&&b==-1))[[unlikely]]return general_binary<I>("%",a,b,s);
+    if(a>=0&&b>0)return a%b;
     I r=a%b;if(r&&((r<0)!=(b<0)))r+=b;return r;}
+inline I bit_and(I a,I b,const SourceSpan&){return static_cast<I>(static_cast<std::uint64_t>(a)&static_cast<std::uint64_t>(b));}
+inline I bit_or(I a,I b,const SourceSpan&){return static_cast<I>(static_cast<std::uint64_t>(a)|static_cast<std::uint64_t>(b));}
+inline I bit_xor(I a,I b,const SourceSpan&){return static_cast<I>(static_cast<std::uint64_t>(a)^static_cast<std::uint64_t>(b));}
+inline I shl(I a,I b,const SourceSpan& s){
+    if(static_cast<std::uint64_t>(b)>=64)[[unlikely]]fail(s,"shift count must be in 0..64","E4005");
+    const unsigned sh=static_cast<unsigned>(b);
+    const I out=static_cast<I>(static_cast<std::uint64_t>(a)<<sh);
+    if((out>>sh)!=a)[[unlikely]]fail(s,"integer overflow","E4002");
+    return out;}
+inline I shr(I a,I b,const SourceSpan& s){
+    if(static_cast<std::uint64_t>(b)>=64)[[unlikely]]fail(s,"shift count must be in 0..64","E4005");
+    return a>>static_cast<unsigned>(b);}
+inline I ipow(I a,I b,const SourceSpan& s){
+    if(b<0)[[unlikely]]fail(s,"negative integer exponent requires explicit float operands","E4005");
+    I result=1;std::uint64_t exp=static_cast<std::uint64_t>(b);
+    while(exp){if(exp&1)result=mul(result,a,s);exp>>=1;if(exp)a=mul(a,a,s);}
+    return result;}
 inline I neg(I a,const SourceSpan& s){if(a==std::numeric_limits<I>::min())[[unlikely]]return general_unary<I>("-",a,s);return -a;}
 inline F fadd(F a,F b,const SourceSpan& s){F r=a+b;if(!std::isfinite(r))[[unlikely]]return general_binary<F>("+",a,b,s);return r;}
 inline F fsub(F a,F b,const SourceSpan& s){F r=a-b;if(!std::isfinite(r))[[unlikely]]return general_binary<F>("-",a,b,s);return r;}
@@ -1356,42 +1391,157 @@ template<class T> Result<T,Str> list_get(const List<T>& l,I i,const SourceSpan& 
     return Result<T,Str>{true,l.writable?item:capture_value(item),Str{}};}
 template<class T> Slice<T> list_snapshot(const List<T>& l){return Slice<T>::of(*l.data);}
 inline Str static_text(const char* text){return Str(std::string(text));}
-template<class T> Result<bool,Str> list_set(List<T>& l,I i,T v,const SourceSpan& s){
+template<class T> Result<bool,Str> list_set(const List<T>& l,I i,T v,const SourceSpan& s){
     require_writable(l,s);
     if(static_cast<std::uint64_t>(i)>=l.data->size())[[unlikely]]return Result<bool,Str>{false,false,static_text("list index out of bounds"),traced({},s,"Result error created here")};
     ++l.data->revision;(*l.data)[static_cast<std::size_t>(i)]=std::move(v);return Result<bool,Str>{true,true,Str{}};}
-template<class T> Result<T,Str> list_pop(List<T>& l,const SourceSpan& s){
+template<class T> Result<T,Str> list_pop(const List<T>& l,const SourceSpan& s){
     require_writable(l,s);
     if(l.data->empty())[[unlikely]]return Result<T,Str>{false,T{},static_text("cannot pop an empty list"),traced({},s,"Result error created here")};
     ++l.data->revision;T v=std::move(l.data->back());l.data->pop_back();return Result<T,Str>{true,std::move(v),Str{}};}
-template<class T> void list_clear(List<T>& l,const SourceSpan& s){require_writable(l,s);++l.data->revision;l.data->clear();}
-// Typed std.list/std.maps for the common functions: the bridge would box the whole
+template<class T> void list_clear(const List<T>& l,const SourceSpan& s){require_writable(l,s);++l.data->revision;l.data->clear();}
+// Typed std.list/std.maps/std.bytes for the common functions: the bridge would box the whole
 // container on every call. Semantics follow collections_stdlib/binary_stdlib.
-template<class T> I list_index_of(const List<T>& l,const T& v){for(std::size_t i=0;i<l.data->size();++i)if((*l.data)[i]==v)return static_cast<I>(i);return -1;}
+template<class T> inline bool equal_elem(const T& a,const T& b,const SourceSpan& s){
+    if constexpr(std::is_same_v<T,I>||std::is_same_v<T,F>||std::is_same_v<T,bool>||std::is_same_v<T,Str>)return a==b;
+    else return general_binary<bool>("==",a,b,s);
+}
+template<class T> I list_index_of(const List<T>& l,const T& v,const SourceSpan& s){for(std::size_t i=0;i<l.data->size();++i)if(equal_elem((*l.data)[i],v,s))return static_cast<I>(i);return -1;}
+template<class T> I list_index_of(const List<T>& l,const T& v){static const SourceSpan none;return list_index_of(l,v,none);}
+template<class T> bool list_contains(const List<T>& l,const T& v,const SourceSpan& s){return list_index_of(l,v,s)>=0;}
 template<class T> bool list_contains(const List<T>& l,const T& v){return list_index_of(l,v)>=0;}
-template<class T> Result<I,Str> list_insert(List<T>& l,I at,T v,const SourceSpan& s){
+template<class T> Result<I,Str> list_insert(const List<T>& l,I at,T v,const SourceSpan& s){
     require_writable(l,s);
     if(at<0||static_cast<std::size_t>(at)>l.data->size())[[unlikely]]return Result<I,Str>{false,0,static_text("list index out of bounds"),traced({},s,"Result error created here")};
     if(l.data->size()>=1000000)[[unlikely]]return Result<I,Str>{false,0,static_text("list item limit exceeded"),traced({},s,"Result error created here")};
     ++l.data->revision;
     l.data->insert(l.data->begin()+at,std::move(v));return Result<I,Str>{true,static_cast<I>(l.data->size()),Str{}};}
-template<class T> Result<T,Str> list_remove_at(List<T>& l,I at,const SourceSpan& s){
+template<class T> Result<T,Str> list_remove_at(const List<T>& l,I at,const SourceSpan& s){
     require_writable(l,s);
     if(at<0||static_cast<std::size_t>(at)>=l.data->size())[[unlikely]]return Result<T,Str>{false,T{},static_text("list index out of bounds"),traced({},s,"Result error created here")};
     ++l.data->revision;
-    T v=std::move((*l.data)[static_cast<std::size_t>(at)]);l.data->erase(l.data->begin()+at);return Result<T,Str>{true,std::move(v),Str{}};}
-template<class T> Result<I,Str> list_extend(List<T>& l,const Slice<T>& items,const SourceSpan& s){
+    T v=capture_value(std::move((*l.data)[static_cast<std::size_t>(at)]));l.data->erase(l.data->begin()+at);return Result<T,Str>{true,std::move(v),Str{}};}
+template<class T> Result<I,Str> list_extend(const List<T>& l,const Slice<T>& items,const SourceSpan& s){
     require_writable(l,s);
     if(static_cast<std::size_t>(items.length)>1000000-l.data->size())[[unlikely]]return Result<I,Str>{false,0,static_text("list item limit exceeded"),traced({},s,"Result error created here")};
     ++l.data->revision;
     for(I i=0;i<items.length;++i)l.data->push_back((*items.storage)[static_cast<std::size_t>(items.start+i)]);
     return Result<I,Str>{true,static_cast<I>(l.data->size()),Str{}};}
-template<class T> Result<bool,Str> list_reserve(List<T>& l,I n,const SourceSpan& s){
+template<class T> Result<bool,Str> list_reserve(const List<T>& l,I n,const SourceSpan& s){
     require_writable(l,s);
     if(n<0||n>1000000)[[unlikely]]return Result<bool,Str>{false,false,static_text("list capacity outside 0..1000000"),traced({},s,"Result error created here")};
     ++l.data->revision;
     const bool changed=static_cast<std::size_t>(n)>l.data->capacity();if(changed)l.data->reserve(static_cast<std::size_t>(n));return Result<bool,Str>{true,changed,Str{}};}
-template<class T> void list_reverse(List<T>& l,const SourceSpan& s){require_writable(l,s);++l.data->revision;std::reverse(l.data->begin(),l.data->end());}
+template<class T> void list_reverse(const List<T>& l,const SourceSpan& s){require_writable(l,s);++l.data->revision;std::reverse(l.data->begin(),l.data->end());}
+template<class T> Result<bool,Str> list_swap(const List<T>& l,I i,I j,const SourceSpan& s){
+    require_writable(l,s);
+    if(static_cast<std::uint64_t>(i)>=l.data->size()||static_cast<std::uint64_t>(j)>=l.data->size())[[unlikely]]
+        return Result<bool,Str>{false,false,static_text("list index out of bounds"),traced({},s,"Result error created here")};
+    ++l.data->revision;
+    std::swap((*l.data)[static_cast<std::size_t>(i)],(*l.data)[static_cast<std::size_t>(j)]);
+    return Result<bool,Str>{true,true,Str{}};}
+template<class T> void list_truncate(const List<T>& l,I n,const SourceSpan& s){
+    require_writable(l,s);
+    if(n<0)[[unlikely]]fail(s,"list truncate length must not be negative","E4003");
+    ++l.data->revision;
+    if(static_cast<std::uint64_t>(n)<l.data->size())l.data->erase(l.data->begin()+n,l.data->end());}
+template<class T> Result<Slice<T>,Str> list_slice(const List<T>& l,I start,I end,const SourceSpan& s){
+    if(start<0||end<start||static_cast<std::uint64_t>(end)>l.data->size())[[unlikely]]
+        return Result<Slice<T>,Str>{false,Slice<T>{},static_text("list slice out of bounds"),traced({},s,"Result error created here")};
+    std::vector<T> items;items.reserve(static_cast<std::size_t>(end-start));
+    for(I i=start;i<end;++i)items.push_back(capture_value((*l.data)[static_cast<std::size_t>(i)]));
+    Slice<T> out=Slice<T>::of(std::move(items));out.writable=false;
+    return Result<Slice<T>,Str>{true,std::move(out),Str{}};}
+template<class T> I list_dedup(const List<T>& l,const SourceSpan& s){
+    require_writable(l,s);
+    auto& vec=*l.data;const std::size_t n=vec.size();
+    if(n<=1){++l.data->revision;return 0;}
+    if constexpr(std::is_same_v<T,I>||std::is_same_v<T,F>||std::is_same_v<T,bool>||std::is_same_v<T,Str>){
+        std::size_t kept=1;
+        for(std::size_t i=1;i<n;++i){if(!(vec[i]==vec[kept-1])){if(i!=kept)vec[kept]=std::move(vec[i]);++kept;}}
+        vec.erase(vec.begin()+static_cast<std::ptrdiff_t>(kept),vec.end());
+        ++l.data->revision;return static_cast<I>(n-kept);
+    }else{
+        std::vector<char> keep(n,1);std::size_t last=0;
+        for(std::size_t i=1;i<n;++i){if(equal_elem(vec[i],vec[last],s))keep[i]=0;else last=i;}
+        std::size_t kept=0;
+        for(std::size_t i=0;i<n;++i)if(keep[i]){if(i!=kept)vec[kept]=std::move(vec[i]);++kept;}
+        vec.erase(vec.begin()+static_cast<std::ptrdiff_t>(kept),vec.end());
+        ++l.data->revision;return static_cast<I>(n-kept);
+    }}
+inline void radix_sort_i64(std::vector<I>& vec){
+    const std::size_t n=vec.size();
+    if(n<256){std::sort(vec.begin(),vec.end());return;}
+    constexpr std::uint64_t sign=1ULL<<63;
+    const std::uint64_t first=static_cast<std::uint64_t>(vec[0])^sign;
+    std::uint64_t diff=0;
+    for(std::size_t i=1;i<n;++i)diff|=(static_cast<std::uint64_t>(vec[i])^sign)^first;
+    if(!diff)return;
+    thread_local std::vector<I> tmp;
+    if(tmp.size()<n)tmp.resize(n);
+    I* src=vec.data();I* dst=tmp.data();
+    for(unsigned shift=0;shift<64;shift+=8){
+        if(((diff>>shift)&0xFFULL)==0)continue;
+        std::size_t count[256]{};
+        for(std::size_t i=0;i<n;++i){const auto u=static_cast<std::uint64_t>(src[i])^sign;++count[(u>>shift)&0xFFu];}
+        std::size_t offset[256];std::size_t sum=0;
+        for(std::size_t b=0;b<256;++b){offset[b]=sum;sum+=count[b];}
+        for(std::size_t i=0;i<n;++i){const auto u=static_cast<std::uint64_t>(src[i])^sign;dst[offset[(u>>shift)&0xFFu]++]=src[i];}
+        std::swap(src,dst);
+    }
+    if(src!=vec.data())std::memcpy(vec.data(),src,n*sizeof(I));
+    if(tmp.capacity()>(1u<<20)){std::vector<I>{}.swap(tmp);}
+}
+template<class T> void list_sort(const List<T>& l,const SourceSpan& s){
+    require_writable(l,s);
+    auto& vec=*l.data;
+    if constexpr(std::is_same_v<T,I>){
+        ++l.data->revision;
+        radix_sort_i64(vec);
+    }else if constexpr(std::is_same_v<T,F>){
+        for(F d:vec)if(!std::isfinite(d))[[unlikely]]fail(s,"list.sort requires finite float values","E4003");
+        ++l.data->revision;
+        std::sort(vec.begin(),vec.end());
+    }else if constexpr(std::is_same_v<T,Str>){
+        ++l.data->revision;
+        std::sort(vec.begin(),vec.end());
+    }else{
+        fail(s,"list.sort requires int/float/string elements","E4003");
+    }
+}
+inline I bytes_len(const Opaque<BytesTag>& b){
+    return static_cast<I>(hua::get<hua::BytesValue>(b.v.data).data->size());
+}
+inline Result<I,Str> bytes_at(const Opaque<BytesTag>& b,I i,const SourceSpan& s){
+    const auto& data=*hua::get<hua::BytesValue>(b.v.data).data;
+    if(static_cast<std::uint64_t>(i)>=data.size())[[unlikely]]
+        return Result<I,Str>{false,0,static_text("byte offset out of bounds"),traced({},s,"Result error created here")};
+    return Result<I,Str>{true,static_cast<I>(static_cast<unsigned char>(data[static_cast<std::size_t>(i)])),Str{}};
+}
+template<class T> T list_get_unwrap(const List<T>& l,I i,const SourceSpan& inner_s,const SourceSpan& unwrap_s){
+    if(static_cast<std::uint64_t>(i)>=l.data->size())[[unlikely]]return unwrap(list_get(l,i,inner_s),unwrap_s);
+    const T& item=(*l.data)[static_cast<std::size_t>(i)];
+    return l.writable?item:capture_value(item);
+}
+template<class T> I list_append_unwrap(const List<T>& l,T v,const SourceSpan& inner_s,const SourceSpan& unwrap_s){
+    require_writable(l,inner_s);
+    if(l.data->size()>=1000000)[[unlikely]]{List<T> copy=l;return unwrap(list_append(copy,std::move(v),inner_s),unwrap_s);}
+    ++l.data->revision;
+    l.data->push_back(std::move(v));
+    return static_cast<I>(l.data->size());
+}
+template<class T> bool list_set_unwrap(const List<T>& l,I i,T v,const SourceSpan& inner_s,const SourceSpan& unwrap_s){
+    require_writable(l,inner_s);
+    if(static_cast<std::uint64_t>(i)>=l.data->size())[[unlikely]]{List<T> copy=l;return unwrap(list_set(copy,i,std::move(v),inner_s),unwrap_s);}
+    ++l.data->revision;
+    (*l.data)[static_cast<std::size_t>(i)]=std::move(v);
+    return true;
+}
+inline I bytes_at_unwrap(const Opaque<BytesTag>& b,I i,const SourceSpan& inner_s,const SourceSpan& unwrap_s){
+    const auto& data=*hua::get<hua::BytesValue>(b.v.data).data;
+    if(static_cast<std::uint64_t>(i)>=data.size())[[unlikely]]return unwrap(bytes_at(b,i,inner_s),unwrap_s);
+    return static_cast<I>(static_cast<unsigned char>(data[static_cast<std::size_t>(i)]));
+}
 template<class K,class V> Slice<K> map_keys(const Map<K,V>& m){std::vector<K> out;out.reserve(m.data->size());for(const auto& [k,v]:*m.data)out.push_back(k);return Slice<K>::of(std::move(out));}
 template<class K,class V> Slice<V> map_values(const Map<K,V>& m){std::vector<V> out;out.reserve(m.data->size());for(const auto& [k,v]:*m.data)out.push_back(v);return Slice<V>::of(std::move(out));}
 template<class K,class V> V map_get_or(const Map<K,V>& m,const K& k,V fallback){if(auto* f=m.data->find(k))return f->second;return fallback;}
@@ -1399,7 +1549,7 @@ template<class K,class V> Opt<V> map_pop(Map<K,V>& m,const K& k,const SourceSpan
     require_writable(m,s,"cannot mutate a read-only map");
     return m.data->take(k);
 }
-template<class T> Result<I,Str> list_append(List<T>& l,T v,const SourceSpan& s){
+template<class T> Result<I,Str> list_append(const List<T>& l,T v,const SourceSpan& s){
     require_writable(l,s);
     if(l.data->size()>=1000000)[[unlikely]]{static StrRep text(1u<<30,"list item limit exceeded");return Result<I,Str>{false,0,Str(&text),traced({},s,"Result error created here")};}
     ++l.data->revision;

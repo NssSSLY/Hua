@@ -226,6 +226,7 @@ void heap_edges(const MapData& x,const HeapVisitor& v){
 #endif
 for(const auto& [_,item]:x.entries)heap_edges(item,v);}
 void heap_edges(const ListData& x,const HeapVisitor& v){
+    if(x.stores_ints())return;
 #ifdef HUA_GC_COST_PROFILE
     if(gc_cost::current){++gc_cost::current->list_scans;}
 #endif

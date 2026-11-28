@@ -94,19 +94,31 @@ Value invoke_binary_standard(const StandardFunction& f,const std::vector<Value>&
         if(f.name=="from_slice"){
             auto source=cget_if<SliceValue>(&args[0].data);if(!source||source->element_type.empty())runtime_error(s,"from_slice requires a typed slice/array","E4003");
             if(source->length>max_items)runtime_error(s,"list item limit exceeded","E4099");
-            auto data=managed<ListData>();data->element_type=source->element_type;data->values.reserve(source->length);
-            for(std::size_t i=0;i<source->length;++i)data->values.push_back(copy_value(sequence_read(*source,i),true,0,true));
+            auto data=managed<ListData>(source->element_type);
+            data->with_items([&](auto& items) {
+                using Item=typename std::decay_t<decltype(items)>::value_type;
+                items.reserve(source->length);
+                for(std::size_t i=0;i<source->length;++i){
+                    auto item=sequence_read(*source,i);
+                    if constexpr(std::is_same_v<Item,I>) items.push_back(as_int(item,s));
+                    else items.push_back(copy_value(std::move(item),true,0,true));
+                }
+            });
             return Value(ListValue{data,true});
         }
         auto handle=hua::get_if<ListValue>(&args[0].data);if(!handle||!handle->data)runtime_error(s,"expected List<T>","E4003");auto& data=*handle->data;
-        if(f.name=="len")return Value(static_cast<I>(data.values.size()));
-        if(f.name=="snapshot"){auto values=managed<std::vector<Value>>();values->reserve(data.values.size());for(const auto& v:data.values)values->push_back(copy_value(read_only(v)));return Value(SliceValue{values,0,values->size(),false,data.element_type});}
-        if(f.name=="get"||f.name=="set"){auto at=integer(1);if(at<0||static_cast<std::size_t>(at)>=data.values.size())return err("list index out of bounds");if(f.name=="get")return ok(copy_value(read_only(data.values[static_cast<std::size_t>(at)])));auto value=copy_value(enforce_type(args[2],data.element_type,s));data.values[static_cast<std::size_t>(at)]=std::move(value);return ok(Value(true));}
-        if(f.name=="clear"){data.values.clear();return {};}
-        if(f.name=="reserve"){auto n=integer(1);if(n<0||n>static_cast<I>(max_items))return err("list capacity outside 0..1000000");auto capacity=static_cast<std::size_t>(n);bool changed=capacity>data.values.capacity();if(changed)data.values.reserve(capacity);return ok(Value(changed));}
-        if(f.name=="pop"){if(data.values.empty())return err("cannot pop an empty list");auto value=copy_value(read_only(data.values.back()));data.values.pop_back();return ok(std::move(value));}
-        if(f.name=="append"){if(data.values.size()>=max_items)return err("list item limit exceeded");auto value=copy_value(enforce_type(args[1],data.element_type,s));data.values.push_back(std::move(value));return ok(Value(static_cast<I>(data.values.size())));}
-        if(f.name=="extend"){auto source=cget_if<SliceValue>(&args[1].data);if(!source)runtime_error(s,"extend requires a slice/array","E4003");if(source->length>max_items-data.values.size())return err("list item limit exceeded");std::vector<Value> extra;extra.reserve(source->length);for(std::size_t i=0;i<source->length;++i)extra.push_back(copy_value(enforce_type(sequence_read(*source,i),data.element_type,s)));data.values.insert(data.values.end(),extra.begin(),extra.end());return ok(Value(static_cast<I>(data.values.size())));}
+        return data.with_items([&](auto& items) -> Value {
+            using Item=typename std::decay_t<decltype(items)>::value_type;
+            if(f.name=="len")return Value(static_cast<I>(items.size()));
+            if(f.name=="snapshot"){auto values=managed<std::vector<Value>>();values->reserve(items.size());if constexpr(std::is_same_v<Item,I>){for(const auto& v:items)values->emplace_back(v);}else{for(const auto& v:items)values->push_back(copy_value(read_only(Value(v))));}return Value(SliceValue{values,0,values->size(),false,data.element_type});}
+            if(f.name=="get"||f.name=="set"){auto at=integer(1);if(at<0||static_cast<std::size_t>(at)>=items.size())return err("list index out of bounds");if(f.name=="get"){if constexpr(std::is_same_v<Item,I>)return ok(Value(items[static_cast<std::size_t>(at)]));else return ok(copy_value(read_only(Value(items[static_cast<std::size_t>(at)]))));}if constexpr(std::is_same_v<Item,I>){if(auto p=hua::get_if<I>(&args[2].data)){items[static_cast<std::size_t>(at)]=*p;return ok(Value(true));}}auto value=copy_value(enforce_type(args[2],data.element_type,s));items[static_cast<std::size_t>(at)]=list_storage_item<Item>(std::move(value));return ok(Value(true));}
+            if(f.name=="clear"){items.clear();return Value{};}
+            if(f.name=="reserve"){auto n=integer(1);if(n<0||n>static_cast<I>(max_items))return err("list capacity outside 0..1000000");auto capacity=static_cast<std::size_t>(n);bool changed=capacity>items.capacity();if(changed)items.reserve(capacity);return ok(Value(changed));}
+            if(f.name=="pop"){if(items.empty())return err("cannot pop an empty list");if constexpr(std::is_same_v<Item,I>){auto value=items.back();items.pop_back();return ok(Value(value));}auto value=copy_value(read_only(Value(items.back())));items.pop_back();return ok(std::move(value));}
+            if(f.name=="append"){if(items.size()>=max_items)return err("list item limit exceeded");if constexpr(std::is_same_v<Item,I>){if(auto p=hua::get_if<I>(&args[1].data)){items.push_back(*p);return ok(Value(static_cast<I>(items.size())));}}auto value=copy_value(enforce_type(args[1],data.element_type,s));items.push_back(list_storage_item<Item>(std::move(value)));return ok(Value(static_cast<I>(items.size())));}
+            if(f.name=="extend"){auto source=cget_if<SliceValue>(&args[1].data);if(!source)runtime_error(s,"extend requires a slice/array","E4003");if(source->length>max_items-items.size())return err("list item limit exceeded");std::vector<Item> extra;extra.reserve(source->length);for(std::size_t i=0;i<source->length;++i)extra.push_back(list_storage_item<Item>(copy_value(enforce_type(sequence_read(*source,i),data.element_type,s))));items.insert(items.end(),extra.begin(),extra.end());return ok(Value(static_cast<I>(items.size())));}
+            runtime_error(s,"unknown list operation","E4003");
+        });
     }
     if(f.module=="buffer"){
         if(f.name=="new")return Value(BufferValue{managed<std::string>(),true});

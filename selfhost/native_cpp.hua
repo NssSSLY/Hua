@@ -19,6 +19,7 @@ struct Emitter { core lower.Core
     tags map[string]int
     files map[string]string
     globals map[string]bool
+    pinned map[string]bool
     value_types map[string]string
     ids map[int]string
     positions map[int]string
@@ -199,12 +200,15 @@ fn layout(e Emitter, id int) Result<RecordCode> {
     let body=record_body(e,id)
     let record=record_type(e,id)
     let enumeration=decl.role=="enum-layout"
-    var code="struct "+body+" {\n"
+    let pinned=has(e.pinned,owner)
+    var code="struct "+record+" {\n"
+    if pinned { code="struct "+body+" {\n" }
     var box="hn::Value to_value(const "+record+"& v){auto data=hua::managed<hua::StructData>();data->name="+quote(owner)+";\n"
     var capture=record+" capture_value("+record+" v){\n"
     var copying=record+" clone(const "+record+"& v){"+record+" out{};\n"
     var dependencies=map[int]bool{}
     var by_value=map[int]bool{}
+    var trivial=!pinned
     if enumeration {
         code+="hn::I tag{};\n"
         copying+="out.fields.get().tag=v.fields.get().tag;\n"
@@ -228,24 +232,37 @@ fn layout(e Emitter, id int) Result<RecordCode> {
             field_type=field.type_name
             guard="if(v.fields.get().tag=="+tag+")"
         }
+        if field_type!="int" && field_type!="float" && field_type!="bool" { trivial=false }
         used_types(e,field_type,dependencies)
         requires_layout(e,field_type,by_value)
         let name=field_name(e,child)
-        let field_access="v.fields.get()."+name
+        var field_access="v."+name
+        var out_access="out."+name
+        if pinned {
+            field_access="v.fields.get()."+name
+            out_access="out.fields.get()."+name
+        }
         code+=cpp_type(e,t,field_type)?+" "+name+"{};\n"
         capture+=guard+field_access+"=capture_value(std::move("+field_access+"));\n"
-        copying+=guard+"out.fields.get()."+name+"=clone("+field_access+");\n"
+        copying+=guard+out_access+"=clone("+field_access+");\n"
         box+="data->fields.emplace("+quote(field.text)+",to_value("+field_access+"));\n"
     }
-    code+="};\nstruct "+record+" { hn::RecordStorage<"+body+"> fields; };\n"
+    if pinned { code+="};\nstruct "+record+" { hn::RecordStorage<"+body+"> fields; };\n" }
+    else { code+="};\n" }
     var boxing=box+"return hn::Value(hua::StructValue{data,true});}\n"
     if enumeration { boxing=enum_box(e,decl,record)? }
     let specialization=("template<> struct hn::TypeName<hua_generated::"+record
         +">{static std::string get(){return "+quote(owner)+";}};\n")
-    let declarations=(record+" capture_value("+record+");"+record+" clone(const "+record
+    var declarations=(record+" capture_value("+record+");"+record+" clone(const "+record
         +"&);hn::Value to_value(const "+record+"&);\n")
+    var methods=capture+"return v;}\n"+copying+"return out;}\n"+boxing
+    if trivial {
+        declarations=("inline "+record+" capture_value("+record+" v){return v;}\ninline "+record
+            +" clone(const "+record+"& v){return v;}\nhn::Value to_value(const "+record+"&);\n")
+        methods=boxing
+    }
     return ok(RecordCode{definition:code,name:specialization,declarations:declarations,
-        methods:capture+"return v;}\n"+copying+"return out;}\n"+boxing,dependencies:sorted_ids(dependencies),
+        methods:methods,dependencies:sorted_ids(dependencies),
         by_value:sorted_ids(by_value)})
 }
 fn sorted_ids(values map[int]bool) []int {
@@ -283,6 +300,12 @@ fn integer_operator(op string) string {
     if op=="*" { return "mul" }
     if op=="//" { return "floor_div" }
     if op=="%" { return "mod" }
+    if op=="&" { return "bit_and" }
+    if op=="|" { return "bit_or" }
+    if op=="^" { return "bit_xor" }
+    if op=="<<" { return "shl" }
+    if op==">>" { return "shr" }
+    if op=="**" { return "ipow" }
     return ""
 }
 fn binding_name(n lower.Node) string {
@@ -372,7 +395,7 @@ fn bridged(name string) bool {
     let func=parts[3]
     if module=="alg" { return alg.contains(["unique","chunk","product","sorted","reverse","contains","index","lower_bound","upper_bound","binary_search","sum","min","max","windows"],func) }
     if module=="buffer" { return alg.contains(["new","len","append","write_u8","write_u32_le","write_i64_le","write_text","bytes","text","clear","write_str","write_int","take_text","reserve"],func) }
-    if module=="bytes" { return alg.contains(["from_ints","from_text","to_text","to_ints","len","at","slice","concat","u32_le","i64_le","read_u32_le","read_i64_le","crc32"],func) }
+    if module=="bytes" { return alg.contains(["from_ints","from_text","to_text","to_ints","slice","concat","u32_le","i64_le","read_u32_le","read_i64_le","crc32"],func) }
     if module=="compress" { return alg.contains(["gzip_compress","gzip_decompress","gzip_reader","gzip_writer"],func) }
     if module=="crypto" { return alg.contains(["random_bytes","uuid4","sha256","hmac_sha256","equal"],func) }
     if module=="deque" { return alg.contains(["from_slice","len","push_back","push_front","pop_back","pop_front","front","back","get","clear","snapshot"],func) }
@@ -385,7 +408,6 @@ fn bridged(name string) bool {
     if module=="http" { return alg.contains(["get","post","request","status","header","headers","body","text","open_stream","stream_status","stream_header","stream_headers","stream_body","stream_close"],func) }
     if module=="io" { return alg.contains(["write_err","read_line","read_all","write"],func) }
     if module=="json" { return alg.contains(["decode","encode","kind","get","at","len","keys","as_string","as_int","as_float","as_bool","is_null","null","from","array","object","set","remove","append","set_at","encode_pretty","decode_lines","encode_lines"],func) }
-    if module=="list" { return alg.contains(["reserve","insert","remove_at","index_of","contains","reverse","sort","swap","truncate","slice","dedup"],func) }
     if module=="log" { return alg.contains(["debug","info","warn","error","with_fields","set_level"],func) }
     if module=="maps" { return alg.contains(["keys","values","entries","get_or","pop","merge"],func) }
     if module=="math" { return alg.contains(["floor","ceil","trunc","round","sin","cos","tan","exp","log","log2","log10","hypot","gcd","lcm","isqrt","asin","acos","atan","atan2","cbrt","fmod","pi","e","tau","popcount","leading_zeros","trailing_zeros","rotate_left","rotate_right","checked_add","checked_sub","checked_mul","checked_neg","checked_abs","checked_pow","wrapping_add","wrapping_sub","wrapping_mul","wrapping_neg","wrapping_abs","wrapping_pow","saturating_add","saturating_sub","saturating_mul","saturating_neg","saturating_abs","saturating_pow","sinh","cosh","tanh","asinh","acosh","atanh"],func) }
@@ -419,22 +441,35 @@ fn typed_builtin(e Emitter, n lower.Node, name string, args []string) string {
     if name=="$std$strings$split" { return "hn::split("+joined+","+site+")" }
     if name=="$std$strings$starts_with" { return "hn::starts_with("+joined+")" }
     if name=="$std$strings$ends_with" { return "hn::ends_with("+joined+")" }
-    if name=="$std$list$clear" { return "hn::list_clear("+joined+","+site+")" }
-    if name=="$std$list$extend" { return "hn::list_extend("+joined+","+site+")" }
     if name=="$std$strings$slice" { return "hn::text_slice("+joined+","+site+")" }
+    if name=="$std$bytes$len" { return "hn::bytes_len("+joined+")" }
+    if name=="$std$bytes$at" { return "hn::bytes_at("+joined+","+site+")" }
     if name=="delete" { return "hn::erase("+joined+","+site+")" }
     if name=="$std$list$from_slice" || name=="$std$list$len" || name=="$std$list$snapshot" {
         return "hn::list_"+rules.cut(name,10,len(name))+"("+joined+")"
     }
-    if name=="$std$list$append" || name=="$std$list$get" || name=="$std$list$pop" || name=="$std$list$set" {
+    if strings.starts_with(name,"$std$list$") {
         return "hn::list_"+rules.cut(name,10,len(name))+"("+joined+","+site+")"
     }
     return ""
 }
 fn bridge_mut_arg(name string) int {
     if name=="$std$random$shuffle" { return 2 }
-    if alg.contains(["$std$list$insert","$std$list$remove_at","$std$list$reverse","$std$list$sort","$std$list$swap","$std$list$truncate","$std$list$dedup","$std$heap$heapify","$std$heap$push","$std$heap$pop","$std$maps$pop","$std$maps$merge"],name) { return 1 }
+    if alg.contains(["$std$heap$heapify","$std$heap$push","$std$heap$pop","$std$maps$pop","$std$maps$merge"],name) { return 1 }
     return 0
+}
+fn non_throwing_atom(e Emitter, n lower.Node) bool {
+    let k=n.kind
+    if k=="Integer" || k=="Boolean" || k=="Float" || k=="String" { return true }
+    if k=="Name" { return !has(e.globals,n.text) && !optional_name(e,n) }
+    return false
+}
+fn pure_expr(e Emitter, n lower.Node) bool {
+    if non_throwing_atom(e,n) || n.kind=="Nil" { return true }
+    if n.kind=="Unary" { return pure_expr(e,node(e.core,n.children[0])) }
+    if n.kind=="Binary" { return pure_expr(e,node(e.core,n.children[0])) && pure_expr(e,node(e.core,n.children[1])) }
+    if n.kind=="Member" { return pure_expr(e,node(e.core,n.children[0])) }
+    return false
 }
 fn call(e Emitter, n lower.Node) Result<string> {
     return emit_call(e,n,false)
@@ -498,6 +533,46 @@ fn emit_call(e Emitter, n lower.Node, deferred bool) Result<string> {
         else { return err(fail(callee,"unsupported native callee "+callee.text)) }
     }
     let site=location(e,n)
+    if !deferred && builtin=="unwrap" && len(n.children)==2 {
+        let inner=node(e.core,n.children[1])
+        if inner.kind=="Call" && len(inner.children)>=3 {
+            let ic=node(e.core,inner.children[0])
+            var fhelper=""
+            if ic.kind=="Name" {
+                if ic.text=="$core$$std$list$get" && len(inner.children)==3 { fhelper="hn::list_get_unwrap" }
+                else if ic.text=="$core$$std$list$append" && len(inner.children)==3 { fhelper="hn::list_append_unwrap" }
+                else if ic.text=="$core$$std$list$set" && len(inner.children)==4 { fhelper="hn::list_set_unwrap" }
+                else if ic.text=="$core$$std$bytes$at" && len(inner.children)==3 { fhelper="hn::bytes_at_unwrap" }
+            }
+            for k in 1..len(inner.children) {
+                if node(e.core,inner.children[k]).kind=="Array" { fhelper="" }
+            }
+            if fhelper!="" {
+                let c0=node(e.core,inner.children[1])
+                let isite=location(e,inner)
+                var all_pure=non_throwing_atom(e,c0) && c0.kind=="Name"
+                for k in 2..len(inner.children) {
+                    if !pure_expr(e,node(e.core,inner.children[k])) { all_pure=false }
+                }
+                if all_pure {
+                    var fargs=read_variable(e,c0)?
+                    for k in 2..len(inner.children) {
+                        fargs+=","+expression(e,node(e.core,inner.children[k]))?
+                    }
+                    return ok(fhelper+"("+fargs+","+isite+","+site+")")
+                }
+                var fcode="({\n"
+                var fargs=""
+                for k in 1..len(inner.children) {
+                    let fnm="farg"+str(k)
+                    fcode+="auto "+fnm+"="+expression(e,node(e.core,inner.children[k]))?+";\n"
+                    if k>1 { fargs+="," }
+                    if k==1 { fargs+=fnm } else { fargs+="std::move("+fnm+")" }
+                }
+                return ok(fcode+fhelper+"("+fargs+","+isite+","+site+");})")
+            }
+        }
+    }
     if builtin=="task_group_begin" { return ok("hn::task_group_begin()") }
     if builtin=="task_group_end" {
         let h=expression(e,node(e.core,n.children[1]))?
@@ -568,6 +643,12 @@ fn emit_call(e Emitter, n lower.Node, deferred bool) Result<string> {
         }
         list.append(args,lam)?
         return ok(code+cb_helper+"("+strings.join(list.snapshot(args),",")+","+site+");})")
+    }
+    if !direct && !deferred && builtin=="float" && len(n.children)==2 {
+        let arg=node(e.core,n.children[1])
+        if arg.type_name=="int" || arg.type_name=="float" {
+            return ok("static_cast<hn::F>("+expression(e,arg)?+")")
+        }
     }
     let bridge=bridged(builtin)
     let ext_call=direct && function.role=="external"
@@ -740,7 +821,9 @@ fn structure_literal(e Emitter, n lower.Node) Result<string> {
         let declaration=node(e.core,id)
         var expected=declaration.type_name
         if expected=="" { expected=type_text(e.core,node(e.core,declaration.children[0])) }
-        code+="record.fields.get()."+field_name(e,id)+"="+contextual_expression(e,value,expected)?+";\n"
+        var access="record."
+        if has(e.pinned,owner) { access="record.fields.get()." }
+        code+=access+field_name(e,id)+"="+contextual_expression(e,value,expected)?+";\n"
     }
     return ok(code+"record;})")
 }
@@ -782,17 +865,20 @@ fn expression(e Emitter, n lower.Node) Result<string> {
         let owner=expression(e,base)?
         if n.text=="len" && (base.type_name=="string" || slice_type(base.type_name) || map_type(base.type_name)) { return ok("hn::len("+owner+")") }
         let field=field_id(e,n,base.type_name)?
-        return ok("("+owner+").fields.get()."+field_name(e,field))
+        var access=")."
+        if has(e.pinned,record_name(base.type_name)) { access=").fields.get()." }
+        return ok("("+owner+access+field_name(e,field))
     }
     if k=="Unary" {
         let child=node(e.core,n.children[0])
         if n.text=="-" && child.kind=="Integer" { return literal(child,true) }
-        if n.text!="-" && n.text!="+" && n.text!="!" { return err(fail(n,"unsupported native unary operator "+n.text)) }
+        if n.text!="-" && n.text!="+" && n.text!="!" && n.text!="~" { return err(fail(n,"unsupported native unary operator "+n.text)) }
         let operand=expression(e,child)?
         if n.text=="-" {
             if n.type_name=="float" { return ok("(-("+operand+"))") }
             return ok("hn::neg("+operand+","+location(e,n)+")")
         }
+        if n.text=="~" { return ok("(~("+operand+"))") }
         return ok("("+n.text+"("+operand+"))")
     }
     if k=="Binary" {
@@ -807,6 +893,7 @@ fn expression(e Emitter, n lower.Node) Result<string> {
         }
         if op=="&&" || op=="||" { return ok("("+left+op+right+")") }
         let helper=integer_operator(op)
+        let fast=pure_expr(e,left_node) && pure_expr(e,right_node) && (non_throwing_atom(e,left_node) || non_throwing_atom(e,right_node))
         let head="({auto left="+left+";\nauto right="+right+";\n"
         if left_node.type_name=="string" && right_node.type_name=="string" {
             if op=="+" { return ok(head+"hn::concat(left,right,"+location(e,n)+");})") }
@@ -819,12 +906,14 @@ fn expression(e Emitter, n lower.Node) Result<string> {
             if op=="+" { method="fadd" }
             else if op=="-" { method="fsub" }
             else if op=="*" { method="fmul" }
+            if fast { return ok("hn::"+method+"("+left+","+right+","+location(e,n)+")") }
             return ok(head+"hn::"+method+"(left,right,"+location(e,n)+");})")
         }
-        if n.type_name=="int" && (op=="&" || op=="|" || op=="^" || op=="<<" || op==">>") {
-            return ok(head+"hn::general_binary<hn::I>("+quote(op)+",left,right,"+location(e,n)+");})")
+        if n.type_name=="float" && op=="**" {
+            return ok(head+"hn::general_binary<hn::F>(\"**\",left,right,"+location(e,n)+");})")
         }
         if helper!="" && left_node.type_name=="int" && right_node.type_name=="int" {
+            if fast { return ok("hn::"+helper+"("+left+","+right+","+location(e,n)+")") }
             return ok(head+"hn::"+helper+"(left,right,"+location(e,n)+");})")
         }
         if (op=="==" || op=="!=") && (left_node.kind=="Nil" || right_node.kind=="Nil") {
@@ -832,6 +921,7 @@ fn expression(e Emitter, n lower.Node) Result<string> {
             return ok(head+"left"+op+"right;})")
         }
         if (left_node.type_name=="string" || left_node.type_name=="bool" || left_node.type_name=="int" || left_node.type_name=="float") && (op=="==" || op=="!=" || op=="<" || op==">" || op=="<=" || op==">=") {
+            if fast && left_node.type_name!="string" { return ok("(("+left+")"+op+"("+right+"))") }
             return ok(head+"left"+op+"right;})")
         }
         if op=="==" || op=="!=" {
@@ -867,7 +957,9 @@ fn receiver(e Emitter, n lower.Node) Result<Receiver> {
         let base=node(e.core,n.children[0])
         let field=field_id(e,n,base.type_name)?
         let source=receiver(e,base)?
-        return ok(Receiver{code:source.code,value:"("+source.value+").fields.get()."+field_name(e,field)})
+        var access=")."
+        if has(e.pinned,record_name(base.type_name)) { access=").fields.get()." }
+        return ok(Receiver{code:source.code,value:"("+source.value+access+field_name(e,field)})
     }
     return ok(Receiver{code:"",value:expression(e,n)?})
 }
@@ -995,11 +1087,13 @@ fn match_statement(e Emitter, n lower.Node) Result<string> {
     var enumeration=false
     if has(e.records,owner) { enumeration=node(e.core,unwrap(e.records[owner])).role=="enum-layout" }
     var code="{auto subject="+expression(e,subject)?+";\n"
+    var has_wildcard=false
     for i in 1..len(n.children) {
         let arm=node(e.core,n.children[i])
         let pattern=node(e.core,arm.children[0])
         let bindings=node(e.core,arm.children[1])
         let any=pattern.kind=="Name" && pattern.text=="_"
+        if any { has_wildcard=true }
         if i>1 { code+="else " }
         var label=""
         if !any {
@@ -1022,6 +1116,9 @@ fn match_statement(e Emitter, n lower.Node) Result<string> {
             code+="const auto "+variable(e,binding)?+"=capture_value(subject.fields.get()."+field_name(e,unwrap(e.fields[key]))+");\n"
         }
         code+=block_contents(e,node(e.core,arm.children[2]))?+"}\n"
+    }
+    if !has_wildcard && len(n.children)>1 && (enumeration || n.type_name=="bool") {
+        code+="else{hn::fail("+location(e,n)+",\"invalid match discriminant\",\"E4001\");}\n"
     }
     return ok(code+"}\n")
 }
@@ -1080,7 +1177,7 @@ fn unit_id(module string) string {
 fn prepare(core lower.Core) Result<Program> {
     var e=Emitter{core:core,values:map[string]string{},functions:map[string]int{},
         records:map[string]int{},interfaces:map[string]int{},type_tags:map[string]int{},fields:map[string]int{},tags:map[string]int{},files:map[string]string{},
-        globals:map[string]bool{},value_types:map[string]string{},ids:map[int]string{},positions:map[int]string{},current_return:""}
+        globals:map[string]bool{},pinned:map[string]bool{},value_types:map[string]string{},ids:map[int]string{},positions:map[int]string{},current_return:""}
     let empty []int=[]
     let no_units []Unit=[]
     var units=list.from_slice(no_units)
@@ -1146,7 +1243,33 @@ fn prepare(core lower.Core) Result<Program> {
             }
         }
     }
+    for _, members in core.relations {
+        for sname, _ in members { e.pinned[record_name(sname)]=true }
+    }
+    for fname, _ in core.mutating {
+        let dot=strings.index(fname,".")
+        if dot>0 { e.pinned[record_name(rules.cut(fname,0,dot))]=true }
+    }
+    for id in list.snapshot(records) {
+        let decl=node(core,id)
+        if decl.role=="enum-layout" { e.pinned[enum_decl(decl)]=true }
+    }
     for n in list.snapshot(core.nodes) {
+        if n.kind=="Parameter" && strings.ends_with(n.text," mut") {
+            var ptype=n.type_name
+            if ptype=="" && len(n.children)>0 { ptype=type_text(core,node(core,n.children[0])) }
+            e.pinned[record_name(ptype)]=true
+        }
+        if n.kind=="Assignment" || n.kind=="Update" {
+            var cur=node(core,n.children[0])
+            if cur.kind=="Member" {
+                while cur.kind=="Member" || cur.kind=="Index" {
+                    let base=node(core,cur.children[0])
+                    if cur.kind=="Member" { e.pinned[record_name(base.type_name)]=true }
+                    cur=base
+                }
+            }
+        }
         if n.kind=="Let" || n.kind=="Var" || n.kind=="Parameter" {
             var prefix="v"
             if has(e.globals,n.text) { prefix="global_" }
@@ -1490,8 +1613,8 @@ fn supports_scalar(core lower.Core) bool {
             "Integer","Boolean","String","Name","Call","Binary","Unary","Assignment","Update"],k) { return false }
         if k=="Name" && strings.starts_with(n.text,"$core$") && n.text!="$core$print" { return false }
         if k=="Return" && len(n.children)>1 { return false }
-        if k=="Binary" && !alg.contains(["+","-","*","//","%","==","!=","<",">","<=",">=","&&","||"],n.text) { return false }
-        if k=="Assignment" && !alg.contains(["=","+=","-=","*=","//=","%="],n.text) { return false }
+        if k=="Binary" && !alg.contains(["+","-","*","//","%","&","|","^","<<",">>","**","==","!=","<",">","<=",">=","&&","||"],n.text) { return false }
+        if k=="Assignment" && !alg.contains(["=","+=","-=","*=","//=","%=","&=","|=","^=","<<=",">>="],n.text) { return false }
     }
     return true
 }

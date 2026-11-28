@@ -138,8 +138,18 @@ private:
         // V1 COW, per Load/Member/Index: 0 the struct it pushes is only read, 1 it starts or
         // continues a write path (prepare + pin), 2 a write path ending as a Call's callee.
         std::vector<std::uint8_t> write_mode;
+        // A use that consumes a by-value snapshot without exposing a record alias.
+        std::vector<bool> snapshot_load;
+        // Only complete, straight-line scalar literals get a direct construction plan.
+        std::vector<const std::shared_ptr<const PlainRecordLayout>*> plain_builds;
+        std::vector<bool> plain_initializers;
     };
     void classify_writes(const Code&,CodeLayout&);
+    const std::shared_ptr<const PlainRecordLayout>* scalar_record_layout(const std::string& name);
+    static std::size_t plain_slot(FieldAccess&,const PlainRecord&,const std::string&);
+    static std::optional<Value> read_plain(FieldAccess&,const PlainRecord&,const std::string&,bool scalar_only);
+    static void init_plain(FieldAccess&,PlainRecord&,const Instruction&,Value);
+    std::unordered_map<std::string,std::shared_ptr<const PlainRecordLayout>> scalar_record_layouts_;
     struct MethodInfo { bool mutating{};std::uint64_t mut_params{}; };
     std::unordered_map<std::string,MethodInfo> method_info_;bool method_info_ready_{};
     const MethodInfo* method_info(const std::string& name);
@@ -211,6 +221,7 @@ private:
     bool register_call(const Callable&,const std::vector<Value>&,const Instruction&,const FunctionLayout&,std::size_t user_calls);
     std::int64_t run_registers(const RegisterCode&,RegisterValue* registers,Value* values,std::size_t depth,const SourceSpan& site,Value* result);
     [[gnu::noinline]] void register_value_op(const RegisterCode&,std::size_t at,RegisterValue*,Value*,std::vector<ValueLocation>&);
+    [[gnu::noinline]] void register_list_fallback(const RegisterCode&,std::size_t at,RegisterValue*,Value*);
     Value pop(const SourceSpan& span);
     std::vector<Value> arguments(std::size_t count, const SourceSpan& span);
     // Call argument vectors are recycled through a small pool. A lease (not one

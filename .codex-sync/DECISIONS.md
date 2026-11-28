@@ -152,3 +152,7 @@ Entry尺寸下降未产生整体收益；两个接入候选撤回默认，保留
 - 仅在测试夹具派生层适配 origin_pool 私有存储并保留实验分支 --source 兼容；生产编译器与运行时源码保持零修改。
 
 - 无 hua.package.json 时保持原有单目录解析；存在时统一根包相对路径与外部包 @pkg/<name>/... 逻辑源码身份，std 保留、唯一解码 JSON 键、异目录冲突报 E5004，循环报 E5002。
+
+- HUA-D036（宿主 sema 耗时超时）与 HUA-D037（3 项既有测试断言漂移及 archives_extensions 变异空操作）按用户要求列入后续待办。
+
+- 第二批（hn::Str 24B SSO + strings 去桥接 + Map 异构查找）与第三批（VM 同构无装箱容器/PlainRecord 超指令 + Copy-and-Patch 基线 JIT）任务级方案已写入 VM与自举性能改造分析.md 0.3 节与 designs 文档，约定每完成一批后立即从活文档移除对应待办方案描述。

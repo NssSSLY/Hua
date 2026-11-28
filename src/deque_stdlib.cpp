@@ -35,12 +35,13 @@ bool less(const Value& a,const Value& b,Kind k){
     auto n=std::min(x.size(),y.size());auto c=n?std::memcmp(x.data(),y.data(),n):0;
     return c<0||(c==0&&x.size()<y.size());
 }
-void sift_up(std::vector<Value>& h,std::size_t i,Kind k){
+bool less(I a,I b,Kind){return a<b;}
+template<class Item> void sift_up(std::vector<Item>& h,std::size_t i,Kind k){
     auto item=std::move(h[i]);
     while(i>0){auto parent=(i-1)/2;if(!less(item,h[parent],k))break;h[i]=std::move(h[parent]);i=parent;}
     h[i]=std::move(item);
 }
-void sift_down(std::vector<Value>& h,std::size_t i,Kind k){
+template<class Item> void sift_down(std::vector<Item>& h,std::size_t i,Kind k){
     auto n=h.size();auto item=std::move(h[i]);
     while(2*i+1<n){
         auto child=2*i+1;if(child+1<n&&less(h[child+1],h[child],k))++child;
@@ -102,21 +103,24 @@ Value invoke_heap_standard(const StandardFunction& f,const std::vector<Value>& a
         return result(Value(SliceValue{std::move(out),0,n,false,xs->element_type}),true,type);
     }
     const bool write=name!="peek";
-    auto& h=list_arg(args[0],s,write);auto& values=h.values;
+    auto& h=list_arg(args[0],s,write);
     auto kind=kind_of(h.element_type,s);const auto& element=h.element_type;
     if(write)++h.revision;
-    if(name=="heapify"){for(auto i=values.size()/2;i-->0;)sift_down(values,i,kind);return {};}
-    if(name=="push"){
-        if(values.size()>=max_items)return result(Value(std::string("heap item limit exceeded")),false,"int");
-        values.push_back(copy_value(enforce_type(args[1],element,s)));sift_up(values,values.size()-1,kind);
-        return result(Value(static_cast<I>(values.size())),true,"int");
-    }
-    if(name=="pop"||name=="peek"){
-        if(values.empty())return result(Value(std::string("HEAP_EMPTY: heap is empty")),false,element);
-        auto top=read_item(values.front());
-        if(name=="pop"){values.front()=std::move(values.back());values.pop_back();if(!values.empty())sift_down(values,0,kind);}
-        return result(std::move(top),true,element);
-    }
-    runtime_error(s,"unknown heap operation","E4003");
+    return h.with_items([&](auto& values) -> Value {
+        using Item=typename std::decay_t<decltype(values)>::value_type;
+        if(name=="heapify"){for(auto i=values.size()/2;i-->0;)sift_down(values,i,kind);return Value{};}
+        if(name=="push"){
+            if(values.size()>=max_items)return result(Value(std::string("heap item limit exceeded")),false,"int");
+            values.push_back(list_storage_item<Item>(copy_value(enforce_type(args[1],element,s))));sift_up(values,values.size()-1,kind);
+            return result(Value(static_cast<I>(values.size())),true,"int");
+        }
+        if(name=="pop"||name=="peek"){
+            if(values.empty())return result(Value(std::string("HEAP_EMPTY: heap is empty")),false,element);
+            auto top=read_item(Value(values.front()));
+            if(name=="pop"){values.front()=std::move(values.back());values.pop_back();if(!values.empty())sift_down(values,0,kind);}
+            return result(std::move(top),true,element);
+        }
+        runtime_error(s,"unknown heap operation","E4003");
+    });
 }
 }

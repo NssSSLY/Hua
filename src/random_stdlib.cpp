@@ -41,8 +41,10 @@ Value invoke_random_standard(const StandardFunction& f,const std::vector<Value>&
     if(name=="shuffle"){
         auto list=hua::get_if<ListValue>(&args[1].data);if(!list||!list->data)runtime_error(s,"random.shuffle requires List<T>","E4003");
         if(!list->writable)runtime_error(s,"standard mutation requires a writable argument","E4007");
-        auto& values=list->data->values;++list->data->revision;
-        for(auto i=values.size();i>1;--i)std::swap(values[i-1],values[static_cast<std::size_t>(bounded(r,i))]);
+        ++list->data->revision;
+        list->data->with_items([&](auto& items) {
+            for(auto i=items.size();i>1;--i)std::swap(items[i-1],items[static_cast<std::size_t>(bounded(r,i))]);
+        });
         return {};
     }
     const auto& xs=slice_arg(args[1],s);const auto& element=xs.element_type;

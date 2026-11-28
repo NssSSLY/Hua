@@ -120,7 +120,7 @@ void scale_and_views(){
     auto child=hua::get<StructValue>(hua::get<StructValue>(copied.data).data->fields.at("$Box#0#Box").data);
     child.data->fields.at("value")=Value(I(9));
     check(show(wrap(data))=="E.Box(Box{value: 7})","nested record copy aliases");
-    auto list=managed<ListData>();list->element_type="int";list->values.emplace_back(I(7));
+    auto list=managed<ListData>("int");list->ints.push_back(7);
     auto shared=object(types);initialize_field(*shared,"$case",Value(std::string("List")),{});
     initialize_field(*shared,"$List#0#List<int>",Value(ListValue{list,true}),{});
     auto snapshot=copy_value(read_only(wrap(shared)));
@@ -129,7 +129,7 @@ void scale_and_views(){
     auto cloned=copy_value(snapshot,true);
     auto owned=hua::get<ListValue>(hua::get<StructValue>(cloned.data).data->fields.at("$List#0#List<int>").data);
     check(owned.data!=list&&owned.writable,"deep clone lost owned child");
-    owned.data->values[0]=Value(I(99));check(as_int(list->values[0],{})==7,"deep clone aliases");
+    owned.data->ints[0]=99;check(list->ints[0]==7,"deep clone aliases");
     auto resource=object(types);initialize_field(*resource,"$case",Value(std::string("File")),{});
     initialize_field(*resource,"$File#0#std.file.File",Value(FileValue{}),{});
     check(contains_file(wrap(resource)),"active File hidden");
@@ -140,7 +140,7 @@ void cycles(){
     auto n=definition({"$Link#0#List<E>"});auto layout=enum_layout(*n);
     ManagedHeap heap;HeapScope scope(heap);std::weak_ptr<StructData> weak;
     {
-        auto list=managed<ListData>();list->element_type="E";
+        auto list=managed<ListData>("E");
         auto data=object(layout);initialize_field(*data,"$case",Value(std::string("Link")),{});
         initialize_field(*data,"$Link#0#List<E>",Value(ListValue{list,true}),{});
         list->values.push_back(wrap(data));weak=data;

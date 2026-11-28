@@ -73,7 +73,7 @@ void closure_scan(){
 }
 void compiler_roots(){
     ++cases;ManagedHeap heap(8192);HeapScope scope(heap);
-    auto nodes=managed<ListData>();nodes->element_type="Node";auto symbols=managed<MapData>();symbols->key_type="string";symbols->item_type="Node";
+    auto nodes=managed<ListData>("Node");auto symbols=managed<MapData>();symbols->key_type="string";symbols->item_type="Node";
     std::vector<std::weak_ptr<StructData>> witnesses;
     for(unsigned i=0;i<2048;++i){
         auto node=managed<StructData>();node->name="Node";node->fields.emplace("text",Value(std::string(256,'x')+std::to_string(i)));

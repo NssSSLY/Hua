@@ -69,7 +69,7 @@ void result_and_strings(){
 void revoked_proof(){
  std::weak_ptr<StructData> weak;
  {auto source=record("before");auto snapshot=copy_value(source);weak=hua::get<StructValue>(source.data).data;
-  auto list=managed<ListData>();list->element_type="Text";list->values.push_back(source);
+  auto list=managed<ListData>("Text");list->values.push_back(source);
   // Deliberately bypass the language field type to exercise the raw write barrier.
   fields(source).at("name")=Value(ListValue{list,true});
   check(string_value(read(snapshot,"name").data)=="before","write barrier changed prior snapshot");
@@ -79,7 +79,7 @@ void revoked_proof(){
 void cycles(){
  std::weak_ptr<StructData> wa,wb;
  {auto a=record("cycle");auto& ad=hua::get<StructValue>(a.data).data;wa=ad;
-  auto list=managed<ListData>();list->element_type="Text";list->values.push_back(a);
+  auto list=managed<ListData>("Text");list->values.push_back(a);
   // A shared body whose field points back through a shared container.
   auto layout=std::make_shared<RecordLayout>(std::vector<std::string>{"items"},"Cycle",std::map<std::string,std::string>{{"items","List<Text>"}});
   ad->fields=RecordFields(layout);ad->fields.emplace("items",Value(ListValue{list,true}));

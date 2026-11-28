@@ -209,6 +209,21 @@ var out=clone(list.snapshot(data))
 parallel for i in 0..1200 {out[i]=out[i]*2}
 print(out[0],out[1199],gc.collect()>=0)}
 ''','0 2398 true\n')
+    triple("""import std.list as list
+async fn echo(items List<int>) List<int> {
+    print(list.len(items), unwrap(list.get(items, 1)))
+    return items
+}
+fn main() {
+    var items = list.from_slice([8, -13, 21])
+    let task = echo(items)
+    unwrap(list.set(items, 1, 99))
+    var first = await task
+    unwrap(list.set(first, 0, -7))
+    let second = await task
+    print(list.snapshot(items), list.snapshot(first), list.snapshot(second))
+}
+""", "3 -13\n[8, 99, 21] [-7, -13, 21] [8, -13, 21]\n")
     for element in ('f32','f64','float'):
         triple('import std.simd as s\nfn main(){let a [5]'+element+'=[1,2,3,4,5]\nlet b [5]'+element+'=[2,2,2,2,2]\nprint(unwrap(s.add(a,b)),unwrap(s.sub(a,b)),unwrap(s.mul(a,b)))\nprint(s.backend()=="sse2"||s.backend()=="scalar")}\n','[3, 4, 5, 6, 7] [-1, 0, 1, 2, 3] [2, 4, 6, 8, 10]\ntrue\n')
     triple('import std.simd as s\nfn main(){let a [2]f32=[1,2]\nlet b [1]f32=[1]\nprint(is_err(s.add(a,b)))\nprint(unwrap(s.mul(a[0:0],a[0:0])))}\n','true\n[]\n')

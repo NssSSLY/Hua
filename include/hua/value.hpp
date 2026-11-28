@@ -219,6 +219,7 @@ struct PlainRecordLayout {
 };
 bool pack_plain_record(const StructValue&,PlainRecord&,unsigned depth=0);
 std::optional<Value> plain_record_field(const PlainRecord&,const std::string&);
+std::optional<Value> plain_record_field(const PlainRecord&,std::size_t index);
 StructValue* materialize_record(Value&);
 void retain_record_alias(Value&);
 std::shared_ptr<const RecordLayout> record_layout(const Node& declaration);
@@ -334,7 +335,32 @@ struct ErrorData {
 struct IOFailureData {ErrorValue error;std::optional<std::int64_t> transferred;std::optional<BytesValue> partial;};
 // revision changes on every content mutation (std.list writers); in-place
 // callback functions use it to detect a callback that changed the same List.
-struct ListData { std::string element_type; std::vector<Value> values; std::uint64_t revision{}; };
+struct ListData {
+    explicit ListData(std::string type = {}) : element_type(std::move(type)), int_storage(element_type == "int") {}
+
+    const std::string element_type;
+    const bool int_storage;
+    std::vector<Value> values; // Boxed elements and the only potential GC edges.
+    std::uint64_t revision{};
+    std::vector<std::int64_t> ints;
+
+    bool stores_ints() const { return int_storage; }
+    std::size_t size() const { return int_storage ? ints.size() : values.size(); }
+    Value item(std::size_t index) const {
+        return int_storage ? Value(ints[index]) : values[index];
+    }
+
+    template<class F> decltype(auto) with_items(F&& operation) {
+        if (int_storage) return operation(ints);
+        return operation(values);
+    }
+};
+
+// The caller has already checked the element type before inserting.
+template<class Item> Item list_storage_item(Value value) {
+    if constexpr (std::is_same_v<Item, std::int64_t>) return hua::get<std::int64_t>(value.data);
+    else return value;
+}
 // std.deque Deque<T> (since 14): List rules with O(1) operations at both ends.
 struct DequeData { std::string element_type; std::deque<Value> values; };
 struct StructData {

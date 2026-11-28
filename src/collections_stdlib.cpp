@@ -137,65 +137,74 @@ Value invoke_collection_standard(const StandardFunction& f,const std::vector<Val
 // List<T> signature and checked the write capability of mutating functions.
 Value invoke_list_extra(const StandardFunction& f,const std::vector<Value>& args,const SourceSpan& s,RuntimeContext* context){
     auto handle=hua::get_if<ListValue>(&args[0].data);if(!handle||!handle->data)runtime_error(s,"expected List<T>","E4003");
-    auto& data=*handle->data;auto& values=data.values;Work work{s,context};const auto& name=f.name;
+    auto& data=*handle->data;Work work{s,context};const auto& name=f.name;
     auto ok=[&](Value v,const std::string& type){return standard_result(std::move(v),true,type);};
     auto err=[&](const std::string& text,const std::string& type){return standard_result(Value(text),false,type);};
     auto index=[&](std::size_t i){return as_int(args[i],s);};
     auto in_bounds=[&](I at,std::size_t limit){return at>=0&&static_cast<std::size_t>(at)<limit;};
-    if(name=="insert"){
-        auto at=index(1);if(!in_bounds(at,values.size()+1))return err("list index out of bounds","int");
-        if(values.size()>=max_items)return err("list item limit exceeded","int");
-        auto value=copy_value(enforce_type(args[2],data.element_type,s));work.tick(values.size()-static_cast<std::size_t>(at));
-        values.insert(values.begin()+at,std::move(value));return ok(Value(static_cast<I>(values.size())),"int");
-    }
-    if(name=="remove_at"){
-        auto at=index(1);if(!in_bounds(at,values.size()))return err("list index out of bounds",data.element_type);
-        auto value=copy_value(read_only(values[static_cast<std::size_t>(at)]));work.tick(values.size()-static_cast<std::size_t>(at));
-        values.erase(values.begin()+at);return ok(std::move(value),data.element_type);
-    }
-    if(name=="index_of"||name=="contains"){
-        auto target=enforce_type(args[1],data.element_type,s);
-        for(std::size_t i=0;i<values.size();++i){work.tick();if(same_scalar(values[i],target,s,work))return name=="contains"?Value(true):Value(static_cast<I>(i));}
-        return name=="contains"?Value(false):Value(I{-1});
-    }
-    if(name=="dedup"){
-        // Keep the first of each run of == neighbours (Rust Vec::dedup). Compare
-        // first and compact after, so an error raised by == leaves the List unchanged.
-        std::vector<char> keep(values.size(),1);std::size_t last=0;
-        for(std::size_t i=1;i<values.size();++i){work.tick();if(same_scalar(values[i],values[last],s,work))keep[i]=0;else last=i;}
-        std::size_t kept=0;
-        for(std::size_t i=0;i<values.size();++i)if(keep[i]){if(i!=kept)values[kept]=std::move(values[i]);++kept;}
-        auto removed=values.size()-kept;values.erase(values.begin()+static_cast<std::ptrdiff_t>(kept),values.end());
-        return Value(static_cast<I>(removed));
-    }
-    if(name=="reverse"){work.tick(values.size());std::reverse(values.begin(),values.end());return {};}
-    if(name=="sort"){
-        const auto& type=data.element_type;
-        if(type!="int"&&type!="float"&&type!="string")runtime_error(s,"list.sort requires int/float/string elements","E4003");
-        for(const auto& v:values){if(value_type(v)!=type)runtime_error(s,"list element type mismatch","E4003");if(auto d=hua::get_if<double>(&v.data);d&&!std::isfinite(*d))runtime_error(s,"list.sort requires finite float values","E4003");}
-        // Sort a permutation, then move once: a work-limit or cancellation error
-        // raised by the comparator leaves the List unchanged.
-        std::vector<std::size_t> order(values.size());for(std::size_t i=0;i<order.size();++i)order[i]=i;
-        std::stable_sort(order.begin(),order.end(),[&](std::size_t a,std::size_t b){return compare_sorted(values[a],values[b],work)<0;});
-        std::vector<Value> sorted;sorted.reserve(values.size());for(auto i:order)sorted.push_back(std::move(values[i]));
-        values.swap(sorted);return {};
-    }
-    if(name=="swap"){
-        auto i=index(1),j=index(2);if(!in_bounds(i,values.size())||!in_bounds(j,values.size()))return err("list index out of bounds","bool");
-        std::swap(values[static_cast<std::size_t>(i)],values[static_cast<std::size_t>(j)]);return ok(Value(true),"bool");
-    }
-    if(name=="truncate"){
-        auto n=index(1);if(n<0)runtime_error(s,"list truncate length must not be negative","E4003");
-        if(static_cast<std::uint64_t>(n)<values.size()){work.tick(values.size()-static_cast<std::size_t>(n));values.erase(values.begin()+n,values.end());}
-        return {};
-    }
-    if(name=="slice"){
-        auto start=index(1),end=index(2);auto type="[]"+data.element_type;
-        if(start<0||end<start||static_cast<std::uint64_t>(end)>values.size())return err("list slice out of bounds",type);
-        auto out=managed<std::vector<Value>>();out->reserve(static_cast<std::size_t>(end-start));
-        for(auto i=start;i<end;++i){work.tick();out->push_back(copy_value(read_only(values[static_cast<std::size_t>(i)])));}
-        return ok(slice(out,data.element_type),type);
-    }
-    runtime_error(s,"unknown list operation","E4003");
+    return data.with_items([&](auto& values) -> Value {
+        using Item=typename std::decay_t<decltype(values)>::value_type;
+        auto equal=[&](const Item& left,const Item& right){
+            if constexpr(std::is_same_v<Item,I>) return left==right;
+            else return same_scalar(left,right,s,work);
+        };
+        if(name=="insert"){
+            auto at=index(1);if(!in_bounds(at,values.size()+1))return err("list index out of bounds","int");
+            if(values.size()>=max_items)return err("list item limit exceeded","int");
+            auto value=copy_value(enforce_type(args[2],data.element_type,s));work.tick(values.size()-static_cast<std::size_t>(at));
+            values.insert(values.begin()+at,list_storage_item<Item>(std::move(value)));return ok(Value(static_cast<I>(values.size())),"int");
+        }
+        if(name=="remove_at"){
+            auto at=index(1);if(!in_bounds(at,values.size()))return err("list index out of bounds",data.element_type);
+            auto value=copy_value(read_only(Value(values[static_cast<std::size_t>(at)])));work.tick(values.size()-static_cast<std::size_t>(at));
+            values.erase(values.begin()+at);return ok(std::move(value),data.element_type);
+        }
+        if(name=="index_of"||name=="contains"){
+            auto target=enforce_type(args[1],data.element_type,s);
+            const auto target_item=list_storage_item<Item>(std::move(target));
+            for(std::size_t i=0;i<values.size();++i){work.tick();if(equal(values[i],target_item))return name=="contains"?Value(true):Value(static_cast<I>(i));}
+            return name=="contains"?Value(false):Value(I{-1});
+        }
+        if(name=="dedup"){
+            // Keep the first of each run of == neighbours (Rust Vec::dedup). Compare
+            // first and compact after, so an error raised by == leaves the List unchanged.
+            std::vector<char> keep(values.size(),1);std::size_t last=0;
+            for(std::size_t i=1;i<values.size();++i){work.tick();if(equal(values[i],values[last]))keep[i]=0;else last=i;}
+            std::size_t kept=0;
+            for(std::size_t i=0;i<values.size();++i)if(keep[i]){if(i!=kept)values[kept]=std::move(values[i]);++kept;}
+            auto removed=values.size()-kept;values.erase(values.begin()+static_cast<std::ptrdiff_t>(kept),values.end());
+            return Value(static_cast<I>(removed));
+        }
+        if(name=="reverse"){work.tick(values.size());std::reverse(values.begin(),values.end());return Value{};}
+        if(name=="sort"){
+            const auto& type=data.element_type;
+            if(type!="int"&&type!="float"&&type!="string")runtime_error(s,"list.sort requires int/float/string elements","E4003");
+            if constexpr(std::is_same_v<Item,Value>) for(const auto& v:values){if(value_type(v)!=type)runtime_error(s,"list element type mismatch","E4003");if(auto d=hua::get_if<double>(&v.data);d&&!std::isfinite(*d))runtime_error(s,"list.sort requires finite float values","E4003");}
+            // Sort a permutation, then move once: a work-limit or cancellation error
+            // raised by the comparator leaves the List unchanged.
+            std::vector<std::size_t> order(values.size());for(std::size_t i=0;i<order.size();++i)order[i]=i;
+            std::stable_sort(order.begin(),order.end(),[&](std::size_t a,std::size_t b){if constexpr(std::is_same_v<Item,I>){work.tick();return values[a]<values[b];}
+                else return compare_sorted(values[a],values[b],work)<0;});
+            std::vector<Item> sorted;sorted.reserve(values.size());for(auto i:order)sorted.push_back(std::move(values[i]));
+            values.swap(sorted);return Value{};
+        }
+        if(name=="swap"){
+            auto i=index(1),j=index(2);if(!in_bounds(i,values.size())||!in_bounds(j,values.size()))return err("list index out of bounds","bool");
+            std::swap(values[static_cast<std::size_t>(i)],values[static_cast<std::size_t>(j)]);return ok(Value(true),"bool");
+        }
+        if(name=="truncate"){
+            auto n=index(1);if(n<0)runtime_error(s,"list truncate length must not be negative","E4003");
+            if(static_cast<std::uint64_t>(n)<values.size()){work.tick(values.size()-static_cast<std::size_t>(n));values.erase(values.begin()+n,values.end());}
+            return Value{};
+        }
+        if(name=="slice"){
+            auto start=index(1),end=index(2);auto type="[]"+data.element_type;
+            if(start<0||end<start||static_cast<std::uint64_t>(end)>values.size())return err("list slice out of bounds",type);
+            auto out=managed<std::vector<Value>>();out->reserve(static_cast<std::size_t>(end-start));
+            for(auto i=start;i<end;++i){work.tick();out->push_back(copy_value(read_only(Value(values[static_cast<std::size_t>(i)]))));}
+            return ok(slice(out,data.element_type),type);
+        }
+        runtime_error(s,"unknown list operation","E4003");
+    });
 }
 }
