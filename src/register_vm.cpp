@@ -144,6 +144,8 @@ std::optional<NativeOp> native_op(const Ins& instruction) {
     case R::Mov:
         if (instruction.x == Kind::Int || instruction.x == Kind::Bool) return NativeOp::Move;
         return {};
+    case R::NegI: return NativeOp::Neg;
+    case R::NotB: return NativeOp::Not;
     case R::AddI: return NativeOp::Add;
     case R::SubI: return NativeOp::Subtract;
     case R::MulI: return NativeOp::Multiply;
@@ -152,6 +154,8 @@ std::optional<NativeOp> native_op(const Ins& instruction) {
     case R::BitAndI: return NativeOp::And;
     case R::BitOrI: return NativeOp::Or;
     case R::BitXorI: return NativeOp::Xor;
+    case R::ShlI: return NativeOp::Shl;
+    case R::ShrI: return NativeOp::Shr;
     case R::LtI: return NativeOp::Less;
     case R::LeI: return NativeOp::LessEqual;
     case R::GtI: return NativeOp::Greater;
@@ -168,8 +172,36 @@ std::optional<NativeOp> native_op(const Ins& instruction) {
     }
 }
 
+bool is_int_bool_plain_layout(const PlainRecordLayout* layout) {
+    if (!layout || layout->fields.empty() || layout->fields.size() > 8) return false;
+    for (const auto& f : layout->fields) {
+        if (f.child || (f.tag != 1 && f.tag != 2) || f.offset >= layout->fields.size()) return false;
+    }
+    return true;
+}
+
+bool native_candidate_op(const Ins& instruction) {
+    if (native_op(instruction).has_value()) return true;
+    switch (instruction.op) {
+    case R::IterNext: return instruction.x != Kind::Bool;
+    case R::PlainMakeStruct:
+    case R::PlainInitField:
+    case R::PlainBind:
+    case R::PlainField:
+    case R::VMov:
+    case R::VLoad:
+    case R::VStore:
+    case R::VCheck:
+    case R::Call:
+        return true;
+    default:
+        return false;
+    }
+}
+
 std::size_t native_back_edge(const std::vector<Ins>& instructions, unsigned constant_base) {
-    if (instructions.size() > 192 || constant_base > 32 || instructions.empty() || instructions.back().op != R::Return) return 0;
+    if (instructions.size() > 256 || constant_base > 48 || instructions.empty() || instructions.back().op != R::Return) return 0;
+    if (instructions.back().x != Kind::Int && instructions.back().x != Kind::Bool) return 0;
     std::size_t back_edge = 0;
     for (std::size_t pc = 0; pc < instructions.size(); ++pc) {
         const auto& instruction = instructions[pc];
@@ -178,25 +210,508 @@ std::size_t native_back_edge(const std::vector<Ins>& instructions, unsigned cons
         back_edge = pc;
     }
     if (back_edge && std::all_of(instructions.begin() + instructions[back_edge].t, instructions.end(),
-                                [](const Ins& instruction) { return native_op(instruction).has_value(); })) return back_edge;
+                                 [](const Ins& instruction) { return native_candidate_op(instruction); })) return back_edge;
     return 0;
 }
 
-std::unique_ptr<register_native::ScalarLoop> compile_native_loop(const std::vector<Ins>& code,
-                                                               const std::vector<RegisterValue>& constants,
-                                                               unsigned constant_base, std::size_t back_edge) {
-    const auto header = code[back_edge].t;
-    std::vector<register_native::Instruction> trace(code.size());
-    for (std::size_t pc = 0; pc < code.size(); ++pc) {
-        const auto& i = code[pc];
-        const auto op = native_op(i);
-        if (!op && pc >= header) return {};
-        trace[pc] = {op.value_or(NativeOp::Unknown), i.a, i.b, i.c, i.t};
+template <class RegisterCode>
+struct NativeLoopLowerer {
+    const std::function<const PlainRecordLayout*(const std::string&)>& plain_layout_of;
+    std::vector<register_native::Instruction> out;
+    std::vector<std::int64_t> constants;
+    std::vector<register_native::PlainInput> plain_inputs;
+    std::vector<register_native::RangeGuard> range_guards;
+    unsigned orig_scalar_count{};
+    unsigned param_count{};
+    unsigned next_reg{};
+    unsigned max_inline_depth{};
+
+    struct PlainSlot {
+        const PlainRecordLayout* layout{};
+        unsigned base{};
+        unsigned fields{};
+    };
+
+    // Constant placeholder tag (patched after all regs are allocated).
+    static constexpr unsigned kConstTag = 0x40000000u;
+
+    unsigned const_reg(std::int64_t val) {
+        for (std::size_t i = 0; i < constants.size(); ++i)
+            if (constants[i] == val) return kConstTag | static_cast<unsigned>(i);
+        constants.push_back(val);
+        return kConstTag | static_cast<unsigned>(constants.size() - 1);
     }
-    std::vector<std::int64_t> integers;
-    integers.reserve(constants.size());
-    for (const auto& value : constants) integers.push_back(std::bit_cast<std::int64_t>(value));
-    return register_native::ScalarLoop::compile(trace, integers, constant_base, header, back_edge);
+
+    unsigned alloc_reg() {
+        if (next_reg >= 64) return 64;
+        return next_reg++;
+    }
+
+    unsigned alloc_regs(unsigned count) {
+        if (next_reg + count > 64) return 64;
+        const unsigned base = next_reg;
+        next_reg += count;
+        return base;
+    }
+
+    bool resolve_plain_layouts(const RegisterCode& fn,
+                               std::vector<const PlainRecordLayout*>& layouts) const {
+        layouts.assign(fn.values, nullptr);
+        std::size_t v_idx = 0;
+        for (std::size_t k = 0; k < fn.parameter_kinds.size(); ++k) {
+            if (fn.parameter_kinds[k] == Kind::Any) {
+                if (!fn.parameter_mut[k] && v_idx < layouts.size())
+                    layouts[v_idx] = plain_layout_of(fn.parameter_types[k]);
+                ++v_idx;
+            }
+        }
+        bool changed = true;
+        for (int pass = 0; pass < 8 && changed; ++pass) {
+            changed = false;
+            auto set_layout = [&](std::uint16_t reg, const PlainRecordLayout* l) {
+                if (!l || (reg & const_tag) || reg >= layouts.size()) return;
+                if (!layouts[reg]) { layouts[reg] = l; changed = true; }
+            };
+            for (const auto& i : fn.code) {
+                switch (i.op) {
+                case R::PlainMakeStruct:
+                    if (i.t > 0 && i.t <= fn.plain_builds.size())
+                        set_layout(i.a, fn.plain_builds[i.t - 1]->get());
+                    break;
+                case R::PlainField:
+                    if (i.t < fn.plain_fields.size())
+                        set_layout(i.b, fn.plain_fields[i.t].layout);
+                    break;
+                case R::PlainBind:
+                case R::VMov:
+                case R::VLoad:
+                case R::VStore:
+                    if (!(i.b & const_tag) && i.b < layouts.size() && layouts[i.b])
+                        set_layout(i.a, layouts[i.b]);
+                    if (!(i.a & const_tag) && i.a < layouts.size() && layouts[i.a])
+                        set_layout(i.b, layouts[i.a]);
+                    break;
+                case R::Call:
+                    if (i.x == Kind::Any && i.t < fn.callee_code.size() && fn.callee_code[i.t]) {
+                        const auto* callee = fn.callee_code[i.t];
+                        if (callee->returns.size() == 1)
+                            set_layout(i.a, plain_layout_of(callee->returns[0]));
+                    }
+                    break;
+                default:
+                    break;
+                }
+            }
+        }
+        return true;
+    }
+
+    bool emit_plain_copy(const PlainSlot& dst, const PlainSlot& src, unsigned total_weight) {
+        if (dst.layout != src.layout || !dst.layout) return false;
+        for (unsigned f = 0; f < dst.fields; ++f) {
+            out.push_back({NativeOp::Move, dst.base + f, src.base + f, 0, 0, f == 0 ? total_weight : 0u});
+        }
+        return true;
+    }
+
+    bool inline_callee(const RegisterCode& callee,
+                       const std::vector<unsigned>& scalar_args,
+                       const std::vector<PlainSlot>& plain_args,
+                       Kind ret_kind, unsigned ret_scalar_dst, const PlainSlot* ret_plain_dst,
+                       std::vector<const RegisterCode*>& active,
+                       unsigned depth) {
+        if (depth >= 4 || callee.code.empty() || callee.code.size() > 64) return false;
+        if (std::find(active.begin(), active.end(), &callee) != active.end()) return false;
+        // Disallow backward jumps (loops) inside inlined callees.
+        for (std::size_t pc = 0; pc < callee.code.size(); ++pc) {
+            const auto& ci = callee.code[pc];
+            if ((ci.op == R::Jump || ci.op == R::JumpFalse || ci.op == R::JumpTrue) && ci.t <= pc) return false;
+        }
+        if (depth + 1 > max_inline_depth) max_inline_depth = depth + 1;
+
+        std::vector<const PlainRecordLayout*> callee_layouts;
+        resolve_plain_layouts(callee, callee_layouts);
+
+        // Allocate scalar registers for callee's scalar locals/temps.
+        const unsigned s_base = alloc_regs(callee.constant_base);
+        if (s_base >= 64) return false;
+        auto map_s = [&](std::uint16_t reg) -> unsigned {
+            if (reg < callee.constant_base) return s_base + reg;
+            return const_reg(std::bit_cast<std::int64_t>(callee.constants[reg - callee.constant_base]));
+        };
+
+        // Allocate PlainSlots for callee's Value registers.
+        std::vector<PlainSlot> v_slots(callee.values);
+        std::size_t s_param = 0, p_param = 0, v_param = 0;
+        for (std::size_t k = 0; k < callee.parameter_kinds.size(); ++k) {
+            if (callee.parameter_mut[k]) return false;
+            const Kind pk = callee.parameter_kinds[k];
+            if (pk == Kind::Int || pk == Kind::Bool) {
+                if (s_param >= scalar_args.size()) return false;
+                out.push_back({NativeOp::Move, s_base + static_cast<unsigned>(s_param), scalar_args[s_param], 0, 0, 0});
+                ++s_param;
+            } else if (pk == Kind::Any) {
+                if (p_param >= plain_args.size()) return false;
+                const auto& pa = plain_args[p_param++];
+                if (!pa.layout || pa.layout->name != callee.parameter_types[k] || !is_int_bool_plain_layout(pa.layout)) return false;
+                const unsigned base = alloc_regs(pa.fields);
+                if (base >= 64) return false;
+                v_slots[v_param] = {pa.layout, base, pa.fields};
+                emit_plain_copy(v_slots[v_param], pa, 0);
+                ++v_param;
+            } else {
+                return false;
+            }
+        }
+        for (std::size_t v = v_param; v < callee.values; ++v) {
+            if (callee_layouts[v] && is_int_bool_plain_layout(callee_layouts[v])) {
+                const unsigned fc = static_cast<unsigned>(callee_layouts[v]->fields.size());
+                const unsigned base = alloc_regs(fc);
+                if (base >= 64) return false;
+                v_slots[v] = {callee_layouts[v], base, fc};
+            }
+        }
+
+        // Charge 1 VM step for the R::Call instruction itself.
+        out.push_back({NativeOp::Nop, 0, 0, 0, 0, 1});
+
+        active.push_back(&callee);
+        std::vector<std::size_t> pc_map(callee.code.size() + 1, 0);
+        std::vector<std::pair<std::size_t, std::size_t>> local_fixups;
+        std::vector<std::size_t> exit_fixups;
+
+        const bool ok = [&]() -> bool {
+            for (std::size_t pc = 0; pc < callee.code.size(); ++pc) {
+                pc_map[pc] = out.size();
+                const auto& ci = callee.code[pc];
+                if (ci.op == R::Return) {
+                    if (ret_kind != Kind::Int && ret_kind != Kind::Bool) return false;
+                    out.push_back({NativeOp::Move, ret_scalar_dst, map_s(ci.a), 0, 0, 1});
+                    if (pc + 1 < callee.code.size()) {
+                        exit_fixups.push_back(out.size());
+                        out.push_back({NativeOp::Jump, 0, 0, 0, 0, 0});
+                    }
+                    continue;
+                }
+                if (ci.op == R::ReturnValue) {
+                    if (ret_kind != Kind::Any || !ret_plain_dst || ci.x != Kind::Any || (ci.a & const_tag) || ci.a >= v_slots.size()) return false;
+                    if (!emit_plain_copy(*ret_plain_dst, v_slots[ci.a], 1)) return false;
+                    if (pc + 1 < callee.code.size()) {
+                        exit_fixups.push_back(out.size());
+                        out.push_back({NativeOp::Jump, 0, 0, 0, 0, 0});
+                    }
+                    continue;
+                }
+                if (!emit_instruction(callee, ci, pc, map_s, v_slots, local_fixups, active, depth)) return false;
+            }
+            return true;
+        }();
+        active.pop_back();
+        if (!ok) return false;
+
+        const std::size_t after_call = out.size();
+        pc_map[callee.code.size()] = after_call;
+        for (const auto& [out_idx, target_pc] : local_fixups) {
+            if (target_pc > callee.code.size()) return false;
+            out[out_idx].target = pc_map[target_pc];
+        }
+        for (const auto out_idx : exit_fixups) out[out_idx].target = after_call;
+        return true;
+    }
+
+    template <class MapScalar>
+    bool emit_instruction(const RegisterCode& fn, const Ins& i, std::size_t /*pc*/,
+                          const MapScalar& map_s, const std::vector<PlainSlot>& v_slots,
+                          std::vector<std::pair<std::size_t, std::size_t>>& fixups,
+                          std::vector<const RegisterCode*>& active,
+                          unsigned depth) {
+        if (const auto nop = native_op(i)) {
+            if (branch(*nop)) {
+                fixups.emplace_back(out.size(), i.t);
+                out.push_back({*nop, *nop == NativeOp::Jump ? 0u : map_s(i.a), 0, 0, 0, 1});
+            } else if (*nop == NativeOp::Return) {
+                out.push_back({NativeOp::Return, map_s(i.a), 0, 0, 0, 1});
+            } else if (*nop == NativeOp::Move || *nop == NativeOp::Neg || *nop == NativeOp::Not) {
+                out.push_back({*nop, map_s(i.a), map_s(i.b), 0, 0, 1});
+            } else {
+                out.push_back({*nop, map_s(i.a), map_s(i.b), map_s(i.c), 0, 1});
+            }
+            return true;
+        }
+        switch (i.op) {
+        case R::PlainMakeStruct: {
+            if ((i.a & const_tag) || i.a >= v_slots.size() || !v_slots[i.a].layout) return false;
+            const auto& slot = v_slots[i.a];
+            const unsigned z = const_reg(0);
+            for (unsigned f = 0; f < slot.fields; ++f)
+                out.push_back({NativeOp::Move, slot.base + f, z, 0, 0, f == 0 ? 1u : 0u});
+            return true;
+        }
+        case R::PlainInitField: {
+            if ((i.a & const_tag) || i.a >= v_slots.size() || !v_slots[i.a].layout || i.c >= v_slots[i.a].fields) return false;
+            const unsigned dst = v_slots[i.a].base + i.c;
+            if (i.x == Kind::Bool) {
+                out.push_back({NativeOp::NotEqual, dst, map_s(i.b), const_reg(0), 0, 1});
+            } else if (i.x == Kind::Int) {
+                out.push_back({NativeOp::Move, dst, map_s(i.b), 0, 0, 1});
+            } else {
+                return false;
+            }
+            return true;
+        }
+        case R::PlainField: {
+            if (i.x != Kind::Int && i.x != Kind::Bool) return false;
+            if ((i.b & const_tag) || i.b >= v_slots.size() || i.t >= fn.plain_fields.size()) return false;
+            const auto& pf = fn.plain_fields[i.t];
+            const auto& slot = v_slots[i.b];
+            if (slot.layout != pf.layout || pf.offset >= slot.fields) return false;
+            out.push_back({NativeOp::Move, map_s(i.a), slot.base + pf.offset, 0, 0, 1});
+            return true;
+        }
+        case R::PlainBind:
+        case R::VMov:
+        case R::VLoad: {
+            if ((i.a & const_tag) || (i.b & const_tag) || i.a >= v_slots.size() || i.b >= v_slots.size()) return false;
+            if (i.op == R::PlainBind) {
+                const auto& op = *fn.origin[&i - fn.code.data()];
+                if (!op.type.empty() && (!v_slots[i.b].layout || v_slots[i.b].layout->name != op.type)) return false;
+            }
+            return emit_plain_copy(v_slots[i.a], v_slots[i.b], 1);
+        }
+        case R::VStore: {
+            const Kind sk = static_cast<Kind>((i.t >> 8) & 0xf);
+            const bool compound = (i.t & 1) != 0;
+            if (compound || i.x != Kind::Any || sk != Kind::Any) return false;
+            if ((i.a & const_tag) || (i.b & const_tag) || i.a >= v_slots.size() || i.b >= v_slots.size()) return false;
+            const std::size_t type_idx = (i.t >> 16);
+            if (type_idx == 0 || type_idx > fn.types.size()) return false;
+            if (!v_slots[i.b].layout || v_slots[i.b].layout->name != fn.types[type_idx - 1]) return false;
+            return emit_plain_copy(v_slots[i.a], v_slots[i.b], 1);
+        }
+        case R::VCheck: {
+            if ((i.a & const_tag) || i.a >= v_slots.size() || !v_slots[i.a].layout) return false;
+            out.push_back({NativeOp::Nop, 0, 0, 0, 0, 1});
+            return true;
+        }
+        case R::Call: {
+            if (i.t >= fn.callee_code.size() || !fn.callee_code[i.t]) return false;
+            const auto& callee = *fn.callee_code[i.t];
+            const auto& arg_kinds = fn.call_arguments[i.t];
+            if (arg_kinds.size() != callee.parameter_kinds.size()) return false;
+            std::vector<unsigned> scalar_args;
+            std::vector<PlainSlot> plain_args;
+            for (std::size_t k = 0; k < arg_kinds.size(); ++k) {
+                if (callee.parameter_mut[k]) return false;
+                if (arg_kinds[k] == Kind::Int || arg_kinds[k] == Kind::Bool) {
+                    if (callee.parameter_kinds[k] != arg_kinds[k]) return false;
+                    scalar_args.push_back(map_s(static_cast<std::uint16_t>(i.b + k)));
+                } else if (arg_kinds[k] == Kind::Any) {
+                    if (callee.parameter_kinds[k] != Kind::Any) return false;
+                    const std::uint16_t vreg = static_cast<std::uint16_t>(i.d + k);
+                    if ((vreg & const_tag) || vreg >= v_slots.size() || !v_slots[vreg].layout) return false;
+                    plain_args.push_back(v_slots[vreg]);
+                } else {
+                    return false;
+                }
+            }
+            unsigned ret_s = 0;
+            const PlainSlot* ret_p = nullptr;
+            if (i.x == Kind::Int || i.x == Kind::Bool) {
+                if (callee.result != i.x) return false;
+                ret_s = map_s(i.a);
+            } else if (i.x == Kind::Any) {
+                if (callee.result != Kind::Any || (i.a & const_tag) || i.a >= v_slots.size() || !v_slots[i.a].layout) return false;
+                if (callee.returns.size() != 1 || callee.returns[0] != v_slots[i.a].layout->name) return false;
+                ret_p = &v_slots[i.a];
+            } else {
+                return false;
+            }
+            return inline_callee(callee, scalar_args, plain_args, i.x, ret_s, ret_p, active, depth);
+        }
+        default:
+            return false;
+        }
+    }
+};
+
+template <class RegisterCode>
+std::unique_ptr<register_native::ScalarLoop> compile_native_loop(
+    const RegisterCode& root,
+    const std::function<const PlainRecordLayout*(const std::string&)>& plain_layout_of) {
+    const auto back_edge = root.native_back_edge;
+    const auto header = root.code[back_edge].t;
+
+    NativeLoopLowerer<RegisterCode> lower{plain_layout_of};
+    lower.orig_scalar_count = root.constant_base;
+    lower.next_reg = root.constant_base;
+    lower.constants.reserve(root.constants.size() + 4);
+    for (const auto& value : root.constants) lower.constants.push_back(std::bit_cast<std::int64_t>(value));
+
+    // Discover PlainRecord layouts for Value registers in root.
+    std::vector<const PlainRecordLayout*> root_layouts;
+    lower.resolve_plain_layouts(root, root_layouts);
+
+    // Determine which Value registers are referenced in [header..end) and in [0..header).
+    std::vector<bool> v_used(root.values, false);
+    std::vector<bool> v_prefix(root.values, false);
+    auto mark_v_used = [&](std::size_t pc, std::vector<bool>& dst) {
+        const auto& i = root.code[pc];
+        if ((i.regs & fa) && (i.values & fa) && !(i.a & const_tag) && i.a < root.values) dst[i.a] = true;
+        if ((i.regs & fb) && (i.values & fb) && !(i.b & const_tag) && i.b < root.values) dst[i.b] = true;
+        if ((i.regs & fc) && (i.values & fc) && !(i.c & const_tag) && i.c < root.values) dst[i.c] = true;
+        if ((i.regs & fd) && (i.values & fd) && !(i.d & const_tag) && i.d < root.values) dst[i.d] = true;
+        if (i.op == R::Call && i.t < root.call_arguments.size()) {
+            const auto& ak = root.call_arguments[i.t];
+            for (std::size_t k = 0; k < ak.size(); ++k)
+                if (ak[k] == Kind::Any && i.d + k < root.values) dst[i.d + k] = true;
+        }
+    };
+    for (std::size_t pc = 0; pc < header; ++pc) mark_v_used(pc, v_prefix);
+    for (std::size_t pc = header; pc < root.code.size(); ++pc) mark_v_used(pc, v_used);
+    // Any Value register written before header AND used in [header..end) is live-in (must be unpacked as Wasm param).
+    std::vector<bool> v_written_before(root.values, false);
+    {
+        std::size_t vp = 0;
+        for (std::size_t k = 0; k < root.parameter_kinds.size(); ++k) {
+            if (root.parameter_kinds[k] == Kind::Any) {
+                if (vp < root.values) v_written_before[vp] = true;
+                ++vp;
+            }
+        }
+        for (std::size_t pc = 0; pc < header; ++pc) {
+            const auto& i = root.code[pc];
+            if ((i.regs & fa) && (i.values & fa) && !(i.a & const_tag) && i.a < root.values) v_written_before[i.a] = true;
+        }
+    }
+
+    std::vector<typename NativeLoopLowerer<RegisterCode>::PlainSlot> root_slots(root.values);
+    // First allocate Wasm params for live-in PlainRecord Value registers.
+    for (unsigned v = 0; v < root.values; ++v) {
+        if (!v_used[v] || !v_written_before[v]) continue;
+        if (!is_int_bool_plain_layout(root_layouts[v])) return {};
+        const unsigned fc = static_cast<unsigned>(root_layouts[v]->fields.size());
+        const unsigned base = lower.alloc_regs(fc);
+        if (base >= 64) return {};
+        root_slots[v] = {root_layouts[v], base, fc};
+        lower.plain_inputs.push_back({v, root_layouts[v], fc, base});
+    }
+    lower.param_count = lower.next_reg;
+    // Then allocate Wasm locals for loop-local and prefix-only PlainRecord Value registers.
+    for (unsigned v = 0; v < root.values; ++v) {
+        if (v_used[v] && v_written_before[v]) continue;
+        if (!v_used[v] && !v_prefix[v]) continue;
+        if (!is_int_bool_plain_layout(root_layouts[v])) {
+            if (v_used[v]) return {};
+            continue;
+        }
+        const unsigned fc = static_cast<unsigned>(root_layouts[v]->fields.size());
+        const unsigned base = lower.alloc_regs(fc);
+        if (base >= 64) return {};
+        root_slots[v] = {root_layouts[v], base, fc};
+    }
+
+    auto map_root_s = [&](std::uint16_t reg) -> unsigned {
+        if (reg < root.constant_base) return reg;
+        return NativeLoopLowerer<RegisterCode>::kConstTag | static_cast<unsigned>(reg - root.constant_base);
+    };
+
+    // Emit prefix [0..header) as Unknown/scalar ops only for range analysis if pure scalar,
+    // otherwise emit header..end directly starting at new_header.
+    const bool has_iter_next = root.code[header].op == R::IterNext;
+    if (has_iter_next) {
+        // Ensure no inner branch jumps directly to header (except back_edge).
+        for (std::size_t pc = header + 1; pc < back_edge; ++pc) {
+            const auto& i = root.code[pc];
+            if ((i.op == R::Jump || i.op == R::JumpFalse || i.op == R::JumpTrue) && i.t == header) return {};
+        }
+    }
+
+    // Preserve scalar, RangeInit, and PlainRecord prefix [0..header) so range analysis knows initial field/counter values.
+    std::vector<std::pair<std::size_t, std::size_t>> prefix_fixups;
+    std::vector<const RegisterCode*> prefix_active{&root};
+    for (std::size_t pc = 0; pc < header; ++pc) {
+        const auto& i = root.code[pc];
+        if (i.op == R::RangeInit) {
+            lower.out.push_back({NativeOp::Move, i.a, map_root_s(i.b), 0, 0, 1});
+            lower.out.push_back({NativeOp::Move, i.a + 1u, map_root_s(i.c), 0, 0, 0});
+            lower.out.push_back({NativeOp::Move, i.a + 2u, map_root_s(i.d), 0, 0, 0});
+            lower.out.push_back({NativeOp::Move, i.a + 3u, lower.const_reg(0), 0, 0, 0});
+        } else if (const auto op = native_op(i)) {
+            if (branch(*op)) {
+                lower.out.push_back({NativeOp::Unknown, 0, 0, 0, 0, 1});
+            } else if (*op == NativeOp::Move || *op == NativeOp::Neg || *op == NativeOp::Not) {
+                lower.out.push_back({*op, map_root_s(i.a), map_root_s(i.b), 0, 0, 1});
+            } else {
+                lower.out.push_back({*op, map_root_s(i.a), map_root_s(i.b), map_root_s(i.c), 0, 1});
+            }
+        } else if (i.op == R::PlainMakeStruct || i.op == R::PlainInitField || i.op == R::PlainBind ||
+                   i.op == R::PlainField || i.op == R::VMov || i.op == R::VLoad || i.op == R::VStore || i.op == R::VCheck) {
+            if (!lower.emit_instruction(root, i, pc, map_root_s, root_slots, prefix_fixups, prefix_active, 0))
+                lower.out.push_back({NativeOp::Unknown, 0, 0, 0, 0, 1});
+        } else {
+            lower.out.push_back({NativeOp::Unknown, 0, 0, 0, 0, 1});
+        }
+    }
+
+    const std::size_t new_header = lower.out.size();
+    std::vector<std::size_t> pc_map(root.code.size(), 0);
+    std::vector<std::pair<std::size_t, std::size_t>> fixups;
+    std::vector<const RegisterCode*> active{&root};
+    std::size_t new_back_edge = 0;
+
+    for (std::size_t pc = header; pc < root.code.size(); ++pc) {
+        pc_map[pc] = lower.out.size();
+        const auto& i = root.code[pc];
+        if (pc == header && has_iter_next) {
+            if (i.x == Kind::Bool) return {};
+            const unsigned cur = i.a, end = i.a + 1, step = i.a + 2, done = i.a + 3;
+            lower.range_guards.push_back({step, done});
+            const unsigned cond = lower.alloc_reg();
+            if (cond >= 64) return {};
+            lower.out.push_back({NativeOp::Less, cond, cur, end, 0, 0});
+            fixups.emplace_back(lower.out.size(), i.t);
+            lower.out.push_back({NativeOp::JumpFalse, cond, 0, 0, 0, 1});
+            lower.out.push_back({NativeOp::Move, i.b, cur, 0, 0, 0});
+            continue;
+        }
+        if (pc == back_edge) {
+            if (has_iter_next) {
+                const unsigned cur = root.code[header].a;
+                lower.out.push_back({NativeOp::Add, cur, cur, lower.const_reg(1), 0, 0});
+            }
+            new_back_edge = lower.out.size();
+            fixups.emplace_back(lower.out.size(), header);
+            lower.out.push_back({NativeOp::Jump, 0, 0, 0, 0, 1});
+            continue;
+        }
+        if (i.op == R::IterNext) return {};
+        if (!lower.emit_instruction(root, i, pc, map_root_s, root_slots, fixups, active, 0)) return {};
+    }
+
+    const unsigned final_constant_base = lower.next_reg;
+    if (final_constant_base > 64) return {};
+    // Patch constant placeholder tags to [final_constant_base + idx] and branch targets.
+    auto patch_reg = [&](unsigned& r) {
+        if (r & NativeLoopLowerer<RegisterCode>::kConstTag) r = final_constant_base + (r & ~NativeLoopLowerer<RegisterCode>::kConstTag);
+    };
+    for (auto& ins : lower.out) {
+        if (ins.op == NativeOp::Return || ins.op == NativeOp::JumpFalse || ins.op == NativeOp::JumpTrue) {
+            patch_reg(ins.dst);
+        } else if (ins.op != NativeOp::Jump && ins.op != NativeOp::Nop && ins.op != NativeOp::Unknown) {
+            patch_reg(ins.left);
+            patch_reg(ins.right);
+        }
+    }
+    for (const auto& [out_idx, target_pc] : fixups) {
+        if (target_pc < header || target_pc >= root.code.size()) return {};
+        lower.out[out_idx].target = pc_map[target_pc];
+    }
+
+    return register_native::ScalarLoop::compile(
+        lower.out, lower.constants, final_constant_base,
+        lower.orig_scalar_count, lower.param_count,
+        std::move(lower.plain_inputs), std::move(lower.range_guards),
+        lower.max_inline_depth, new_header, new_back_edge);
 }
 
 bool native_loops_enabled() {
@@ -855,20 +1370,28 @@ std::int64_t VirtualMachine::run_registers(const RegisterCode& c,RegisterValue* 
                 if(!unbox(out,i.x,r[i.a]))runtime_error(c.span(pc-1),"register VM result kind mismatch","E8002");break;}
             case R::Jump: {
                 if (try_native && pc-1 == c.native_back_edge) {
-                    // Wait for a hot back edge. Only the verified scalar suffix is
+                    // Wait for a hot back edge. Only the verified scalar/PlainRecord suffix is
                     // compiled, and it never changes caller registers or VM state.
                     constexpr unsigned hot_loop = 4096;
                     if (c.native_loop_entries < hot_loop && ++c.native_loop_entries == hot_loop) {
-                        c.native_loop = compile_native_loop(c.code, c.constants, c.constant_base, c.native_back_edge);
+                        c.native_loop = compile_native_loop(c, [this](const std::string& type) -> const PlainRecordLayout* {
+                            auto* p = scalar_record_layout(type);
+                            return (p && *p) ? p->get() : nullptr;
+                        });
                     }
                     if (c.native_loop) {
-                        if (const auto completed = c.native_loop->resume(r, step_limit - steps_)) {
+                        const std::size_t user_calls = register_user_base_ + depth;
+                        const std::size_t call_headroom = user_calls < call_limit ? (call_limit - user_calls) : 0;
+                        if (const auto completed = c.native_loop->resume(r, v, step_limit - steps_, call_headroom)) {
                             steps_ += completed->steps;
                             pending_metric_steps_ += completed->steps;
+                            if (context_ && context_->execution_metrics && c.native_loop->min_call_headroom() > 0) {
+                                context_->execution_metrics->call(static_cast<unsigned>(user_calls + c.native_loop->min_call_headroom()));
+                            }
                             clear();
                             return completed->value;
                         }
-                        // Includes overflow and exhausted budget. Re-execute from
+                        // Includes overflow, call-depth limit, and exhausted budget. Re-execute from
                         // the header to retain the exact diagnostic and its span.
                         try_native = false;
                     } else if (c.native_loop_entries == hot_loop) {

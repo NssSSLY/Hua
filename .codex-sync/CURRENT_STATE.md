@@ -1,5 +1,9 @@
 # 当前状态
 
+## 2026-12-01 普通 run `PlainRecord` 固定布局结构体 + `range` + 直接调用热点
+
+共享寄存器 VM 原生热循环层已支持全 `int`/`bool` 固定布局 `PlainRecord` SROA、`for i in 0..n`（`R::IterNext`）与动态上界守卫、最多 4 层无环纯直接调用内联及精确步权计步。200 万次迭代 4 字段 `Point` + `step(p, i)` 对照 Clang `-O2`：取模版源码 `8.126 ms`（`1.000×`）、HUAB `8.242 ms`（`1.014×`，提速 `59.1×`），位掩码版 `1.520/1.526 ms`（提速 `298.9×`）。46 组寄存器 VM 差分（含迟发 `E4002`、预算/调用深度 `E4099` 与只读值复制）、4 项定向 CTest、完整 16 模块 `C3`（`d1ccd905...`，`868,695,635` 步）与 `native_perf_batch1_tests.py --sdk huaBin` 全过；本地 `huaBin` 已同步（尚未提交/推送 Git）。[验收记录](knowledge/bootstrap-performance/runs/2026-12-01-direct-run-plain-record-call-tier.md)
+
 ## 2026-12-01 普通 run 整数热循环
 
 按用户确认，对标入口为普通源码和 HUAB run。本地 huaBin 的整数稳态为源码 4.950 ms、HUAB 5.011 ms，对应较快 C/C++ 的 1.088×、1.102×。首次端到端和其他四项未达标。完整 C2/C3 不动点、精确计步和 41 个差分通过。[验收记录](knowledge/bootstrap-performance/runs/2026-12-01-direct-run-integer-tier.md)

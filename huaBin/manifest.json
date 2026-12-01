@@ -17,9 +17,9 @@
       "source": "scripts/hua-build.ps1"
     },
     "bin/hua.exe": {
-      "bytes": 6944768,
+      "bytes": 6990336,
       "role": "host",
-      "sha256": "dccb9a64e40217364b04627bd1d7e28415df470e9a649395244f6b487968fd9c",
+      "sha256": "6dd6d92d94f758d976744bb33fa4048ec896701f745ad853fc3002f5ba195745",
       "source": "tests/artifacts/run-parity-native-loops/sdk-hua.exe"
     },
     "bin/wasmtime.dll": {
@@ -407,9 +407,9 @@
       "source": "tests/artifacts/huab-vm-opt-20261128/kit-input/libhua_frontend.a"
     },
     "lib/windows-x86_64/libhua_semantics.a": {
-      "bytes": 13185556,
+      "bytes": 13252968,
       "role": "target_runtime",
-      "sha256": "c7ce18e40ecc63ff4a43fdb2e65bcd16b10020c36596de0a99da29d3b75a66df",
+      "sha256": "c0da3962c96df1221456e5cd8c558005bd2d58d7de26510964c180a75edc0a74",
       "source": "tests/artifacts/run-parity-native-loops/libhua_semantics.a"
     },
     "licenses/Hua.txt": {

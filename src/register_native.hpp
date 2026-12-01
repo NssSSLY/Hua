@@ -16,7 +16,7 @@
 namespace hua::register_native {
 
 enum class Op {
-    Move, Add, Subtract, Multiply, Divide, Remainder, And, Or, Xor,
+    Nop, Move, Neg, Not, Add, Subtract, Multiply, Divide, Remainder, And, Or, Xor, Shl, Shr,
     Less, LessEqual, Greater, GreaterEqual, Equal, NotEqual,
     Jump, JumpFalse, JumpTrue, Return, Unknown
 };
@@ -25,6 +25,19 @@ struct Instruction {
     Op op;
     unsigned dst, left, right;
     std::size_t target;
+    unsigned weight{1};
+};
+
+struct PlainInput {
+    unsigned value_reg;
+    const PlainRecordLayout* layout;
+    unsigned field_count;
+    unsigned dst_scalar_base;
+};
+
+struct RangeGuard {
+    unsigned step_reg;
+    unsigned done_reg;
 };
 
 inline bool branch(Op op) { return op == Op::Jump || op == Op::JumpFalse || op == Op::JumpTrue; }
@@ -34,10 +47,16 @@ public:
     struct Result { std::int64_t value; std::uint64_t steps; };
 
     static std::unique_ptr<ScalarLoop> compile(std::span<const Instruction> code,
-                                             std::span<const std::int64_t> constants,
-                                             std::size_t constant_base,
-                                             std::size_t header, std::size_t back_edge) {
-        if (code.size() > 192 || constant_base > 32 || back_edge + 1 >= code.size()) return {};
+                                               std::span<const std::int64_t> constants,
+                                               std::size_t constant_base,
+                                               std::size_t orig_scalar_count,
+                                               std::size_t param_count,
+                                               std::vector<PlainInput> plain_inputs,
+                                               std::vector<RangeGuard> range_guards,
+                                               unsigned min_call_headroom,
+                                               std::size_t header, std::size_t back_edge) {
+        if (code.size() > 512 || constant_base > 64 || param_count > constant_base ||
+            orig_scalar_count > param_count || back_edge + 1 >= code.size()) return {};
         if (header >= back_edge || code[back_edge].op != Op::Jump || code[back_edge].target != header) return {};
         const auto exit = back_edge + 1;
         for (std::size_t pc = header; pc < code.size(); ++pc) {
@@ -48,21 +67,26 @@ public:
         if (code.back().op != Op::Return) return {};
 
         const auto trip = trip_bound(code, constants, constant_base, header, back_edge);
-        Emitter emitter{code, constants, constant_base, ranges(code, constants, constant_base, header), {}};
+        Emitter emitter{code, constants, constant_base, ranges(code, constants, constant_base, header, trip), {}};
         // WebAssembly local declarations precede all instructions.
         emitter.wat = "(module (func (export \"resume\") (param $limit i64)";
-        for (std::size_t reg = 0; reg < constant_base; ++reg) emitter.wat += "(param " + name(reg) + " i64)";
+        for (std::size_t reg = 0; reg < param_count; ++reg) emitter.wat += "(param " + name(reg) + " i64)";
         const bool uniform = trip && trip->iteration_steps != 0;
         emitter.wat += "(result i64 i64) (local $steps i64) (local $result i64)";
+        for (std::size_t reg = param_count; reg < constant_base; ++reg) emitter.wat += "(local " + name(reg) + " i64)";
         if (uniform) emitter.wat += "(local $start i64)(local.set $start " + emitter.read(trip->counter) + ')';
-        if (uniform && back_edge - header <= 32) {
+        if (uniform && back_edge - header <= 64) {
             const auto index = emitter.read(trip->counter);
+            const auto limit_expr = trip->limit_const ? literal(*trip->limit_const) : emitter.read(trip->limit_reg);
+            const auto limit_m2 = trip->limit_const
+                ? literal(*trip->limit_const - 2)
+                : binary("i64.sub", limit_expr, literal(2));
             emitter.wat += "(block $done (loop $pair (br_if $done " +
-                binary("i64.gt_s", index, literal(trip->limit-2)) + ')';
-            if (!emitter.region(header+2, back_edge, back_edge, false) ||
-                !emitter.region(header+2, back_edge, back_edge, false)) return {};
-            emitter.wat += "(br $pair)))(if " + binary("i64.lt_s",index,literal(trip->limit)) + " (then ";
-            if (!emitter.region(header+2, back_edge, back_edge, false)) return {};
+                binary("i64.gt_s", index, limit_m2) + ')';
+            if (!emitter.region(header + 2, back_edge, back_edge, false) ||
+                !emitter.region(header + 2, back_edge, back_edge, false)) return {};
+            emitter.wat += "(br $pair)))(if " + binary("i64.lt_s", index, limit_expr) + " (then ";
+            if (!emitter.region(header + 2, back_edge, back_edge, false)) return {};
             emitter.wat += "))";
         } else {
             emitter.wat += "(block " + label(exit) + " (loop " + label(header);
@@ -72,7 +96,7 @@ public:
         }
         if (uniform) {
             const auto iterations = binary("i64.sub", emitter.read(trip->counter), "(local.get $start)");
-            emitter.wat += "(local.set $steps (i64.add (i64.const 2) " +
+            emitter.wat += "(local.set $steps (i64.add " + literal(trip->exit_steps) + ' ' +
                 binary("i64.mul", iterations, literal(trip->iteration_steps)) + "))";
         }
         if (!emitter.region(exit, code.size(), back_edge, true)) return {};
@@ -106,23 +130,39 @@ public:
             return {};
         loop->function_ = exported.of.func;
         loop->trip_ = trip;
-        loop->arguments_.resize(1 + constant_base);
+        loop->orig_scalar_count_ = orig_scalar_count;
+        loop->plain_inputs_ = std::move(plain_inputs);
+        loop->range_guards_ = std::move(range_guards);
+        loop->min_call_headroom_ = min_call_headroom;
+        loop->arguments_.resize(1 + param_count);
         for (auto& argument : loop->arguments_) argument.kind = WASMTIME_I64;
         return loop;
     }
 
-    std::optional<Result> resume(const RegisterValue* registers, std::uint64_t remaining) {
-        constexpr auto limit = std::numeric_limits<std::int64_t>::max() - 192;
-        if (remaining == 0) return {};
+    std::optional<Result> resume(const RegisterValue* registers, const Value* values,
+                                 std::uint64_t remaining, std::size_t call_headroom) {
+        constexpr auto limit = std::numeric_limits<std::int64_t>::max() - 512;
+        if (remaining == 0 || call_headroom < min_call_headroom_) return {};
+        for (const auto& g : range_guards_) {
+            if (registers[g.step_reg].i != 1 || registers[g.done_reg].i != 0) return {};
+        }
         if (trip_) {
             const auto start = registers[trip_->counter].i;
-            if (start < 0) return {};
-            const auto visits = start < trip_->limit ? static_cast<std::uint64_t>(trip_->limit-start) : 0;
-            if (remaining / trip_->instructions <= visits) return {};
+            const auto limit_val = trip_->limit_const ? *trip_->limit_const : registers[trip_->limit_reg].i;
+            if (start < 0 || limit_val <= 0) return {};
+            if (!trip_->limit_const && limit_val > (1LL << 30)) return {};
+            const auto visits = start < limit_val ? static_cast<std::uint64_t>(limit_val - start) : 0;
+            if (remaining / trip_->max_steps <= visits) return {};
         }
         arguments_[0].of.i64 = static_cast<std::int64_t>(std::min(remaining, static_cast<std::uint64_t>(limit)));
-        for (std::size_t i = 1; i < arguments_.size(); ++i)
-            arguments_[i].of.i64 = std::bit_cast<std::int64_t>(registers[i-1]);
+        for (std::size_t i = 0; i < orig_scalar_count_; ++i)
+            arguments_[1 + i].of.i64 = std::bit_cast<std::int64_t>(registers[i]);
+        for (const auto& in : plain_inputs_) {
+            const auto* p = cget_if<PlainRecord>(&values[in.value_reg].data);
+            if (!p || p->layout.get() != in.layout) return {};
+            for (unsigned f = 0; f < in.field_count; ++f)
+                arguments_[1 + in.dst_scalar_base + f].of.i64 = static_cast<std::int64_t>(p->cells[f]);
+        }
         wasmtime_val_t result[2]{};
         wasm_trap_t* trap{};
         auto* error = wasmtime_func_call(wasmtime_store_context(store_.get()), &function_,
@@ -133,55 +173,69 @@ public:
         return Result{result[0].of.i64, static_cast<std::uint64_t>(result[1].of.i64)};
     }
 
+    unsigned min_call_headroom() const { return min_call_headroom_; }
+
 private:
     struct TripBound {
         unsigned counter;
-        std::int64_t limit;
-        std::size_t instructions;
+        unsigned limit_reg;
+        std::optional<std::int64_t> limit_const;
+        std::size_t max_steps;
         unsigned iteration_steps;
+        unsigned exit_steps;
     };
 
     static unsigned uniform_steps(std::span<const Instruction> code, std::size_t header, std::size_t back_edge) {
         // Compute costs to the back edge. A second exit or unequal branch
         // costs requires the general block counter.
-        std::vector<unsigned> cost(back_edge-header+1);
-        cost.back() = 1;
-        for (auto pc = back_edge; pc-- > header+2;) {
+        std::vector<unsigned> cost(back_edge - header + 1);
+        cost.back() = code[back_edge].weight;
+        for (auto pc = back_edge; pc-- > header + 2;) {
             const auto& instruction = code[pc];
-            const auto next = cost[pc+1-header];
+            const auto next = cost[pc + 1 - header];
             if (instruction.op == Op::Return) return 0;
-            if (!branch(instruction.op)) { cost[pc-header] = next+1; continue; }
+            if (!branch(instruction.op)) { cost[pc - header] = next + instruction.weight; continue; }
             if (instruction.target <= pc || instruction.target > back_edge) return 0;
-            const auto taken = cost[instruction.target-header];
+            const auto taken = cost[instruction.target - header];
             if (instruction.op != Op::Jump && taken != next) return 0;
-            cost[pc-header] = taken+1;
+            cost[pc - header] = taken + instruction.weight;
         }
-        return cost[2]+2;
+        return cost[2] + code[header].weight + code[header + 1].weight;
     }
 
     static std::optional<TripBound> trip_bound(std::span<const Instruction> code,
-                                              std::span<const std::int64_t> constants,
-                                              std::size_t constant_base, std::size_t header, std::size_t back_edge) {
+                                               std::span<const std::int64_t> constants,
+                                               std::size_t constant_base, std::size_t header, std::size_t back_edge) {
         if (back_edge - header < 3) return {};
         const auto& test = code[header];
-        const auto& branch_test = code[header+1];
-        const auto& increment = code[back_edge-1];
-        if (test.op != Op::Less || test.left >= constant_base || test.right < constant_base ||
-            branch_test.op != Op::JumpFalse || branch_test.dst != test.dst || branch_test.target != back_edge+1 ||
+        const auto& branch_test = code[header + 1];
+        const auto& increment = code[back_edge - 1];
+        if (test.op != Op::Less || test.left >= constant_base ||
+            branch_test.op != Op::JumpFalse || branch_test.dst != test.dst || branch_test.target != back_edge + 1 ||
             test.dst == test.left || increment.op != Op::Add || increment.dst != test.left ||
-            increment.left != test.left || increment.right < constant_base || constants[increment.right-constant_base] != 1)
+            increment.left != test.left || increment.right < constant_base || constants[increment.right - constant_base] != 1)
             return {};
-        const auto limit = constants[test.right-constant_base];
-        if (limit <= 0) return {};
-        for (auto pc = header+2; pc < back_edge-1; ++pc) {
+        std::optional<std::int64_t> limit_const;
+        if (test.right >= constant_base) {
+            const auto limit = constants[test.right - constant_base];
+            if (limit <= 0) return {};
+            limit_const = limit;
+        } else if (test.right == test.left || test.right == test.dst) {
+            return {};
+        }
+        for (auto pc = header + 2; pc < back_edge - 1; ++pc) {
             const auto& i = code[pc];
             if (branch(i.op)) {
                 if (i.target == back_edge) return {};
-            } else if (i.op != Op::Return && i.dst == test.left) return {};
+            } else if (i.op != Op::Return && i.op != Op::Nop) {
+                if (i.dst == test.left) return {};
+                if (!limit_const && i.dst == test.right) return {};
+            }
         }
-        // A completed iteration always increments once, so code.size() times
-        // (iterations + 1) bounds the scalar suffix, including its final exit.
-        return TripBound{test.left,limit,code.size(),uniform_steps(code,header,back_edge)};
+        std::size_t total_weight = 1;
+        for (const auto& i : code) total_weight += i.weight;
+        const unsigned exit_steps = test.weight + branch_test.weight;
+        return TripBound{test.left, test.right, limit_const, total_weight, uniform_steps(code, header, back_edge), exit_steps};
     }
 
     using Module = std::unique_ptr<wasmtime_module_t, decltype(&wasmtime_module_delete)>;
@@ -189,6 +243,10 @@ private:
     wasmtime_func_t function_{};
     std::vector<wasmtime_val_t> arguments_;
     std::optional<TripBound> trip_;
+    std::size_t orig_scalar_count_{};
+    std::vector<PlainInput> plain_inputs_;
+    std::vector<RangeGuard> range_guards_;
+    unsigned min_call_headroom_{};
 
     static wasm_engine_t* engine() {
         static const std::unique_ptr<wasm_engine_t, decltype(&wasm_engine_delete)> compiler{
@@ -216,52 +274,67 @@ private:
     static Range integer_range(Op op, Range left, Range right) {
         std::int64_t low, high;
         switch (op) {
+        case Op::Neg:
+            if (left.low > Range::min) return {-left.high, -left.low};
+            break;
+        case Op::Not:
+            return {0, 1};
         case Op::Add:
             if (!__builtin_add_overflow(left.low, right.low, &low) &&
-                !__builtin_add_overflow(left.high, right.high, &high)) return {low,high};
+                !__builtin_add_overflow(left.high, right.high, &high)) return {low, high};
             break;
         case Op::Subtract:
             if (!__builtin_sub_overflow(left.low, right.high, &low) &&
-                !__builtin_sub_overflow(left.high, right.low, &high)) return {low,high};
+                !__builtin_sub_overflow(left.high, right.low, &high)) return {low, high};
             break;
-        case Op::Multiply:
-            if (left.low == left.high) std::swap(left, right);
-            if (right.low == right.high && right.low > 0 &&
-                !__builtin_mul_overflow(left.low, right.low, &low) &&
-                !__builtin_mul_overflow(left.high, right.low, &high)) return {low,high};
+        case Op::Multiply: {
+            std::int64_t p1, p2, p3, p4;
+            if (!__builtin_mul_overflow(left.low, right.low, &p1) &&
+                !__builtin_mul_overflow(left.low, right.high, &p2) &&
+                !__builtin_mul_overflow(left.high, right.low, &p3) &&
+                !__builtin_mul_overflow(left.high, right.high, &p4)) {
+                return {std::min({p1, p2, p3, p4}), std::max({p1, p2, p3, p4})};
+            }
             break;
+        }
         case Op::And:
             if (left.low == left.high && right.low == right.high) {
                 const auto value = left.low & right.low;
-                return {value,value};
+                return {value, value};
             }
-            if (left.low == left.high && left.low >= 0) return {0,left.low};
-            if (right.low == right.high && right.low >= 0) return {0,right.low};
+            if (left.low == left.high && left.low >= 0) return {0, left.low};
+            if (right.low == right.high && right.low >= 0) return {0, right.low};
+            break;
+        case Op::Shr:
+            if (right.low == right.high && right.low >= 0 && right.low < 64) {
+                return {left.low >> right.low, left.high >> right.low};
+            }
             break;
         case Op::Remainder:
-            if (right.low == right.high && right.low > 0) return {0,right.low-1};
+            if (right.low == right.high && right.low > 0) return {0, right.low - 1};
             break;
         case Op::Divide:
-            if (right.low == right.high && right.low > 0 && left.low >= 0) return {left.low/right.low,left.high/right.low};
+            if (right.low == right.high && right.low > 0 && left.low >= 0) return {left.low / right.low, left.high / right.low};
             break;
         case Op::Less: case Op::LessEqual: case Op::Greater: case Op::GreaterEqual:
-        case Op::Equal: case Op::NotEqual: return {0,1};
+        case Op::Equal: case Op::NotEqual: return {0, 1};
         default: break;
         }
         return {};
     }
 
     static Facts ranges(std::span<const Instruction> code, std::span<const std::int64_t> constants,
-                        std::size_t constant_base, std::size_t header) {
+                        std::size_t constant_base, std::size_t header, const std::optional<TripBound>& trip) {
         Facts facts(code.size());
-        if (std::any_of(code.begin(),code.end(),[](const Instruction& i) { return i.op == Op::Unknown; }))
+        if (std::any_of(code.begin() + header, code.end(), [](const Instruction& i) { return i.op == Op::Unknown; }))
             return facts;
+        const bool clean_prefix = std::none_of(code.begin(), code.begin() + header, [](const Instruction& i) { return i.op == Op::Unknown; });
         std::vector<bool> target(code.size());
         std::vector<std::int64_t> thresholds{Range::min, -1, 0, 1, Range::max};
         for (const auto value : constants) {
             thresholds.push_back(value);
-            if (value != Range::min) thresholds.push_back(value-1);
-            if (value != Range::max) thresholds.push_back(value+1);
+            if (value != Range::min) thresholds.push_back(value - 1);
+            if (value != Range::max) thresholds.push_back(value + 1);
         }
         std::sort(thresholds.begin(), thresholds.end());
         for (const auto& i : code)
@@ -269,12 +342,22 @@ private:
 
         const auto read = [&](const Registers& state, unsigned reg) {
             if (reg < constant_base) return state[reg];
-            const auto value = constants[reg-constant_base];
-            return Range{value,value};
+            const auto value = constants[reg - constant_base];
+            return Range{value, value};
         };
         std::vector<std::size_t> work;
-        const auto merge = [&](std::size_t pc, const Registers& incoming) {
+        const auto clamp_header = [&](Registers& s) {
+            if (trip) {
+                s[trip->counter].low = std::max<std::int64_t>(s[trip->counter].low, 0);
+                if (!trip->limit_const) {
+                    s[trip->limit_reg].low = std::max<std::int64_t>(s[trip->limit_reg].low, 1);
+                    s[trip->limit_reg].high = std::min<std::int64_t>(s[trip->limit_reg].high, 1LL << 30);
+                }
+            }
+        };
+        const auto merge = [&](std::size_t pc, Registers incoming) {
             if (pc >= code.size()) return;
+            if (pc == header) clamp_header(incoming);
             auto& previous = facts[pc];
             if (!previous) {
                 previous = incoming;
@@ -284,53 +367,68 @@ private:
             bool changed = false;
             for (std::size_t reg = 0; reg < constant_base; ++reg) {
                 auto& existing = (*previous)[reg];
-                auto low = std::min(existing.low,incoming[reg].low);
-                auto high = std::max(existing.high,incoming[reg].high);
+                auto low = std::min(existing.low, incoming[reg].low);
+                auto high = std::max(existing.high, incoming[reg].high);
                 if (pc == header) {
-                    if (low != existing.low) low = *std::prev(std::upper_bound(thresholds.begin(),thresholds.end(),low));
-                    if (high != existing.high) high = *std::lower_bound(thresholds.begin(),thresholds.end(),high);
+                    if (low != existing.low) low = *std::prev(std::upper_bound(thresholds.begin(), thresholds.end(), low));
+                    if (high != existing.high) high = *std::lower_bound(thresholds.begin(), thresholds.end(), high);
                 }
-                if (existing != Range{low,high}) { existing = {low,high}; changed = true; }
+                if (existing != Range{low, high}) { existing = {low, high}; changed = true; }
             }
             if (changed) work.push_back(pc);
         };
 
-        merge(0,Registers(constant_base));
+        if (clean_prefix) {
+            Registers init(constant_base);
+            if (trip && !trip->limit_const) init[trip->limit_reg] = {1, 1LL << 30};
+            merge(0, init);
+        } else {
+            Registers init(constant_base);
+            if (trip) {
+                init[trip->counter] = {0, trip->limit_const ? *trip->limit_const : (1LL << 30)};
+                if (!trip->limit_const) init[trip->limit_reg] = {1, 1LL << 30};
+            }
+            merge(header, init);
+        }
         unsigned updates = 0;
         while (!work.empty()) {
-            if (++updates > 10000) return Facts(code.size());
+            if (++updates > 16000) return Facts(code.size());
             const auto pc = work.back();
             work.pop_back();
             const auto& i = code[pc];
             auto state = *facts[pc];
             if (i.op == Op::Return) continue;
-            if (i.op == Op::Jump) { merge(i.target,state); continue; }
+            if (i.op == Op::Nop) { merge(pc + 1, state); continue; }
+            if (i.op == Op::Jump) { merge(i.target, state); continue; }
             if (i.op == Op::JumpFalse || i.op == Op::JumpTrue) {
-                // The comparison must execute on every path into this branch,
-                // and must leave the compared register intact.
                 const auto successor = [&](std::size_t dest, bool truth) {
                     auto edge = state;
                     if (pc > 0 && !target[pc]) {
-                        const auto& cmp = code[pc-1];
+                        const auto& cmp = code[pc - 1];
                         if (cmp.op == Op::Less && cmp.dst == i.dst && cmp.dst != cmp.left &&
-                            cmp.left < constant_base && cmp.right >= constant_base) {
-                            const auto limit = read(state,cmp.right).low;
+                            cmp.left < constant_base) {
+                            const auto rhs = read(state, cmp.right);
                             auto& bound = edge[cmp.left];
                             if (truth) {
-                                if (limit == Range::min) return;
-                                bound.high = std::min(bound.high,limit-1);
-                            } else bound.low = std::max(bound.low,limit);
+                                if (rhs.high == Range::min) return;
+                                bound.high = std::min(bound.high, rhs.high - 1);
+                            } else {
+                                bound.low = std::max(bound.low, rhs.low);
+                            }
                             if (bound.low > bound.high) return;
                         }
                     }
-                    merge(dest,edge);
+                    merge(dest, edge);
                 };
-                successor(i.target,i.op == Op::JumpTrue);
-                successor(pc+1,i.op == Op::JumpFalse);
+                successor(i.target, i.op == Op::JumpTrue);
+                successor(pc + 1, i.op == Op::JumpFalse);
             } else {
-                if (i.dst < constant_base)
-                    state[i.dst] = i.op == Op::Move ? read(state,i.left) : integer_range(i.op,read(state,i.left),read(state,i.right));
-                merge(pc+1,state);
+                if (i.dst < constant_base) {
+                    if (i.op == Op::Move) state[i.dst] = read(state, i.left);
+                    else if (i.op == Op::Neg || i.op == Op::Not) state[i.dst] = integer_range(i.op, read(state, i.left), {});
+                    else state[i.dst] = integer_range(i.op, read(state, i.left), read(state, i.right));
+                }
+                merge(pc + 1, state);
             }
         }
         return facts;
@@ -344,58 +442,62 @@ private:
         std::string wat;
 
         std::string read(unsigned reg) const {
-            return reg < constant_base ? "(local.get " + name(reg) + ')' : literal(constants[reg-constant_base]);
+            return reg < constant_base ? "(local.get " + name(reg) + ')' : literal(constants[reg - constant_base]);
         }
         void write(unsigned dst, const std::string& expression) { wat += "(local.set " + name(dst) + ' ' + expression + ')'; }
         void reject_if(const std::string& condition) { wat += "(if " + condition + " (then unreachable))"; }
 
-        // Every entry edge starts a block. Charging the entire block is safe because
-        // a trap discards this private execution and resumes at the original header.
         bool region(std::size_t first, std::size_t end, std::size_t back_edge, bool charge) {
-            std::vector<bool> targets(end-first), boundaries(end-first);
+            std::vector<bool> targets(end - first), boundaries(end - first);
             boundaries[0] = true;
             for (std::size_t pc = first; pc < end; ++pc) {
                 const auto& i = code[pc];
                 if (branch(i.op) && i.target > pc && i.target < end)
-                    targets[i.target-first] = boundaries[i.target-first] = true;
-                if ((branch(i.op) || i.op == Op::Return) && pc+1 < end) boundaries[pc+1-first] = true;
+                    targets[i.target - first] = boundaries[i.target - first] = true;
+                if ((branch(i.op) || i.op == Op::Return) && pc + 1 < end) boundaries[pc + 1 - first] = true;
             }
             for (std::size_t pc = end; pc-- > first;) {
-                if (targets[pc-first]) wat += "(block " + label(pc);
+                if (targets[pc - first]) wat += "(block " + label(pc);
             }
             for (std::size_t pc = first; pc < end; ++pc) {
-                if (targets[pc-first]) wat += ')';
-                if (charge && boundaries[pc-first]) {
-                    const auto next = std::find(boundaries.begin() + (pc-first+1), boundaries.end(), true);
-                    const auto size = next - (boundaries.begin() + (pc-first));
-                    wat += "(local.set $steps (i64.add (local.get $steps) " + literal(size) + "))";
+                if (targets[pc - first]) wat += ')';
+                if (charge && boundaries[pc - first]) {
+                    const auto next = std::find(boundaries.begin() + (pc - first + 1), boundaries.end(), true);
+                    const std::size_t next_pc = first + static_cast<std::size_t>(next - boundaries.begin());
+                    std::int64_t block_weight = 0;
+                    for (std::size_t k = pc; k < next_pc; ++k) block_weight += code[k].weight;
+                    if (block_weight > 0)
+                        wat += "(local.set $steps (i64.add (local.get $steps) " + literal(block_weight) + "))";
                 }
                 if (pc == back_edge) wat += "(br " + label(code[pc].target) + ')';
-                else if (charge || !select_diamond(pc,end)) {
+                else if (charge || !select_diamond(pc, end)) {
                     if (!instruction(code[pc], pc)) return false;
                 }
             }
             return true;
         }
 
-        std::uint32_t live_after(std::size_t join) const {
-            std::vector<std::uint32_t> live(code.size());
-            const auto bit = [&](unsigned reg) { return reg < constant_base ? (std::uint32_t{1} << reg) : 0u; };
+        std::uint64_t live_after(std::size_t join) const {
+            std::vector<std::uint64_t> live(code.size());
+            const auto bit = [&](unsigned reg) { return reg < constant_base ? (std::uint64_t{1} << reg) : 0ull; };
             bool changed = true;
             while (changed) {
                 changed = false;
                 for (auto pc = code.size(); pc-- > 0;) {
                     const auto& i = code[pc];
-                    const auto next = pc+1 < code.size() ? live[pc+1] : 0u;
+                    const auto next = pc + 1 < code.size() ? live[pc + 1] : 0ull;
                     auto before = next;
-                    if (i.op == Op::Unknown) before = std::numeric_limits<std::uint32_t>::max();
+                    if (i.op == Op::Unknown) before = std::numeric_limits<std::uint64_t>::max();
+                    else if (i.op == Op::Nop) before = next;
                     else if (i.op == Op::Return) before = bit(i.dst);
                     else if (branch(i.op)) {
-                        if (i.target >= code.size()) return std::numeric_limits<std::uint32_t>::max();
+                        if (i.target >= code.size()) return std::numeric_limits<std::uint64_t>::max();
                         before = live[i.target];
                         if (i.op != Op::Jump) before |= next | bit(i.dst);
+                    } else {
+                        const bool unary = i.op == Op::Move || i.op == Op::Neg || i.op == Op::Not;
+                        before = (next & ~bit(i.dst)) | bit(i.left) | (unary ? 0ull : bit(i.right));
                     }
-                    else before = (next & ~bit(i.dst)) | bit(i.left) | (i.op == Op::Move ? 0u : bit(i.right));
                     if (before != live[pc]) { live[pc] = before; changed = true; }
                 }
             }
@@ -405,16 +507,17 @@ private:
         bool select_diamond(std::size_t pc, std::size_t end) {
             const auto& test = code[pc];
             const auto other = test.target;
-            if (test.op != Op::JumpFalse || other <= pc+2 || other >= end || !facts[pc]) return false;
-            const auto& skip = code[other-1];
+            if (test.op != Op::JumpFalse || other <= pc + 2 || other >= end || !facts[pc]) return false;
+            const auto& skip = code[other - 1];
             const auto join = skip.target;
-            if (skip.op != Op::Jump || join <= other || join >= end || join-pc > 12) return false;
-            std::uint32_t changed = 0;
-            for (std::size_t k = pc+1; k < join; ++k) {
-                if (k == other-1) continue;
+            if (skip.op != Op::Jump || join <= other || join >= end || join - pc > 12) return false;
+            std::uint64_t changed = 0;
+            for (std::size_t k = pc + 1; k < join; ++k) {
+                if (k == other - 1) continue;
                 const auto& i = code[k];
+                if (i.op == Op::Nop) continue;
                 if (branch(i.op) || i.op == Op::Return || i.dst >= constant_base) return false;
-                changed |= std::uint32_t{1} << i.dst;
+                changed |= std::uint64_t{1} << i.dst;
             }
             const auto outputs = changed & live_after(join);
             if (!std::has_single_bit(outputs)) return false;
@@ -423,24 +526,25 @@ private:
                 auto state = *facts[pc];
                 std::vector<std::string> strings(constant_base);
                 const auto value = [&](unsigned reg) { return reg < constant_base && !strings[reg].empty() ? strings[reg] : read(reg); };
-                const auto range = [&](unsigned reg) { return reg < constant_base ? state[reg] : bounds(reg,pc); };
+                const auto range = [&](unsigned reg) { return reg < constant_base ? state[reg] : bounds(reg, pc); };
                 for (auto at = first; at < last; ++at) {
                     const auto& i = code[at];
+                    if (i.op == Op::Nop) continue;
                     const auto l = range(i.left);
                     const auto r = i.op == Op::Move ? Range{} : range(i.right);
-                    const auto result = i.op == Op::Move ? l : integer_range(i.op,l,r);
+                    const auto result = i.op == Op::Move ? l : integer_range(i.op, l, r);
                     const auto left = value(i.left);
                     const auto right = i.op == Op::Move ? std::string{} : value(i.right);
                     switch (i.op) {
                     case Op::Move: strings[i.dst] = left; break;
                     case Op::Add: case Op::Subtract:
                         if (result == Range{}) return {};
-                        strings[i.dst] = binary(i.op == Op::Add ? "i64.add" : "i64.sub",left,right);
+                        strings[i.dst] = binary(i.op == Op::Add ? "i64.add" : "i64.sub", left, right);
                         break;
-                    case Op::And: strings[i.dst] = binary("i64.and",left,right); break;
+                    case Op::And: strings[i.dst] = binary("i64.and", left, right); break;
                     case Op::Divide: case Op::Remainder:
                         if (l.low < 0 || r.low != r.high || r.low <= 0) return {};
-                        strings[i.dst] = unsigned_division(i.op,left,right,l,r.low);
+                        strings[i.dst] = unsigned_division(i.op, left, right, l, r.low);
                         break;
                     default: return {};
                     }
@@ -448,10 +552,10 @@ private:
                 }
                 return value(dst);
             };
-            const auto yes = expression(pc+1,other-1);
-            const auto no = expression(other,join);
+            const auto yes = expression(pc + 1, other - 1);
+            const auto no = expression(other, join);
             if (!yes || !no) return false;
-            write(dst,"(select " + *no + ' ' + *yes + " (i64.eqz " + read(test.dst) + "))");
+            write(dst, "(select " + *no + ' ' + *yes + " (i64.eqz " + read(test.dst) + "))");
             wat += "(br " + label(join) + ')';
             return true;
         }
@@ -462,17 +566,18 @@ private:
             if (dividend.high <= u32_max && divisor <= u32_max) {
                 const auto left32 = "(i32.wrap_i64 " + left + ')';
                 const auto right32 = "(i32.wrap_i64 " + right + ')';
-                return "(i64.extend_i32_u " + binary(op == Op::Divide ? "i32.div_u" : "i32.rem_u",left32,right32) + ')';
+                return "(i64.extend_i32_u " + binary(op == Op::Divide ? "i32.div_u" : "i32.rem_u", left32, right32) + ')';
             }
-            return binary(op == Op::Divide ? "i64.div_u" : "i64.rem_u",left,right);
+            return binary(op == Op::Divide ? "i64.div_u" : "i64.rem_u", left, right);
         }
 
         Range bounds(unsigned reg, std::size_t pc) const {
-            if (reg >= constant_base) return {constants[reg-constant_base],constants[reg-constant_base]};
+            if (reg >= constant_base) return {constants[reg - constant_base], constants[reg - constant_base]};
             return facts[pc] ? (*facts[pc])[reg] : Range{};
         }
 
         bool instruction(const Instruction& i, std::size_t pc) {
+            if (i.op == Op::Nop) return true;
             if (i.op == Op::Jump) { wat += "(br " + label(i.target) + ')'; return true; }
             if (i.op == Op::JumpFalse || i.op == Op::JumpTrue) {
                 const auto test = "(i64.eqz " + read(i.dst) + ')';
@@ -483,14 +588,21 @@ private:
             if (i.dst >= constant_base) return false;
             const auto left = read(i.left);
             if (i.op == Op::Move) { write(i.dst, left); return true; }
+            if (i.op == Op::Not) { write(i.dst, "(i64.extend_i32_u (i64.eqz " + left + "))"); return true; }
+            if (i.op == Op::Neg) {
+                if (bounds(i.left, pc).low == Range::min)
+                    reject_if(binary("i64.eq", left, literal(Range::min)));
+                write(i.dst, binary("i64.sub", literal(0), left));
+                return true;
+            }
             const auto right = read(i.right);
             switch (i.op) {
             case Op::Add:
             case Op::Subtract: {
                 const bool add = i.op == Op::Add;
                 const auto calculation = binary(add ? "i64.add" : "i64.sub", left, right);
-                if (integer_range(i.op,bounds(i.left,pc),bounds(i.right,pc)) != Range{}) {
-                    write(i.dst,calculation);
+                if (integer_range(i.op, bounds(i.left, pc), bounds(i.right, pc)) != Range{}) {
+                    write(i.dst, calculation);
                     return true;
                 }
                 wat += "(local.set $result " + calculation + ')';
@@ -502,25 +614,40 @@ private:
                 return true;
             }
             case Op::Multiply: {
-                const bool right_constant = i.right >= constant_base;
-                if (!right_constant && i.left < constant_base) return false;
-                const auto factor = constants[(right_constant ? i.right : i.left)-constant_base];
-                if (factor <= 0) return false;
-                const auto& varying = right_constant ? left : right;
-                if (factor != 1 && integer_range(i.op,bounds(i.left,pc),bounds(i.right,pc)) == Range{}) {
-                    reject_if(binary("i32.or",
-                        binary("i64.lt_s", varying, literal(std::numeric_limits<std::int64_t>::min()/factor)),
-                        binary("i64.gt_s", varying, literal(std::numeric_limits<std::int64_t>::max()/factor))));
+                if (integer_range(i.op, bounds(i.left, pc), bounds(i.right, pc)) != Range{}) {
+                    write(i.dst, binary("i64.mul", left, right));
+                    return true;
                 }
-                write(i.dst, binary("i64.mul", left, right));
+                const bool right_constant = i.right >= constant_base;
+                const bool left_constant = i.left >= constant_base;
+                if (right_constant || left_constant) {
+                    const auto factor = constants[(right_constant ? i.right : i.left) - constant_base];
+                    if (factor > 0) {
+                        const auto& varying = right_constant ? left : right;
+                        if (factor != 1) {
+                            reject_if(binary("i32.or",
+                                binary("i64.lt_s", varying, literal(std::numeric_limits<std::int64_t>::min() / factor)),
+                                binary("i64.gt_s", varying, literal(std::numeric_limits<std::int64_t>::max() / factor))));
+                        }
+                        write(i.dst, binary("i64.mul", left, right));
+                        return true;
+                    }
+                }
+                wat += "(local.set $result " + binary("i64.mul", left, right) + ')';
+                const std::string result = "(local.get $result)";
+                const auto non_zero = binary("i64.ne", left, literal(0));
+                const auto min_neg1 = binary("i32.and", binary("i64.eq", left, literal(-1)), binary("i64.eq", right, literal(Range::min)));
+                wat += "(if " + non_zero + " (then (if " + min_neg1 + " (then unreachable) (else (if " +
+                    binary("i64.ne", binary("i64.div_s", result, left), right) + " (then unreachable))))))";
+                write(i.dst, result);
                 return true;
             }
             case Op::Divide:
             case Op::Remainder: {
-                if (i.right < constant_base || constants[i.right-constant_base] <= 0) return false;
-                const auto dividend = bounds(i.left,pc);
+                if (i.right < constant_base || constants[i.right - constant_base] <= 0) return false;
+                const auto dividend = bounds(i.left, pc);
                 if (dividend.low >= 0) {
-                    write(i.dst,unsigned_division(i.op,left,right,dividend,constants[i.right-constant_base]));
+                    write(i.dst, unsigned_division(i.op, left, right, dividend, constants[i.right - constant_base]));
                     return true;
                 }
                 const auto remainder = binary("i64.rem_s", left, right);
@@ -537,6 +664,23 @@ private:
             case Op::And: write(i.dst, binary("i64.and", left, right)); return true;
             case Op::Or: write(i.dst, binary("i64.or", left, right)); return true;
             case Op::Xor: write(i.dst, binary("i64.xor", left, right)); return true;
+            case Op::Shr: {
+                const auto sb = bounds(i.right, pc);
+                if (sb.low < 0 || sb.high >= 64)
+                    reject_if(binary("i64.ge_u", right, literal(64)));
+                write(i.dst, binary("i64.shr_s", left, right));
+                return true;
+            }
+            case Op::Shl: {
+                const auto sb = bounds(i.right, pc);
+                if (sb.low < 0 || sb.high >= 64)
+                    reject_if(binary("i64.ge_u", right, literal(64)));
+                wat += "(local.set $result " + binary("i64.shl", left, right) + ')';
+                const std::string result = "(local.get $result)";
+                reject_if(binary("i64.ne", binary("i64.shr_s", result, right), left));
+                write(i.dst, result);
+                return true;
+            }
             case Op::Less: case Op::LessEqual: case Op::Greater: case Op::GreaterEqual: case Op::Equal: case Op::NotEqual: {
                 const auto predicate = i.op == Op::Less ? "i64.lt_s" : i.op == Op::LessEqual ? "i64.le_s" :
                     i.op == Op::Greater ? "i64.gt_s" : i.op == Op::GreaterEqual ? "i64.ge_s" : i.op == Op::Equal ? "i64.eq" : "i64.ne";

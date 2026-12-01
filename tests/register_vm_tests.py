@@ -437,4 +437,105 @@ fn main() {
     print(saved.x, c.x, outer.child.x)
 }
 ''', fast=False, archive=True)[1] == '3 9 11\n'
+compiled_loop_case('native_loop_point_range_and_call', """struct Point {
+    x int
+    y int
+    z int
+    ok bool
+}
+fn step(p Point, k int) Point {
+    return Point {
+        x: (p.x + k) % 1000003,
+        y: (p.y + p.x) % 1000003,
+        z: (p.z ^ k) & 1048575,
+        ok: !p.ok
+    }
+}
+fn run_for(n int) int {
+    var p = Point { x: 1, y: 2, z: 3, ok: true }
+    let saved = p
+    for i in 0..n {
+        p = step(p, i)
+    }
+    var bonus = 0
+    if p.ok { bonus = 1 }
+    return p.x + p.y + p.z + bonus + saved.x + saved.y + saved.z
+}
+fn run_while(n int) int {
+    var p = Point { x: 1, y: 2, z: 3, ok: true }
+    let saved = p
+    var i = 0
+    while i < n {
+        p = step(p, i)
+        i += 1
+    }
+    var bonus = 0
+    if p.ok { bonus = 1 }
+    return p.x + p.y + p.z + bonus + saved.x + saved.y + saved.z
+}
+fn main() { print(run_for(9001), run_while(9001), run_for(9002) == run_while(9002)) }
+""", options=('--execution-profile', 'compiler'))
+
+compiled_loop_case('native_loop_point_nested_calls', """struct Vec2 { a int
+    b int }
+fn bump(v Vec2, k int) Vec2 { return Vec2 { a: (v.a + k) & 65535, b: (v.b - v.a) & 65535 } }
+fn advance(v Vec2, k int) Vec2 { return bump(Vec2 { a: v.a ^ 7, b: v.b + 1 }, k) }
+fn main() {
+    var v = Vec2 { a: 3, b: 5 }
+    for i in 0..6001 {
+        v = advance(v, i)
+    }
+    print(v.a, v.b)
+}
+""", options=('--execution-profile', 'compiler'))
+
+compiled_loop_case('native_loop_point_late_overflow', """struct Pair { a int
+    b int }
+fn add_pair(p Pair, k int) Pair {
+    if k == 5000 { return Pair { a: p.a + 9223372036854775807, b: p.b } }
+    return Pair { a: (p.a + 1) & 1023, b: (p.b + k) & 1023 }
+}
+fn work() int {
+    var p = Pair { a: 1, b: 2 }
+    for i in 0..6000 {
+        p = add_pair(p, i)
+    }
+    return p.a + p.b
+}
+fn main() { print(work()) }
+""", options=('--execution-profile', 'compiler'), diagnostic='E4002')
+
+compiled_loop_case('native_loop_point_budget_limit', """struct Pair { a int
+    b int }
+fn step(p Pair, k int) Pair { return Pair { a: (p.a + k) & 65535, b: (p.b ^ k) & 65535 } }
+fn work() int {
+    var p = Pair { a: 1, b: 2 }
+    for i in 0..200000 {
+        p = step(p, i)
+    }
+    return p.a + p.b
+}
+fn main() { print(work()) }
+""", options=('--execution-profile', 'default'), diagnostic='E4099')
+
+compiled_loop_case('native_loop_point_call_depth_limit', """struct Pair { a int
+    b int }
+fn step(p Pair, k int) Pair { return Pair { a: (p.a + k) & 65535, b: (p.b ^ k) & 65535 } }
+fn hot(n int) int {
+    var p = Pair { a: 1, b: 2 }
+    for i in 0..n {
+        p = step(p, i)
+    }
+    return p.a + p.b
+}
+fn dive(d int) int {
+    if d == 0 { return hot(5000) }
+    return dive(d - 1)
+}
+fn main() {
+    let warm = hot(5000)
+    print(warm, dive(126))
+}
+""", options=('--execution-profile', 'compiler'), diagnostic='E4099')
+
 print(f'register VM differential OK ({checks} programs)')

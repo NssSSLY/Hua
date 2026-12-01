@@ -1,5 +1,9 @@
 # Hua自举性能项目记忆索引
 
+## 普通 run `PlainRecord` 固定布局结构体 + `range` + 直接调用热点（2026-12-01）
+
+在共享寄存器 VM 原生热循环层实现全 `int`/`bool` `PlainRecord` SROA、`for i in 0..n`（`R::IterNext`）、动态上界守卫、最多 4 层纯直接调用内联与精确指令步权计步。200 万次迭代 `Point` 取模版源码 `8.126 ms`（`1.000×` C++）、HUAB `8.242 ms`（`1.014×`，`59.1×` 提速），位掩码版提速 `298.9×`；46 组寄存器 VM 差分、4 项定向 CTest、完整 16 模块 `C3`（`d1ccd905...`，`868,695,635` 步）及 `huaBin` SDK 回归全过。[验收记录](runs/2026-12-01-direct-run-plain-record-call-tier.md)
+
 ## 两个普通 run 入口的整数验收（2026-12-01）
 
 标量热循环编译、精确预算和 C2/C3 对照。[验收记录](runs/2026-12-01-direct-run-integer-tier.md)
