@@ -1,5 +1,12 @@
 # 当前状态
 
+## 2026-12-02 现状综合评估与 Step 3 复核勘误（基于 `main@8d21ef9`）
+
+完成围绕性能、安全性、实用性、易用性、生态与可构建程序边界的全面评估，并已登记 `HUA-D040`–`HUA-D043` 及更新 `HUA-D028`：
+- **P0 优先修复（`HUA-D040`）**：(1) 实测方法级 JIT 在基本块入口一次性扣步导致预算耗尽时报行偏至块首、步数偏多（`1,000,004` vs 解释器 `1,000,001`）且块内超限前 `print` 可能丢失；(2) `.huac` Tier 1 的 `key_hash` 为无密钥 SHA-256（可被写缓存目录的进程伪造执行任意机器码）且 `abi_hash` 未纳入编译器构建版本。
+- **性能与测量修正（`HUA-D028`）**：整数/Point/`List<int>`/`map[string]int` 已达标，但 `map[int]int`（`2.71×`）、Buffer 写入（`3.17×`）、hello `.huab` 命中缓存略慢待查，且 16 模块 `C3` 自举仍约原生 `C2` 的 `8.6×`（`83.9 → 77.7 s` 为单次测量且方法级 JIT 几乎不覆盖自举代码，不可归因 Step 3）。
+- **P1–P3 下一步**：P1 为真实代码覆盖（字符串、结构体字段写、`Result`/`?`、方法调用）、提高默认调用深度（`HUA-D041`，当前 `128` 导致 `down(500)` 触发 `E4099`）与补齐 `map[int]int`/Buffer；P2 为 Linux x86_64 移植（`HUA-D042`）、TCP/HTTP 服务端与多错误/`Result` 便利语法；P3 为 `.pclntab` 调试器与剖析入口（`HUA-D043`）、远程包注册与 VM 嵌入 C API。[完整评估报告](knowledge/bootstrap-performance/designs/2026-12-02-status-and-next-directions.md)
+
 ## 2026-12-02 Step 3 完成：方法级 x86_64 编译、`.pclntab` 冷路径诊断与 `.huac` 持久化编译缓存
 
 基于 Step 0–2 完成 Step 3 收官（尚未提交/推送 Git）：

@@ -1,5 +1,9 @@
 # Hua自举性能项目记忆索引
 
+## 现状综合评估、Step 3 复核勘误与下一步方向（2026-12-02）
+
+基于 `main@8d21ef9` 全面评估性能、安全、实用性、易用性与生态边界，实测发现并登记两个 P0 缺陷（`HUA-D040`：方法级 JIT 预算耗尽步数/位置偏移、`.huac` Tier 1 无密钥可伪造与缺版本键），修正 `C3` 单次测量归因与冷启动指标口径，明确 P1（真实代码覆盖、调用深度 `HUA-D041`、`map[int]int`/Buffer 补齐）、P2（Linux `HUA-D042`、TCP/HTTP 服务端、诊断语法）与 P3（`.pclntab` 调试剖析 `HUA-D043`）实施顺序。[完整评估](designs/2026-12-02-status-and-next-directions.md)
+
 ## Step 3：方法级 x86_64 编译、`.pclntab` 与 `.huac` 持久化编译缓存（2026-12-02）
 
 冻结 96B `MethodVmCtx` 与重定位符号表，在 `X64Emitter` 补齐 `call_rel32`/`mov_imm64_reloc`/`PcLnEntry`/`publish_relocated`，实现方法级 x86_64 编译器（`method_jit.{hpp,cpp}`）与 64B 头 `.huac` 持久化编译缓存（`huac.{hpp,cpp}`，Tier 1 直接原生 + Tier 2 多模块字节码缓存）并接入 `hua run`。10 模块 250 函数 `.hua` 冷启动 `39.489 → 9.455 ms`（`4.18×`，进程内 `< 1 ms`），`fib(32)` `110.899 → 21.766 ms`（`5.09×`），完整 16 模块 `C3` 自举墙钟由 `83.932 s` 再降至 `77.695 s`（`-7.4%`，较 Step 1 累计 `-34.3%`，`d1ccd905...`，`868,695,635` 步）。`huac_cache_tests.py`（8/8）、`register_vm_tests.py`（55/55）、`concurrency_tests.py`（69/416）全过。[验收记录](runs/2026-12-02-inproc-x64-step3-huac-cache.md)
