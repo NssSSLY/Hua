@@ -2,7 +2,7 @@
 
 ## 2026-12-01 性能续项
 
-普通 `run` 入口的整数与 `PlainRecord` 固定布局结构体 / `range` / 直接调用热点均已达标并同步 `huaBin`。下一步按性能专题 0.3 推进类型化容器热点（优先连续 `List<int>` 存储与定界访问，随后 Map／字符串及首次运行冷启动）。[验收与待办](../docs/VM与自举性能改造分析.md#cpp-parity-batches-20261128)
+普通 `run` 入口的整数与 `PlainRecord` 固定布局结构体 / `range` / 直接调用热点均已达标并同步 `huaBin`（`4a6577f`）。后续详细方案已落盘至[进程内 x86_64 发射器与 `.huac` 持久化缓存方案](knowledge/bootstrap-performance/designs/2026-12-01-inproc-x64-and-huac-cache-plan.md)：按 **Step 0（宿主容器/字符串稳定 ABI）→ Step 1（进程内 `X64Emitter` 替换 Wasmtime + `List<int>` 热循环）→ Step 2（`Map`/`Str`）→ Step 3（方法级/全模块 + `.huac` 缓存）** 推进。[验收与待办](../docs/VM与自举性能改造分析.md#cpp-parity-batches-20261128)
 
 ## 跨电脑交接与下一步任务优先级（2026-11-25）
 

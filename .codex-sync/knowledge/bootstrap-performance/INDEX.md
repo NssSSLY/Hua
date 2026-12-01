@@ -1,5 +1,9 @@
 # Hua自举性能项目记忆索引
 
+## 进程内轻量 x86_64 发射器、宿主容器稳定 ABI 与 `.huac` 持久化缓存方案（2026-12-01，设计稿）
+
+规划 Step 0（冻结 `HuaListI64Header`/`HuaStr`/`HuaMapHeader` 稳定 C ABI 边界）→ Step 1（进程内 `X64Emitter` + `CodeArena` 替换 Wasmtime 并打通 `List<int>` 热循环）→ Step 2（`Map`/`Str` 稳态 ≤ 1.20× C++）→ Step 3（方法级/全模块 LIR + `.pclntab` + `.huac` 持久化缓存，并与脱离 C++ 阶段 2 合一）。[详细方案](designs/2026-12-01-inproc-x64-and-huac-cache-plan.md)
+
 ## 普通 run `PlainRecord` 固定布局结构体 + `range` + 直接调用热点（2026-12-01）
 
 在共享寄存器 VM 原生热循环层实现全 `int`/`bool` `PlainRecord` SROA、`for i in 0..n`（`R::IterNext`）、动态上界守卫、最多 4 层纯直接调用内联与精确指令步权计步。200 万次迭代 `Point` 取模版源码 `8.126 ms`（`1.000×` C++）、HUAB `8.242 ms`（`1.014×`，`59.1×` 提速），位掩码版提速 `298.9×`；46 组寄存器 VM 差分、4 项定向 CTest、完整 16 模块 `C3`（`d1ccd905...`，`868,695,635` 步）及 `huaBin` SDK 回归全过。[验收记录](runs/2026-12-01-direct-run-plain-record-call-tier.md)
