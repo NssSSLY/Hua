@@ -8428,7 +8428,7 @@
             "host": true,
             "selfhost_check": true,
             "selfhost_huab": true,
-            "native_release": "bridged"
+            "native_release": "inline"
           }
         },
         {
@@ -8500,7 +8500,7 @@
             "host": true,
             "selfhost_check": true,
             "selfhost_huab": true,
-            "native_release": "bridged"
+            "native_release": "inline"
           }
         },
         {
@@ -8522,7 +8522,7 @@
             "host": true,
             "selfhost_check": true,
             "selfhost_huab": true,
-            "native_release": "bridged"
+            "native_release": "inline"
           }
         },
         {
@@ -8566,7 +8566,7 @@
             "host": true,
             "selfhost_check": true,
             "selfhost_huab": true,
-            "native_release": "bridged"
+            "native_release": "inline"
           }
         },
         {
@@ -8734,7 +8734,7 @@
             "host": true,
             "selfhost_check": true,
             "selfhost_huab": true,
-            "native_release": "bridged"
+            "native_release": "inline"
           }
         },
         {
@@ -8920,7 +8920,7 @@
             "host": true,
             "selfhost_check": true,
             "selfhost_huab": true,
-            "native_release": "bridged"
+            "native_release": "inline"
           }
         },
         {
@@ -8944,7 +8944,7 @@
             "host": true,
             "selfhost_check": true,
             "selfhost_huab": true,
-            "native_release": "bridged"
+            "native_release": "inline"
           }
         },
         {
@@ -9046,7 +9046,7 @@
             "host": true,
             "selfhost_check": true,
             "selfhost_huab": true,
-            "native_release": "bridged"
+            "native_release": "inline"
           }
         },
         {
@@ -9116,7 +9116,7 @@
             "host": true,
             "selfhost_check": true,
             "selfhost_huab": true,
-            "native_release": "bridged"
+            "native_release": "inline"
           }
         },
         {

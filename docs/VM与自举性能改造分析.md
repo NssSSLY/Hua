@@ -146,22 +146,47 @@ Hello 和标量两模块冷构建中位 0.784／0.798 秒，EXE 约 0.46 MiB。�
 - **原生 `float(int)` 直发**：`selfhost/native_cpp.hua` 对 `int`/`float` 参数的 `float(x)` 直发 `static_cast<hn::F>(x)`；300 万次浮点循环预热 `w10_float` 由 `216.58 ms` 降至 **`8.23 ms`（`26.3×` 提速，追平 C++ `-O2` `8.10 ms` / Go `8.26 ms` / Java `8.16 ms`）**，端到端 `230.93 → 18.49 ms`。
 - **正确性与不动点**：9 项 VM/运行时回归、`huaBin/` 16 模块 `G1 == G2` C++（`56152bac...`）与 `C2(9.02s) == C3(100.62s, 868,695,635 步)` 逐字节不动点（`d1ccd905...`）及 5 项 SDK 回归全过。[实测记录](../.codex-sync/knowledge/bootstrap-performance/runs/2026-11-28-huab-vm-list-struct-native-float.md)
 
+### 0.2.17 原生 format_int 类型化直调（2026-11-30）
+
+- 原生生成器直接调用与宿主共享的整数格式化逻辑。进制 2–36、整数极值和 E4003 诊断通过对照。
+- Map 预热 36.57 → 10.25 ms，拼接拆分预热 30.28 → 15.03 ms。七组原生交替样本使用本轮固定夹具。huaBin 已同步并通过四路径回归。[实测记录](../.codex-sync/knowledge/bootstrap-performance/runs/2026-11-30-native-format-int.md)
+
+### 0.2.18 原生字符串和 VM 七步优化（2026-12-01）
+
+- 临时整数格式化键、24 字节 Str 短串内联、split 和八项字符串直调完成。原生 Map 预热 10.20 → 3.96 ms，拼接拆分 14.71 → 8.33 ms。
+- 完整编译输入中能力分析占已计时阶段约 66%，通用列表追加 255.5 万次。VM 采用 PlainRecord 传返和字符串视图 Map 查询，撤回常量倒数整除。
+- C2/C3 逐字节相同。基于归因暂缓默认 musttail 与 JIT。[实测记录](../.codex-sync/knowledge/bootstrap-performance/runs/2026-12-01-native-and-vm-seven-steps.md)
+
+### 0.2.19 C/C++ 1.20 倍目标前置排查（2026-12-01）
+
+- 同批 `-O2` 对照，Hua 原生整数为较快 C/C++ 的 1.01 倍，Point 2.06 倍，List 1.40 倍。Map 与字符串已低于此次 C++ 对照，C 基线待补。当前 HUAB 五项为较快已测对照的 4.43–39.52 倍。
+- Point 仅强制内联、保留诊断和检查，生成代码副本 3.66 → 1.38 ms。List 副本仅省本地固定长度负载中可证明冗余的列表检查，保留修改版本号，2.47 → 2.09 ms。正式生成器未实施。
+- 原生直跑命中缓存仍约 104–112 ms，独立 EXE 约 11–17 ms。命中构建回执中校验约 39–40 ms，独立 SDK 快照子命令约 23 ms。C/C++、两条 VM、原生和对照实验的样本见[排查记录](../.codex-sync/knowledge/bootstrap-performance/runs/2026-12-01-c-1p2-audit.md)。
+
+### 0.2.20 C/C++ 1.20 倍实施与验收（2026-12-01）
+
+- 正式原生生成器内联小型按值函数，对局部 `List<int>` 循环提交一次入口检查，保留原诊断、版本号和失败回退。同批 Point 3.666 → 1.378 ms，List 2.442 → 2.081 ms，分别为较快 C/C++ 的 0.78×、1.195×。C Map 补测通过，C 字符串补测尚未达到目标。
+- 发布缓存传输三组 SHA-256 摘要，命中直跑约 109–111 ms，距离直接 EXE 仍约 97–98 ms。同盘临时路径没有收益。
+- HUAB 独立 AOT 原型运行完整整数、Point 入口，分别为 C 的 1.01× 和 1.09×。覆盖同路径源码替换、负整除、溢出、除零和不支持指令拒绝。测试入口仍为实验工具。
+- 本地 huaBin 已更新。7 个四路径正例、16 个负例、缓存与直跑回归通过。VM C2/C3 逐字节一致，原生生成器 G1/G2 的 C++ 与头文件一致。[验收记录](../.codex-sync/knowledge/bootstrap-performance/runs/2026-12-01-c-1p2-implementation.md)
+
+### 0.2.21 普通 run 整数热循环验收（2026-12-01）
+
+- 验收入口以 `hua run <file.hua>`、`hua run <file.huab>` 为准。普通 `run` 在共享寄存器 VM 内编译已证明纯标量的热点。本地 huaBin 复测普通源码和 HUAB 内核分别为 4.950／5.011 ms，对应较快 C/C++ 的 1.088×、1.102×；同宿主关闭热循环的 HUAB 内核为 64.100 ms。首次单轮端到端为 26.274／18.943 ms，另四项尚待处理。
+- 区间推导消除溢出检查，等步数路径在循环外计步。迟发溢出、负余数、超限及归档差分通过，完整 C2/C3 字节和预算步数一致。本地 huaBin 已同步。[验收记录](../.codex-sync/knowledge/bootstrap-performance/runs/2026-12-01-direct-run-integer-tier.md)
+
 ### 0.3 下一步
 
 <a id="cpp-parity-batches-20261128"></a>
 
-#### 对标 C++ `-O2` 性能攻坚 · 待执行任务级方案（第二批、第三批）
+#### 对标 C/C++ `-O2` 的实施顺序
 
-> **维护约定**：以下第二批、第三批任务级方案仅在待执行期间保留于本节；**每完成一批验收后，立即移除对应的待办方案描述**，仅在 0.2 节保留最终实测结论与链接。完整细化设计见[第二、三批方案文档](../.codex-sync/knowledge/bootstrap-performance/designs/2026-11-28-cpp-parity-batch2-batch3-plan.md)。
+1. **优先扩展两个普通 `run` 入口。** 首批标量整数已过稳态门槛。下一片先支持 `PlainRecord` 固定布局字段、整数 range 及同型的纯直接调用，将四字段计算在热点内联。验收使用 `Point` 原夹具、计步、调用深度、诊断及只读／值复制差分。
+2. **扩展类型化容器热点。** 列表先共享连续 `List<int>` 存储与定界访问，写入和版本号保持原语义，预算不足时避免重复副作用。Map 与字符串先量键格式化、查询、字段构造、列表分配和复制的实际成本，再选择类型化融合。原生发布的优化作为验证过的数据和代码来源。
+3. **单独降低首次运行墙钟。** 对比源码前端、HUAB 加载校验、首次局部编译和已热运行。保持输入与计算语义，报告两个入口的首次和稳态，逐项比较同机最快等价 C/C++。
+4. **完整真实负载复核。** 核对自举各阶段、原始计步、超限前的副作用、C2/C3 与峰值内存。逐个能力族扩大共享执行层覆盖。
 
-1. **第二批（原生字符串 SSO 与开放寻址 `Map` 异构直连；目标：`05_map_ops` `<= 7.0 ms` 反超 C++ `std::unordered_map` `11.24 ms`，`06_string_ops` `<= 19.5 ms` 追平 C++）**：
-   - **任务 2.1（`hn::Str` 24B 内联 SSO）**：改造 `include/hua/native_rt.hpp` `hn::Str` 为 24 字节 SSO 联合布局（`<= 22` 字节 UTF-8 原位存储，零堆/池分配、零引用计数；长串与长字面量走池化 `StrRep*` + 缓存哈希），短字面量直接生成内联常量。
-   - **任务 2.2（高频 `std.strings` 去桥接）**：在 `stdlib_manifest.json`、`sync_stdlib_contract.py`、`selfhost/native_cpp.hua` 与 `native_rt.hpp` 将 `format_int`（栈缓冲 `std::to_chars`）、`len_bytes`、`is_empty`、`contains`、`index`、`last_index`、`trim`、`trim_prefix`、`trim_suffix` 迁入 `typed_builtin`，保持 `E4005` 进制校验与 UTF-8 语义。
-   - **任务 2.3（`Map<Str, V>` 透明异构查询与拼接窥孔融合）**：在 `native_cpp.hua` 识别 `m[k]` / `has(m, k)` / `maps.get_or(m, k, d)` 中的临时短串拼接（如 `"prefix" + format_int(...)`），在栈缓冲拼出 `std::string_view` 直调 `MapRep::find_text` 达成查询零分配；同步配合 SSO 优化 `hn::split`。
-2. **第三批（VM 零装箱数据面与静态类型 Copy-and-Patch 基线 JIT；目标：大幅压降 VM 容器/结构体耗时与 `C3` 自举耗时，稳态计算逼近 C++）**：
-   - **任务 3.1 剩余（VM 的 MapData）**：按实际负载评估从红黑树迁移到开放寻址表，覆盖升序迭代和回调版本合同。
-   - **任务 3.3（16B 紧凑 `Value` 与 `[[clang::musttail]]` 分派）**：大分支统一句柄化使 `sizeof(Value) == 16`，配合 Clang `[[clang::musttail]]` 独立 handler 直接线索化分派。
-   - **任务 3.4（静态类型 Copy-and-Patch 基线 JIT）**：对热函数基于 HUAB 已知静态类型拼装预编译机器码 Stencil（保留预算递减与异常回退；iOS 自动回退 `musttail` 解释器），使 `hua run` 稳态吞吐逼近 C++ `-O2`。
+原第三批设计保留为[历史方案](../.codex-sync/knowledge/bootstrap-performance/designs/2026-11-28-cpp-parity-batch2-batch3-plan.md)。VM Map 节点和临时键仍可独立归因，验收包含升序迭代及稳定引用。
 
 <a id="native-release-route-20261114"></a>
 

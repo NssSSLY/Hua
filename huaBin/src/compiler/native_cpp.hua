@@ -21,9 +21,12 @@ struct Emitter { core lower.Core
     globals map[string]bool
     pinned map[string]bool
     value_types map[string]string
+    integer_keys map[string]bool
     ids map[int]string
     positions map[int]string
-    current_return string }
+    current_return string
+    fresh_lists map[string]bool
+    proven_list string }
 struct RecordCode { definition string
     name string
     declarations string
@@ -419,7 +422,7 @@ fn bridged(name string) bool {
     if module=="sets" { return alg.contains(["from_slice","union","intersection","difference","is_subset","is_disjoint","symmetric_difference"],func) }
     if module=="simd" { return alg.contains(["backend","add","sub","mul"],func) }
     if module=="stream" { return alg.contains(["from_bytes","from_file","to_buffer","to_file","limit","read","read_exact","read_all","write","write_all","flush","close_reader","close_writer","copy"],func) }
-    if module=="strings" { return alg.contains(["contains","index","len_bytes","rune_count","trim","lower_ascii","upper_ascii","join","replace","last_index","count","repeat","split_n","fields","lines","trim_start","trim_end","trim_prefix","trim_suffix","pad_left","pad_right","replace_n","is_empty","parse_int","parse_float","format_int","format_float","format","center","codepoints","chars","from_codepoints","slice_runes","template","format_int_grouped","format_float_grouped","upper","lower","casefold","equal_fold"],func) }
+    if module=="strings" { return alg.contains(["rune_count","lower_ascii","upper_ascii","join","replace","count","repeat","split_n","fields","lines","trim_start","trim_end","pad_left","pad_right","replace_n","parse_int","parse_float","format_float","format","center","codepoints","chars","from_codepoints","slice_runes","template","format_int_grouped","format_float_grouped","upper","lower","casefold","equal_fold"],func) }
     if module=="test" { return alg.contains(["assert","equal","not_equal","fail"],func) }
     if module=="time" { return alg.contains(["since_ns","format_duration","parse_duration","utc_parts","utc_from_parts","weekday","day_of_year","is_leap_year","days_in_month","format_rfc3339","format_rfc3339_offset","parse_rfc3339","monotonic_ns","unix_ms"],func) }
     if module=="url" { return alg.contains(["parse","encode","decode","build_query"],func) }
@@ -439,6 +442,13 @@ fn typed_builtin(e Emitter, n lower.Node, name string, args []string) string {
     if name=="ok" { return "hn::ok("+joined+")" }
     if name=="clone" { return "hn::clone_checked("+joined+","+site+")" }
     if name=="$std$strings$split" { return "hn::split("+joined+","+site+")" }
+    if strings.starts_with(name,"$std$strings$") {
+        let operation=rules.cut(name,13,len(name))
+        if alg.contains(["len_bytes","is_empty","contains","index","trim_prefix","trim_suffix","last_index","trim"],operation) {
+            return "hn::text_"+operation+"("+joined+","+site+")"
+        }
+    }
+    if name=="$std$strings$format_int" { return "hn::format_int("+joined+","+site+")" }
     if name=="$std$strings$starts_with" { return "hn::starts_with("+joined+")" }
     if name=="$std$strings$ends_with" { return "hn::ends_with("+joined+")" }
     if name=="$std$strings$slice" { return "hn::text_slice("+joined+","+site+")" }
@@ -549,6 +559,9 @@ fn emit_call(e Emitter, n lower.Node, deferred bool) Result<string> {
             }
             if fhelper!="" {
                 let c0=node(e.core,inner.children[1])
+                if e.proven_list!="" && c0.kind=="Name" && c0.text==e.proven_list && strings.starts_with(fhelper,"hn::list_") {
+                    fhelper=rules.cut(fhelper,4,len(fhelper))+"_proved"
+                }
                 let isite=location(e,inner)
                 var all_pure=non_throwing_atom(e,c0) && c0.kind=="Name"
                 for k in 2..len(inner.children) {
@@ -650,6 +663,26 @@ fn emit_call(e Emitter, n lower.Node, deferred bool) Result<string> {
             return ok("static_cast<hn::F>("+expression(e,arg)?+")")
         }
     }
+    if !deferred && ((builtin=="has" && len(n.children)==3) ||
+        (builtin=="$std$maps$get_or" && len(n.children)==4)) {
+        let map_node=node(e.core,n.children[1])
+        let key=node(e.core,n.children[2])
+        if strings.starts_with(map_node.type_name,"map<string,") &&
+            (integer_key_shape(e.core,key) || (key.kind=="Name" && has(e.integer_keys,key.text))) {
+            let base=expression(e,map_node)?
+            var key_expr=""
+            if key.kind=="Name" { key_expr=variable(e,key)? }
+            else { key_expr=integer_key(e,key)? }
+            let prefix="({auto base="+base+";const auto& key="+key_expr+";"
+            if builtin=="has" { return ok(prefix+"hn::has_text(base,key);})") }
+            let fallback=node(e.core,n.children[3])
+            let types=rules.arguments(map_node.type_name,"map")
+            if len(types)==2 && fallback.type_name==types[1] {
+                return ok(prefix+"auto fallback="+expression(e,fallback)?
+                    +";hn::get_or_text(base,key,std::move(fallback));})")
+            }
+        }
+    }
     let bridge=bridged(builtin)
     let ext_call=direct && function.role=="external"
     if deferred && (!direct || ext_call) { return err(fail(n,"unsupported native deferred intrinsic")) }
@@ -744,12 +777,38 @@ fn emit_call(e Emitter, n lower.Node, deferred bool) Result<string> {
     if invoke=="" { return err(fail(callee,"unsupported native intrinsic "+builtin)) }
     return ok(code+invoke+";})")
 }
+# A literal prefix of at most 63 bytes plus any formatted int fits in the stack buffer.
+fn integer_key_shape(core lower.Core, n lower.Node) bool {
+    if n.kind!="Binary" || n.text!="+" || n.type_name!="string" || len(n.children)!=2 { return false }
+    let prefix=node(core,n.children[0])
+    let format=node(core,n.children[1])
+    if prefix.kind!="String" || len(prefix.text)>63 || format.kind!="Call" || len(format.children)!=3 { return false }
+    let callee=node(core,format.children[0])
+    return callee.kind=="Name" && callee.text=="$core$$std$strings$format_int"
+}
+fn integer_key(e Emitter, n lower.Node) Result<string> {
+    let prefix=expression(e,node(e.core,n.children[0]))?
+    let format=node(e.core,n.children[1])
+    let value=expression(e,node(e.core,format.children[1]))?
+    let base=expression(e,node(e.core,format.children[2]))?
+    return ok("({const auto& prefix="+prefix+";auto number="+value+";auto radix="+base
+        +";hn::integer_lookup_key(prefix,number,radix,"+location(e,format)+");})")
+}
 fn index(e Emitter, n lower.Node) Result<string> {
     let base=node(e.core,n.children[0])
     if !slice_type(base.type_name) && !map_type(base.type_name) {
         return err(fail(n,"unsupported native index of "+base.type_name))
     }
-    return ok("({auto base="+expression(e,base)?+";auto key="+expression(e,node(e.core,n.children[1]))?
+    let key=node(e.core,n.children[1])
+    if strings.starts_with(base.type_name,"map<string,") {
+        if key.kind=="Name" && has(e.integer_keys,key.text) {
+            return ok("({auto base="+expression(e,base)?+";hn::at_text(base,"+variable(e,key)?+");})")
+        }
+        if integer_key_shape(e.core,key) {
+            return ok("({auto base="+expression(e,base)?+";auto key="+integer_key(e,key)?+";hn::at_text(base,key);})")
+        }
+    }
+    return ok("({auto base="+expression(e,base)?+";auto key="+expression(e,key)?
         +";hn::at(base,key,"+location(e,n)+");})")
 }
 fn subslice(e Emitter, n lower.Node) Result<string> {
@@ -845,6 +904,7 @@ fn expression(e Emitter, n lower.Node) Result<string> {
     }
     if k=="Name" {
         let value=read_variable(e,n)?
+        if has(e.integer_keys,n.text) { return ok(value+".owned()") }
         if optional_name(e,n) && !strings.ends_with(n.type_name,"?") && n.type_name!="nil" {
             return ok("hn::unwrap("+value+","+location(e,n)+")")
         }
@@ -1122,11 +1182,104 @@ fn match_statement(e Emitter, n lower.Node) Result<string> {
     }
     return ok(code+"}\n")
 }
+struct ListLoopProof { receiver string
+    append_count int
+    indexed bool
+    remaining int }
+
+# Only the last statement advances the induction variable. The body has no
+# callbacks, arbitrary calls, exits, aliases, or operations that shrink the list.
+fn prove_list_loop_node(e Emitter, n lower.Node, index_name string, proof mut ListLoopProof) bool {
+    if proof.remaining<=0 { return false }
+    proof.remaining-=1
+    let kind=n.kind
+    if kind=="Integer" || kind=="Boolean" { return true }
+    if kind=="Name" {
+        return (n.type_name=="int" || n.type_name=="bool") && !has(e.globals,n.text) && has(e.values,n.text)
+    }
+    if kind=="Assignment" {
+        let target=node(e.core,n.children[0])
+        return n.type_name=="int" && target.kind=="Name" && target.text!=index_name &&
+            !has(e.globals,target.text) && unwrap_or(e.value_types[target.text],"")=="int" &&
+            prove_list_loop_node(e,node(e.core,n.children[1]),index_name,proof)
+    }
+    if kind=="Let" || kind=="Var" {
+        return n.type_name=="int" && n.text!=index_name &&
+            prove_list_loop_node(e,node(e.core,n.children[len(n.children)-1]),index_name,proof)
+    }
+    if kind=="Call" {
+        if len(n.children)!=2 || node(e.core,n.children[0]).text!="$core$unwrap" { return false }
+        let inner=node(e.core,n.children[1])
+        if inner.kind!="Call" || len(inner.children)<3 { return false }
+        let name=node(e.core,inner.children[0]).text
+        let receiver=node(e.core,inner.children[1])
+        if receiver.kind!="Name" || !receiver.writable || !has(e.fresh_lists,receiver.text) ||
+            (proof.receiver!="" && proof.receiver!=receiver.text) { return false }
+        proof.receiver=receiver.text
+        if name=="$core$$std$list$append" && len(inner.children)==3 {
+            proof.append_count+=1
+            return proof.append_count==1 && !proof.indexed &&
+                prove_list_loop_node(e,node(e.core,inner.children[2]),index_name,proof)
+        }
+        if name!="$core$$std$list$get" && name!="$core$$std$list$set" { return false }
+        let index_node=node(e.core,inner.children[2])
+        if index_node.kind!="Name" || index_node.text!=index_name || proof.append_count!=0 { return false }
+        proof.indexed=true
+        if name=="$core$$std$list$get" { return len(inner.children)==3 }
+        return len(inner.children)==4 && prove_list_loop_node(e,node(e.core,inner.children[3]),index_name,proof)
+    }
+    if kind!="ExpressionStatement" && kind!="Unary" && kind!="Binary" { return false }
+    for id in n.children {
+        if !prove_list_loop_node(e,node(e.core,id),index_name,proof) { return false }
+    }
+    return true
+}
+
+fn guarded_list_loop(e Emitter, n lower.Node, condition string, fallback string) Result<string> {
+    if len(e.fresh_lists)==0 || len(n.children)!=2 { return ok(fallback) }
+    let test=node(e.core,n.children[0])
+    let body=node(e.core,n.children[1])
+    if test.kind!="Binary" || test.text!="<" || body.kind!="Block" || len(body.children)<2 { return ok(fallback) }
+    let induction=node(e.core,test.children[0])
+    let limit=node(e.core,test.children[1])
+    if induction.kind!="Name" || induction.type_name!="int" || !induction.writable || has(e.globals,induction.text) ||
+        limit.kind!="Integer" || limit.type_name!="int" { return ok(fallback) }
+    let parsed=rules.extent(limit.text)
+    if is_err(parsed) { return ok(fallback) }
+    let bound=unwrap(parsed)
+    if bound<=0 || bound>1000000 { return ok(fallback) }
+    let last=node(e.core,body.children[len(body.children)-1])
+    if last.kind!="ExpressionStatement" { return ok(fallback) }
+    let increment=node(e.core,last.children[0])
+    if increment.kind!="Assignment" || increment.text!="+=" { return ok(fallback) }
+    let counter=node(e.core,increment.children[0])
+    let amount=node(e.core,increment.children[1])
+    if counter.kind!="Name" || counter.text!=induction.text || amount.kind!="Integer" || amount.text!="1" { return ok(fallback) }
+    var proof=ListLoopProof{receiver:"",append_count:0,indexed:false,remaining:64}
+    for i in 0..len(body.children)-1 {
+        if !prove_list_loop_node(e,node(e.core,body.children[i]),induction.text,proof) { return ok(fallback) }
+    }
+    if proof.receiver=="" { return ok(fallback) }
+    # Check the actual list and index once. A failed guard runs the original body
+    # from the original state, preserving both side effects and source spans.
+    let list_name=unwrap(e.values[proof.receiver])
+    var size_test=list_name+".data->size()>="+str(bound)
+    if proof.append_count!=0 { size_test=list_name+".data->size()<="+str(1000000-bound) }
+    var fast=e
+    fast.proven_list=proof.receiver
+    return ok("if("+read_variable(e,induction)?+">=0&&"+list_name+".writable&&"+size_test+"){while("+condition+")"
+        +statement(fast,body)?+"}else{"+fallback+"}\n")
+}
+
 fn statement(e Emitter, n lower.Node) Result<string> {
     let k=n.kind
     if k=="Block" { return ok("{\n"+block_contents(e,n)?+"}\n") }
     if k=="Let" || k=="Var" {
-        var value=contextual_expression(e,node(e.core,n.children[len(n.children)-1]),n.type_name)?
+        let initializer=node(e.core,n.children[len(n.children)-1])
+        if k=="Let" && has(e.integer_keys,n.text) {
+            return ok("const auto "+variable(e,n)?+"="+integer_key(e,initializer)?+";\n")
+        }
+        var value=contextual_expression(e,initializer,n.type_name)?
         if k=="Let" { value="capture_value("+value+")" }
         if n.text=="_" { return ok("(void)("+value+");\n") }
         let name=variable(e,n)?
@@ -1145,6 +1298,7 @@ fn statement(e Emitter, n lower.Node) Result<string> {
         if k=="While" { result="while" }
         result+="("+condition+")"+statement(e,node(e.core,n.children[1]))?
         if len(n.children)==3 { result+="else "+statement(e,node(e.core,n.children[2]))? }
+        if k=="While" { return guarded_list_loop(e,n,condition,result) }
         return ok(result)
     }
     if k=="For" { return iteration(e,n) }
@@ -1177,7 +1331,8 @@ fn unit_id(module string) string {
 fn prepare(core lower.Core) Result<Program> {
     var e=Emitter{core:core,values:map[string]string{},functions:map[string]int{},
         records:map[string]int{},interfaces:map[string]int{},type_tags:map[string]int{},fields:map[string]int{},tags:map[string]int{},files:map[string]string{},
-        globals:map[string]bool{},pinned:map[string]bool{},value_types:map[string]string{},ids:map[int]string{},positions:map[int]string{},current_return:""}
+        globals:map[string]bool{},pinned:map[string]bool{},value_types:map[string]string{},integer_keys:map[string]bool{},ids:map[int]string{},positions:map[int]string{},current_return:"",
+        fresh_lists:map[string]bool{},proven_list:""}
     let empty []int=[]
     let no_units []Unit=[]
     var units=list.from_slice(no_units)
@@ -1243,6 +1398,40 @@ fn prepare(core lower.Core) Result<Program> {
             }
         }
     }
+    var key_candidates=map[string]bool{}
+    var key_reads=map[string]int{}
+    for n in nodes {
+        if n.kind=="Let" && n.type_name=="string" && !has(e.globals,n.text) &&
+            integer_key_shape(core,node(core,n.children[len(n.children)-1])) {
+            key_candidates[n.text]=true
+        }
+    }
+    if len(key_candidates)>0 {
+        var key_indices=map[string]bool{}
+        for n in nodes {
+            if n.kind=="Name" && has(key_candidates,n.text) {
+                key_reads[n.text]=unwrap_or(key_reads[n.text],0)+1
+            }
+            var base_index=-1
+            if n.kind=="Index" { base_index=0 }
+            if n.kind=="Call" && len(n.children)>=3 {
+                let callee=node(core,n.children[0])
+                if callee.kind=="Name" && (callee.text=="$core$has" || callee.text=="$core$$std$maps$get_or") {
+                    base_index=1
+                }
+            }
+            if base_index>=0 {
+                let key=node(core,n.children[base_index+1])
+                if key.kind=="Name" && has(key_candidates,key.text) &&
+                    strings.starts_with(node(core,n.children[base_index]).type_name,"map<string,") {
+                    key_indices[key.text]=true
+                }
+            }
+        }
+        for name, _ in key_indices {
+            if unwrap_or(key_reads[name],0)==1 { e.integer_keys[name]=true }
+        }
+    }
     for _, members in core.relations {
         for sname, _ in members { e.pinned[record_name(sname)]=true }
     }
@@ -1269,6 +1458,11 @@ fn prepare(core lower.Core) Result<Program> {
                     cur=base
                 }
             }
+        }
+        if n.kind=="Var" && n.type_name=="List<int>" && !has(e.globals,n.text) {
+            let value=node(core,n.children[len(n.children)-1])
+            if value.kind=="Call" && len(value.children)==2 &&
+                node(core,value.children[0]).text=="$core$$std$list$from_slice" { e.fresh_lists[n.text]=true }
         }
         if n.kind=="Let" || n.kind=="Var" || n.kind=="Parameter" {
             var prefix="v"
@@ -1485,9 +1679,59 @@ fn emit_abstract(e Emitter, n lower.Node) Result<string> {
     if rtype!="void" { code+="return "+rtype+"{};\n" }
     return ok(code+"}\n")
 }
+# Keep the definition externally linkable for calls from other translation units.
+# Only small, call-free expressions get the stronger inlining hint.
+fn inline_value_type(e Emitter, t string) bool {
+    if t=="int" || t=="float" || t=="bool" { return true }
+    if !has(e.records,t) || has(e.pinned,t) { return false }
+    let record=node(e.core,unwrap(e.records[t]))
+    if len(record.children)>4 { return false }
+    for id in record.children {
+        let field=node(e.core,id)
+        let field_type=type_text(e.core,node(e.core,field.children[0]))
+        if field_type!="int" && field_type!="float" && field_type!="bool" { return false }
+    }
+    return true
+}
+fn inline_expression(e Emitter, n lower.Node, left int) int {
+    if left<=0 { return -1 }
+    let kind=n.kind
+    if kind!="Name" && kind!="Integer" && kind!="Float" && kind!="Boolean" && kind!="Unary" &&
+        kind!="Binary" && kind!="StructLiteral" && kind!="Member" && kind!="FieldInit" { return -1 }
+    var remaining=left-1
+    for id in n.children {
+        remaining=inline_expression(e,node(e.core,id),remaining)
+        if remaining<0 { return -1 }
+    }
+    return remaining
+}
+fn inline_hint(e Emitter, n lower.Node) string {
+    if n.role!="source" || n.text=="main" || strings.contains(n.text,".") || len(n.children)<2 { return "" }
+    if !inline_value_type(e,return_hua_type(e,n)) { return "" }
+    for i in 0..len(n.children)-1 {
+        let part=node(e.core,n.children[i])
+        if part.kind=="ReturnTypes" { continue }
+        if part.kind!="Parameter" || strings.ends_with(part.text," mut") { return "" }
+        var parameter=part.type_name
+        if parameter=="" && len(part.children)==1 { parameter=type_text(e.core,node(e.core,part.children[0])) }
+        if !inline_value_type(e,parameter) { return "" }
+    }
+    let body=node(e.core,n.children[len(n.children)-1])
+    if body.kind!="Block" || len(body.children)!=1 { return "" }
+    let returned=node(e.core,body.children[0])
+    if returned.kind!="Return" || len(returned.children)!=1 { return "" }
+    if inline_expression(e,node(e.core,returned.children[0]),48)<0 { return "" }
+    return "[[gnu::always_inline]] "
+}
+
 fn implementation(p Program, unit Unit, scalar bool) Result<string> {
     let e=p.e
     var output=list.from_slice(["namespace hua_generated {\n"])
+    if !scalar && len(e.fresh_lists)>0 {
+        list.append(output,"static inline hn::I list_get_unwrap_proved(const hn::List<hn::I>& l,hn::I i,const hn::SourceSpan&,const hn::SourceSpan&){return (*l.data)[static_cast<std::size_t>(i)];}\n"
+            +"static inline hn::I list_append_unwrap_proved(const hn::List<hn::I>& l,hn::I v,const hn::SourceSpan&,const hn::SourceSpan&){++l.data->revision;l.data->push_back(v);return static_cast<hn::I>(l.data->size());}\n"
+            +"static inline bool list_set_unwrap_proved(const hn::List<hn::I>& l,hn::I i,hn::I v,const hn::SourceSpan&,const hn::SourceSpan&){++l.data->revision;(*l.data)[static_cast<std::size_t>(i)]=v;return true;}\n")?
+    }
     list.append(output,"static const char "+unwrap(e.files[unit.module])+"[]="+quote(unit.module)+";\n")?
     for id in unit.first..unit.end {
         let n=node(e.core,id)
@@ -1496,6 +1740,9 @@ fn implementation(p Program, unit Unit, scalar bool) Result<string> {
             if scalar {
                 list.append(output,"static const hn::Str text"+unwrap(e.positions[id])+"("
                     +quote(n.text)+","+str(len(n.text))+");\n")?
+            } else if len(n.text)<=22 {
+                list.append(output,"static const hn::Str text"+unwrap(e.positions[id])+"(std::string_view("
+                    +quote(n.text)+","+str(len(n.text))+"));\n")?
             } else {
                 list.append(output,"static hn::StrRep raw"+unwrap(e.positions[id])+"{hn::StrRep::immortal,std::string("
                 +quote(n.text)+","+str(len(n.text))+")};\nstatic const hn::Str text"+unwrap(e.positions[id])+"(&raw"+unwrap(e.positions[id])+");\n")?
@@ -1524,7 +1771,7 @@ fn implementation(p Program, unit Unit, scalar bool) Result<string> {
             }
             var tail="}\n"
             if strings.starts_with(return_type(e,n)?,"hn::Opt<") { tail="return std::nullopt;\n"+tail }
-            list.append(output,signature(e,n,true)?+"{\n"+unwrap(lines)+tail)?
+            list.append(output,inline_hint(e,n)+signature(e,n,true)?+"{\n"+unwrap(lines)+tail)?
         } else if n.kind=="Struct" {
             if n.role!="interface-layout" { list.append(output,unwrap(p.layouts[id]).methods)? }
         } else {

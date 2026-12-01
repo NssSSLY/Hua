@@ -6,11 +6,13 @@
 #include <cstddef>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 #include <windows.h>
+#include <bcrypt.h>
 
 namespace hua::release_inputs {
 namespace fs = std::filesystem;
@@ -118,7 +120,35 @@ inline void write_rows(std::vector<std::string>& rows) {
     for (const auto& row : rows) std::cout << row << '\n';
 }
 
-inline int grouped_command(const std::vector<std::string>& arguments) {
+// The compact form preserves the same NTFS observations and sort order. A
+// canonical LF between rows avoids encoding differences in redirected stdout.
+inline void write_digest(std::vector<std::string>& rows) {
+    std::sort(rows.begin(), rows.end());
+    std::string block;
+    for (const auto& row : rows) {
+        if (!block.empty()) block.push_back('\n');
+        block += row;
+    }
+    std::array<unsigned char, 32> digest{};
+    if (block.size() > std::numeric_limits<ULONG>::max()) throw std::runtime_error("SDK snapshot exceeds digest size limit");
+    BCRYPT_ALG_HANDLE algorithm{};
+    if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0)
+        throw std::runtime_error("cannot initialize SDK snapshot hash");
+    BCRYPT_HASH_HANDLE hash{};
+    auto status = BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0);
+    if (status == 0) {
+        status = BCryptHashData(hash, reinterpret_cast<PUCHAR>(block.data()), static_cast<ULONG>(block.size()), 0);
+        if (status == 0) status = BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0);
+        BCryptDestroyHash(hash);
+    }
+    BCryptCloseAlgorithmProvider(algorithm, 0);
+    if (status != 0) throw std::runtime_error("cannot hash SDK snapshot");
+    constexpr std::string_view hex = "0123456789abcdef";
+    for (const auto byte : digest) std::cout << hex[byte >> 4] << hex[byte & 15];
+    std::cout << '\n';
+}
+
+inline int grouped_command(const std::vector<std::string>& arguments, bool compact = false) {
     try {
         std::vector<std::string> rows;
         const auto linker = checked_path(arguments[2]);
@@ -126,8 +156,11 @@ inline int grouped_command(const std::vector<std::string>& arguments) {
         for (std::size_t i = 3; i < arguments.size(); ++i) {
             const auto& item = arguments[i];
             if (item == "|") {
-                write_rows(rows);
-                std::cout << "|\n";
+                if (compact) write_digest(rows);
+                else {
+                    write_rows(rows);
+                    std::cout << "|\n";
+                }
                 rows.clear();
                 compiler = false;
             } else if (item.starts_with("f:")) {
@@ -136,7 +169,8 @@ inline int grouped_command(const std::vector<std::string>& arguments) {
                 snapshot(checked_path(item), compiler ? linker : fs::path{}, rows);
             }
         }
-        write_rows(rows);
+        if (compact) write_digest(rows);
+        else write_rows(rows);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

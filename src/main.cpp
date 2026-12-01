@@ -85,6 +85,7 @@ int run_tests(const std::vector<std::string>& args) {
 }
 int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) {
 #ifdef _WIN32
+    if (args.size() >= 4 && args[1] == "--release-sdk-digests-v2") return hua::release_inputs::grouped_command(args,true);
     if (args.size() >= 4 && args[1] == "--release-sdk-inputs-v2") return hua::release_inputs::grouped_command(args);
     if (args.size() >= 4 && args[1] == "--release-sdk-inputs") return hua::release_inputs::command(args);
 #endif

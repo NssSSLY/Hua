@@ -1474,7 +1474,7 @@ struct Emitter {
             if (!captures.empty()) captures += ",";
             if (!args.empty()) args += ",";
             if (!returns_task && parameter == "string") {
-                captures += saved + "=" + native + ".text()";
+                captures += saved + "=std::string(" + native + ".text())";
                 args += "hn::Str(std::move(" + saved + "))";
             } else if (!returns_task && !task_scalar(parameter)) {
                 captures += saved + "=hn::task_input(" + native + ")";

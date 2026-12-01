@@ -1,5 +1,21 @@
 # 当前状态
 
+## 2026-12-01 普通 run 整数热循环
+
+按用户确认，对标入口为普通源码和 HUAB run。本地 huaBin 的整数稳态为源码 4.950 ms、HUAB 5.011 ms，对应较快 C/C++ 的 1.088×、1.102×。首次端到端和其他四项未达标。完整 C2/C3 不动点、精确计步和 41 个差分通过。[验收记录](knowledge/bootstrap-performance/runs/2026-12-01-direct-run-integer-tier.md)
+
+## 2026-12-01 C/C++ 1.20 倍实施与验收
+
+本地 huaBin 已装入受限内联、列表循环检查消除和发布缓存紧凑摘要。原生整数、Point、List 和 Map 通过当前 C/C++ 对照。HUAB AOT 实验整数 1.01×、Point 1.09×，剩余字符串、缓存启动及 AOT 入口和完整自举覆盖。[验收记录](knowledge/bootstrap-performance/runs/2026-12-01-c-1p2-implementation.md)
+
+## 2026-12-01 原生字符串和 VM 七步优化
+
+原生 Map 预热 10.20 → 3.96 ms，拼接拆分 14.71 → 8.33 ms。 完整 C2/C3 一致。VM 采用记录传返及字符串视图查找。架构评估优先按类型归因值复制、类型检查与 GC。[本轮记录](knowledge/bootstrap-performance/runs/2026-12-01-native-and-vm-seven-steps.md)
+
+## 2026-11-30 原生 format_int 直调验收
+
+Map 预热 36.57 → 10.25 ms，拼接拆分预热 30.28 → 15.03 ms。huaBin 已同步。四路径、非法进制诊断和完整标准库合同通过。[实测记录](knowledge/bootstrap-performance/runs/2026-11-30-native-format-int.md)
+
 ## 2026-11-28 HUAB 寄存器列表融合、PlainRecord 标量传播、对齐修复与原生 `float(int)` 直发验收
 
 基于本地工作区完成四项优化并重装 `huaBin/`（尚未提交/推送 Git）：

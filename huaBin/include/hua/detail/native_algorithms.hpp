@@ -3,6 +3,41 @@
 #include "hua/detail/text_format.hpp"
 
 namespace hn {
+inline Str format_int(I value, I base, const SourceSpan& site) {
+    return Str(hua::text_format::format_integer(value, base, site));
+}
+
+// The emitter checks the prefix length from a decoded string literal.
+struct IntegerLookupKey {
+    static constexpr std::size_t prefix_limit = 63;
+    std::array<char, prefix_limit + hua::text_format::integer_buffer_size> buffer{};
+    std::size_t length{};
+
+    std::string_view view() const { return {buffer.data(), length}; }
+    Str owned() const { return Str(std::string(view())); }
+};
+inline IntegerLookupKey integer_lookup_key(const Str& prefix, I value, I base, const SourceSpan& site) {
+    IntegerLookupKey key;
+    if (prefix.text().size() > IntegerLookupKey::prefix_limit)
+        fail(site, "internal native lookup prefix exceeds its buffer", "E8002");
+    std::memcpy(key.buffer.data(), prefix.text().data(), prefix.text().size());
+    const auto end = hua::text_format::format_integer_to(key.buffer.data() + prefix.text().size(), value, base, site);
+    key.length = static_cast<std::size_t>(end - key.buffer.data());
+    return key;
+}
+template<class V> Opt<V> at_text(const Map<Str,V>& map, const IntegerLookupKey& key) {
+    const auto* item = map.data->find_text(key.view());
+    if (!item) return std::nullopt;
+    return map.writable ? *item : capture_value(*item);
+}
+template<class V> bool has_text(const Map<Str,V>& map, const IntegerLookupKey& key) {
+    return map.data->find_text(key.view()) != nullptr;
+}
+template<class V> V get_or_text(const Map<Str,V>& map, const IntegerLookupKey& key, V fallback) {
+    const auto* item = map.data->find_text(key.view());
+    if (!item) return fallback;
+    return map.writable ? *item : capture_value(*item);
+}
 inline void check_text_bound(const Str& value,const SourceSpan& site){
     if(value.text().size()>hua::text_format::max_text)[[unlikely]]
         fail(site,"standard library text exceeds 16 MiB","E4099");
@@ -17,8 +52,31 @@ inline Result<Str,Str> text_slice(const Str& input,I first,I last,const SourceSp
         return err(Str("string slice cuts a UTF-8 character"),site);
     return ok(Str(std::string(view)));
 }
-inline I text_last_index(const Str& text,const Str& pattern,const SourceSpan& site){
-    check_text_bound(text,site);check_text_bound(pattern,site);
+inline I text_len_bytes(const Str& text,const SourceSpan& site){
+    check_text_bound(text,site);
+    return static_cast<I>(text.text().size());
+}
+inline bool text_is_empty(const Str& text,const SourceSpan&){
+    return text.text().empty();
+}
+inline bool text_contains(const Str& text,const Str& pattern,const SourceSpan& site){
+    check_text_bound(text,site);
+    return text.text().find(pattern.text())!=std::string_view::npos;
+}
+inline I text_index(const Str& text,const Str& pattern,const SourceSpan& site){
+    check_text_bound(text,site);
+    const auto offset=text.text().find(pattern.text());
+    return offset==std::string_view::npos ? -1 : static_cast<I>(offset);
+}
+inline Str text_trim_prefix(const Str& text,const Str& prefix,const SourceSpan&){
+    const auto view=text.text();
+    return view.starts_with(prefix.text()) ? Str(view.substr(prefix.text().size())) : text;
+}
+inline Str text_trim_suffix(const Str& text,const Str& suffix,const SourceSpan&){
+    const auto view=text.text();
+    return view.ends_with(suffix.text()) ? Str(view.substr(0,view.size()-suffix.text().size())) : text;
+}
+inline I text_last_index(const Str& text,const Str& pattern,const SourceSpan&){
     if(pattern.text().empty())return static_cast<I>(text.text().size());
     const auto at=text.text().rfind(pattern.text());
     return at==std::string::npos?-1:static_cast<I>(at);
@@ -42,7 +100,7 @@ inline Str text_trim(const Str& text,const SourceSpan& site){
 }
 template<bool Upper> Str text_ascii_case(const Str& text,const SourceSpan& site){
     check_text_bound(text,site);
-    auto out=text.text();
+    std::string out(text.text());
     for(char& c:out){
         if constexpr(Upper){if(c>='a'&&c<='z')c-=32;}
         else if(c>='A'&&c<='Z')c+=32;
@@ -52,10 +110,10 @@ template<bool Upper> Str text_ascii_case(const Str& text,const SourceSpan& site)
 inline Result<Str,Str> text_template(const Str& text,const Map<Str,Str>& values,const SourceSpan& site){
     check_text_bound(text,site);
     std::string out,problem;
-    const auto resolve=[&](std::string_view key)->const std::string*{
-        if(const auto v=values.data->find_text(key))return &v->text();
+    const auto resolve=[&](std::string_view key)->std::optional<std::string_view>{
+        if(const auto v=values.data->find_text(key))return v->text();
         problem="FORMAT_ARGS: missing template key "+std::string(key);
-        return nullptr;
+        return std::nullopt;
     };
     if(!hua::text_format::expand_placeholders(text.text(),out,problem,site,resolve))
         return {false,Str{},Str(std::move(problem)),traced({},site,"Result error created here")};

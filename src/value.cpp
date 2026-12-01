@@ -751,7 +751,12 @@ Value make_multi(std::vector<Value> values,std::vector<bool> contextual) {auto m
 std::vector<Value> unpack_multi(const Value& v,std::size_t count,const SourceSpan& s) {auto p=hua::get_if<MultiValue>(&v.data);if(!p||p->data->values.size()!=count)runtime_error(s,"multiple value count mismatch","E4003");return p->data->values;}
 Value make_map(const std::string& type,const SourceSpan& s) {const auto& ts=type_arguments(canonical_type(type),"map");if(ts.size()!=2||(ts[0]!="bool"&&ts[0]!="int"&&ts[0]!="string"))runtime_error(s,"map keys require bool/int/string","E4003");auto data=managed<MapData>();data->key_type=ts[0];data->item_type=ts[1];return Value(MapValue{data,true});}
 MapKey map_key(const MapValue& map,const Value& key,const SourceSpan& s) {auto value=enforce_type(key,map.data->key_type,s);if(auto p=hua::get_if<bool>(&value.data))return *p;if(auto p=hua::get_if<I>(&value.data))return *p;if(auto p=hua::string_data(&value.data))return *p;runtime_error(s,"map keys require bool/int/string","E4003");}
-MapEntries::iterator map_find(const MapValue& m,const Value& key,const SourceSpan& s){return m.data->entries.find(map_key(m,key,s));}
+MapEntries::iterator map_find(const MapValue& m,const Value& key,const SourceSpan& s){
+    if(m.data->key_type=="string"){
+        if(const auto* text=hua::string_data(&key.data))return m.data->entries.find_text(*text);
+    }
+    return m.data->entries.find(map_key(m,key,s));
+}
 void map_put(MapValue& m,const Value& key,Value value,const SourceSpan& s,bool contextual) {if(!m.writable)runtime_error(s,"cannot mutate a read-only map","E4007");auto k=map_key(m,key,s);auto v=enforce_type(std::move(value),m.data->item_type,s,contextual);if(m.data->entries.size()>=1000000&&!m.data->entries.contains(k))runtime_error(s,"map entry limit exceeded","E4099");m.data->entries.insert_or_assign(k,copy_value(v));}
 Value index_value(const Value& base,const Value& key,const SourceSpan& s) {
     if(auto m=hua::get_if<MapValue>(&base.data)){auto found=map_find(*m,key,s);if(found==m->data->entries.end())return {};retain_record_alias(found->second);return m->writable?found->second:read_only(found->second);}

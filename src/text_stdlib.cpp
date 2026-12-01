@@ -82,10 +82,7 @@ Value invoke_text_standard(const StandardFunction& f, const std::vector<Value>& 
     }
     if (n == "format_int") {
         auto value = integer(args[0], s), base = integer(args[1], s);
-        if (base < 2 || base > 36) runtime_error(s, "format_int base must be 2..36", "E4003");
-        char buffer[72];
-        auto done = std::to_chars(buffer, buffer + sizeof buffer, value, static_cast<int>(base));
-        return Value(std::string(buffer, done.ptr));
+        return Value(text_format::format_integer(value, base, s));
     }
     if (n == "format_int_grouped") return Value(grouped(std::to_string(integer(args[0], s)), text(1), s));
     if (n == "format_float" || n == "format_float_grouped") {

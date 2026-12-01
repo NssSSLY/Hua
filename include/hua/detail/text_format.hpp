@@ -1,8 +1,20 @@
 #pragma once
 
 #include "hua/value.hpp"
+#include <charconv>
 
 namespace hua::text_format {
+inline constexpr std::size_t integer_buffer_size = 65; // Base 2, including a sign.
+inline char* format_integer_to(char* buffer, std::int64_t number, std::int64_t base, const SourceSpan& span) {
+    if (base < 2 || base > 36) runtime_error(span, "format_int base must be 2..36", "E4003");
+    return std::to_chars(buffer, buffer + integer_buffer_size, number, static_cast<int>(base)).ptr;
+}
+inline std::string format_integer(std::int64_t number, std::int64_t base, const SourceSpan& span) {
+    char buffer[integer_buffer_size];
+    const auto end = format_integer_to(buffer, number, base, span);
+    return std::string(buffer, end);
+}
+
 inline constexpr std::size_t max_text=16*1024*1024;
 inline bool continuation(char c){return (static_cast<unsigned char>(c)&0xC0)==0x80;}
 inline std::size_t scalars(std::string_view text){
@@ -12,7 +24,7 @@ inline std::size_t scalars(std::string_view text){
 }
 
 // Appends `value` padded by a placeholder spec "[[fill]align][width]"; false when the spec is malformed.
-inline bool append_with_spec(std::string& out, const std::string& value, std::string_view spec, const SourceSpan& span) {
+inline bool append_with_spec(std::string& out, std::string_view value, std::string_view spec, const SourceSpan& span) {
     std::string_view fill = " ";
     char align = '<';
     auto is_align = [](char c) { return c == '<' || c == '>' || c == '^'; };
@@ -45,7 +57,7 @@ inline bool append_with_spec(std::string& out, const std::string& value, std::st
 }
 // Shared by format and template. `resolve(key)` returns the value or nullptr after setting `problem`.
 template <class Resolve>
-bool expand_placeholders(const std::string& a, std::string& out, std::string& problem, const SourceSpan& s, Resolve resolve) {
+bool expand_placeholders(std::string_view a, std::string& out, std::string& problem, const SourceSpan& s, Resolve resolve) {
     for (std::size_t i = 0; i < a.size(); ++i) {
         const char c = a[i];
         if (c == '}') {
@@ -59,7 +71,7 @@ bool expand_placeholders(const std::string& a, std::string& out, std::string& pr
         if (close == std::string::npos) { problem = "FORMAT_ARGS: unclosed '{'"; return false; }
         const std::string_view body(a.data() + i + 1, close - i - 1);
         const auto colon = body.find(':');
-        const auto* value = resolve(body.substr(0, colon));
+        const auto value = resolve(body.substr(0, colon));
         if (!value) return false;
         if (colon == std::string_view::npos) out += *value;
         else if (!append_with_spec(out, *value, body.substr(colon + 1), s)) { problem = "FORMAT_ARGS: invalid format spec"; return false; }

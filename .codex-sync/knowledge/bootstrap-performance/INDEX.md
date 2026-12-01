@@ -1,5 +1,25 @@
 # Hua自举性能项目记忆索引
 
+## 两个普通 run 入口的整数验收（2026-12-01）
+
+标量热循环编译、精确预算和 C2/C3 对照。[验收记录](runs/2026-12-01-direct-run-integer-tier.md)
+
+## C/C++ 1.20 倍实施与验收（2026-12-01）
+
+原生内联与列表入口检查、发布缓存紧凑摘要、HUAB AOT 完整入口实验、C 字符串补测与自举复核。[验收记录](runs/2026-12-01-c-1p2-implementation.md)
+
+## C/C++ 1.20 倍目标前置排查（2026-12-01）
+
+同机五项对照、Point 内联与 List 检查归因、原生缓存延迟、HUAB 输入验证边界。[排查记录](runs/2026-12-01-c-1p2-audit.md)
+
+## 原生字符串和 VM 七步优化（2026-12-01）
+
+原生 Map 预热 10.20 → 3.96 ms，拼接拆分 14.71 → 8.33 ms。 包含完整自举归因、常量除法撤回和 VM 架构判断。[实测记录](runs/2026-12-01-native-and-vm-seven-steps.md)
+
+## 原生 format_int 类型化直调（2026-11-30）
+
+Map 预热 36.57 → 10.25 ms，拼接拆分预热 30.28 → 15.03 ms。保留进制、整数极值与诊断语义。[实测记录](runs/2026-11-30-native-format-int.md)
+
 ## HUAB 寄存器列表融合、PlainRecord 标量传播、对齐修复与原生 `float(int)` 直发（2026-11-28）
 
 消除 `run_registers` 对齐回退（`w02_int_loop` `80.08 → 68.22 ms`，`-14.8%`），落地寄存器 VM `list.* + unwrap` 融合（`w04_list_vec` `214.62 → 16.04 ms`，`13.4×`）、`PlainRecord` 字段标量传播与直建快径（`w07_struct_compute` `222.38 → 90.89 ms`，`2.45×`）及原生 `float(int)` 直发（`w10_float` `216.58 → 8.23 ms`，`26.3×`，追平 C++ `8.10 ms`）。重建 `huaBin/` 达成 16 模块 `G1 == G2` 与 `C2 == C3` 逐字节不动点（`d1ccd905...`），9 项 VM 回归与 5 项 SDK 回归全过。[实测记录](runs/2026-11-28-huab-vm-list-struct-native-float.md)

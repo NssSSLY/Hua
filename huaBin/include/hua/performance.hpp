@@ -17,6 +17,7 @@ namespace hua::performance {
  X(vm_code_layouts) X(vm_access_index_bytes) X(vm_access_caches) X(vm_scopes) X(vm_scope_slot_bytes) \
  X(vm_slot_hits) X(vm_slot_misses) X(vm_slot_guards) X(vm_slot_writes) X(vm_lookup_hashes) \
  X(vm_register_bitwise_fast) X(vm_register_bitwise_fallback) X(vm_register_nonnegative_divmod) \
+ X(vm_list_len_fast) X(vm_list_get_fast) X(vm_list_set_fast) X(vm_list_append_fast) X(vm_list_fallback) \
  X(vm_plain_record_built) X(vm_boxed_record_built) X(vm_plain_record_materialized) X(vm_plain_record_slot_hits) \
  X(vm_field_hits) X(vm_field_misses) X(vm_field_type_hits) X(vm_multi_type_hits) \
  X(environment_lookups) X(environment_probes) X(copy_const) X(copy_move) \

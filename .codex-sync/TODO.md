@@ -1,5 +1,9 @@
 # 待办与下一次选择
 
+## 2026-12-01 性能续项
+
+按性能专题 0.3 继续两个普通 run 入口。优先固定布局结构体、直接调用和列表，随后 Map／字符串及冷启动。[验收与待办](../docs/VM与自举性能改造分析.md#cpp-parity-batches-20261128)
+
 ## 跨电脑交接与下一步任务优先级（2026-11-25）
 
 - **当前远端基线（`main`）**：已完成 C04 算法改造后的全部 P0 收尾。仓内 `huaBin/` 已更新为 15 模块自举版（含 `src/compiler/origin_pool.hua`、`hua-generator.exe` `858be9fc...`、`hua-archive.exe` `140f610c...`、`compiler.huab` `b5acb320...`；15 模块 `C2 == C3` 不动点 SHA-256 为 `566b7a698e394c9f0f1b9475d74b921b97a2c8294460fafabe17dc6edf0781ec`，`682,337,327` 步，两台实体机逐字节一致）。9 项 C04 CTest 与 4 套仓库外 SDK 验收全部通过。[本轮记录](knowledge/bootstrap-performance/runs/2026-11-25-p0-c04-tests-and-huabin.md)
@@ -171,3 +175,11 @@ Windows N2.1–N2.5 已验。当前结果包括普通结构体和枚举快照、
 - 下一优先：执行第二批任务（hn::Str 24B SSO + std.strings 高频函数去桥接 + Map<Str,V> 异构查找融合，冲击反超 C++ std::unordered_map），完成后移除文档中第二批待办方案描述。
 
 - 按 0.3 节验证 list.get/set/append 与 unwrap 的寄存器融合，分开计数与真实输入复验。
+
+- 继续短字符串内联及字符串键 Map 查询直连。
+
+- 按真实调用点区分整数列表传播候选，剖析 C04 Value、类型检查和 GC 成本。
+
+- 原生短拆分的所有权开销，缓存命中启动链，HUAB AOT 显式入口和完整自举
+
+- 固定布局记录与纯调用、List 与 Map/字符串、首次运行延迟

@@ -39,6 +39,15 @@ CORE_NATIVE_BRIDGED = [
 
 STD_NATIVE_INLINE = {
     ("strings", "split"),
+    ("strings", "format_int"),
+    ("strings", "len_bytes"),
+    ("strings", "is_empty"),
+    ("strings", "contains"),
+    ("strings", "index"),
+    ("strings", "trim_prefix"),
+    ("strings", "trim_suffix"),
+    ("strings", "last_index"),
+    ("strings", "trim"),
     ("strings", "starts_with"),
     ("strings", "ends_with"),
     ("strings", "slice"),

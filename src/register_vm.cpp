@@ -24,6 +24,7 @@
 // Errors are located at the failing instruction and gain one "called from" per register
 // frame, as frame VM traces do. Budget steps count register instructions (D4).
 #include "hua/vm.hpp"
+#include "register_native.hpp"
 #include "hua/runtime.hpp"
 #include "hua/tasks.hpp"
 #include "hua/file.hpp"
@@ -128,9 +129,89 @@ struct VirtualMachine::RegisterCode {
     std::vector<Binding*> globals;
     std::vector<std::string> types; // declared local types used by VStore
     mutable std::vector<std::unique_ptr<AccessCache>> caches;
+    std::size_t native_back_edge{};
+    mutable unsigned native_loop_entries{};
+    mutable std::unique_ptr<register_native::ScalarLoop> native_loop;
     const SourceSpan& span(std::size_t pc) const {return origin[pc]->span;}
     AccessCache& cache(std::size_t pc) const {auto& c=caches[pc];if(!c)c=std::make_unique<AccessCache>();return *c;}
 };
+namespace {
+using NativeOp = register_native::Op;
+
+std::optional<NativeOp> native_op(const Ins& instruction) {
+    if (instruction.values) return {};
+    switch (instruction.op) {
+    case R::Mov:
+        if (instruction.x == Kind::Int || instruction.x == Kind::Bool) return NativeOp::Move;
+        return {};
+    case R::AddI: return NativeOp::Add;
+    case R::SubI: return NativeOp::Subtract;
+    case R::MulI: return NativeOp::Multiply;
+    case R::FloorDivI: return NativeOp::Divide;
+    case R::ModI: return NativeOp::Remainder;
+    case R::BitAndI: return NativeOp::And;
+    case R::BitOrI: return NativeOp::Or;
+    case R::BitXorI: return NativeOp::Xor;
+    case R::LtI: return NativeOp::Less;
+    case R::LeI: return NativeOp::LessEqual;
+    case R::GtI: return NativeOp::Greater;
+    case R::GeI: return NativeOp::GreaterEqual;
+    case R::EqI: case R::EqB: return NativeOp::Equal;
+    case R::NeI: case R::NeB: return NativeOp::NotEqual;
+    case R::Jump: return NativeOp::Jump;
+    case R::JumpFalse: return NativeOp::JumpFalse;
+    case R::JumpTrue: return NativeOp::JumpTrue;
+    case R::Return:
+        if (instruction.x == Kind::Int || instruction.x == Kind::Bool) return NativeOp::Return;
+        return {};
+    default: return {};
+    }
+}
+
+std::size_t native_back_edge(const std::vector<Ins>& instructions, unsigned constant_base) {
+    if (instructions.size() > 192 || constant_base > 32 || instructions.empty() || instructions.back().op != R::Return) return 0;
+    std::size_t back_edge = 0;
+    for (std::size_t pc = 0; pc < instructions.size(); ++pc) {
+        const auto& instruction = instructions[pc];
+        if (instruction.op != R::Jump || instruction.t >= pc) continue;
+        if (back_edge) return 0;
+        back_edge = pc;
+    }
+    if (back_edge && std::all_of(instructions.begin() + instructions[back_edge].t, instructions.end(),
+                                [](const Ins& instruction) { return native_op(instruction).has_value(); })) return back_edge;
+    return 0;
+}
+
+std::unique_ptr<register_native::ScalarLoop> compile_native_loop(const std::vector<Ins>& code,
+                                                               const std::vector<RegisterValue>& constants,
+                                                               unsigned constant_base, std::size_t back_edge) {
+    const auto header = code[back_edge].t;
+    std::vector<register_native::Instruction> trace(code.size());
+    for (std::size_t pc = 0; pc < code.size(); ++pc) {
+        const auto& i = code[pc];
+        const auto op = native_op(i);
+        if (!op && pc >= header) return {};
+        trace[pc] = {op.value_or(NativeOp::Unknown), i.a, i.b, i.c, i.t};
+    }
+    std::vector<std::int64_t> integers;
+    integers.reserve(constants.size());
+    for (const auto& value : constants) integers.push_back(std::bit_cast<std::int64_t>(value));
+    return register_native::ScalarLoop::compile(trace, integers, constant_base, header, back_edge);
+}
+
+bool native_loops_enabled() {
+#ifdef HUA_INTERNAL_PROFILE
+    return false;
+#else
+    static const bool enabled = [] {
+        const char* disabled = std::getenv("HUA_NO_NATIVE_LOOPS");
+        return !disabled || !*disabled || *disabled == '0';
+    }();
+    return enabled;
+#endif
+}
+}
+
 struct RegisterTranslator {
     using RegisterCode=VirtualMachine::RegisterCode;
     struct Entry { Kind kind{Kind::Bad}; std::uint16_t reg{}; const Node* function{}; std::string builtin; Kind target_kind{}; bool target_mutable{}; std::uint32_t target_type{}; bool write_root{}; const PlainRecordLayout* plain{};
@@ -576,6 +657,7 @@ struct RegisterTranslator {
             if(i.regs&fd)i.d=map(i.d,i.values&fd);
         }
         out.caches.resize(out.code.size());out.locations=locations;
+        if (native_loops_enabled()) out.native_back_edge = native_back_edge(out.code, out.constant_base);
     }
 };
 
@@ -637,6 +719,9 @@ namespace {
 // enter_function's treatment of one argument for a non-`mut` parameter: the argument
 // list's own copy loses a pin path, then the parameter value is a read-only copy of it.
 Value parameter_value(Value arg,const std::string& type,const SourceSpan& span,bool contextual){
+    if(const auto* plain=cget_if<PlainRecord>(&arg.data);
+       plain&&plain->layout->depth<=128&&plain->layout->name==type)
+        return read_only(std::move(arg));
     if(auto h=hua::get_if<StructValue>(&arg.data);h&&h->path)h->path.reset();
     auto v=enforce_type(copy_value(arg),type,span,contextual);
     return read_only(std::move(v));
@@ -683,6 +768,7 @@ std::int64_t VirtualMachine::run_registers(const RegisterCode& c,RegisterValue* 
     const std::size_t step_limit=context_?context_->execution_limits.steps:std::numeric_limits<std::size_t>::max();
     const std::size_t call_limit=context_?context_->execution_limits.calls:128;
     unsigned poll=256;
+    bool try_native = c.native_back_edge && !observer_ && (!context_ || !context_->cancellation);
     // Value operands: registers, or (const_tag) the function's constant pool.
     auto V=[&](std::uint16_t x)->const Value&{return (x&const_tag)?c.value_constants[x&index_mask]:v[x];};
     auto operand=[&](Kind k,std::uint16_t x)->Value{return k==Kind::Any?V(x):box(r[x],k);};
@@ -767,7 +853,31 @@ std::int64_t VirtualMachine::run_registers(const RegisterCode& c,RegisterValue* 
             unary_general:{
                 auto out=unary_value(c.origin[pc-1]->text,box(r[i.b],static_cast<Kind>((i.t>>24)&0xf)),c.span(pc-1));
                 if(!unbox(out,i.x,r[i.a]))runtime_error(c.span(pc-1),"register VM result kind mismatch","E8002");break;}
-            case R::Jump:pc=i.t;break;
+            case R::Jump: {
+                if (try_native && pc-1 == c.native_back_edge) {
+                    // Wait for a hot back edge. Only the verified scalar suffix is
+                    // compiled, and it never changes caller registers or VM state.
+                    constexpr unsigned hot_loop = 4096;
+                    if (c.native_loop_entries < hot_loop && ++c.native_loop_entries == hot_loop) {
+                        c.native_loop = compile_native_loop(c.code, c.constants, c.constant_base, c.native_back_edge);
+                    }
+                    if (c.native_loop) {
+                        if (const auto completed = c.native_loop->resume(r, step_limit - steps_)) {
+                            steps_ += completed->steps;
+                            pending_metric_steps_ += completed->steps;
+                            clear();
+                            return completed->value;
+                        }
+                        // Includes overflow and exhausted budget. Re-execute from
+                        // the header to retain the exact diagnostic and its span.
+                        try_native = false;
+                    } else if (c.native_loop_entries == hot_loop) {
+                        try_native = false;
+                    }
+                }
+                pc=i.t;
+                break;
+            }
             case R::JumpFalse:if(!r[i.a].i)pc=i.t;break;
             case R::JumpTrue:if(r[i.a].i)pc=i.t;break;
             case R::RangeInit:{
@@ -824,20 +934,20 @@ std::int64_t VirtualMachine::run_registers(const RegisterCode& c,RegisterValue* 
             case R::ListLen:{
                 const auto& src=V(i.b);
                 if(auto* lv=hua::get_if<ListValue>(&src.data);lv&&lv->data)[[likely]]{
-                    r[i.a].i=static_cast<std::int64_t>(lv->data->size());break;
+                    HUA_PROFILE_COUNT(vm_list_len_fast);r[i.a].i=static_cast<std::int64_t>(lv->data->size());break;
                 }
                 register_list_fallback(c,pc-1,r,v);break;}
             case R::ListGetI:{
                 const auto& src=V(i.b);const auto idx=r[i.c].i;
                 if(auto* lv=hua::get_if<ListValue>(&src.data);lv&&lv->data&&lv->data->int_storage&&idx>=0&&static_cast<std::size_t>(idx)<lv->data->ints.size())[[likely]]{
-                    r[i.a].i=lv->data->ints[static_cast<std::size_t>(idx)];break;
+                    HUA_PROFILE_COUNT(vm_list_get_fast);r[i.a].i=lv->data->ints[static_cast<std::size_t>(idx)];break;
                 }
                 register_list_fallback(c,pc-1,r,v);break;}
             case R::ListSetI:{
                 const auto& src=V(i.b);const auto idx=r[i.c].i;
                 if(auto* lv=hua::get_if<ListValue>(&src.data);lv&&lv->writable&&lv->data&&lv->data->int_storage&&idx>=0&&static_cast<std::size_t>(idx)<lv->data->ints.size())[[likely]]{
                     ++lv->data->revision;
-                    lv->data->ints[static_cast<std::size_t>(idx)]=r[i.d].i;
+                    lv->data->ints[static_cast<std::size_t>(idx)]=r[i.d].i;HUA_PROFILE_COUNT(vm_list_set_fast);
                     r[i.a].i=1;break;
                 }
                 register_list_fallback(c,pc-1,r,v);break;}
@@ -846,7 +956,7 @@ std::int64_t VirtualMachine::run_registers(const RegisterCode& c,RegisterValue* 
                 const auto& src=V(i.b);
                 if(auto* lv=hua::get_if<ListValue>(&src.data);lv&&lv->writable&&lv->data&&lv->data->int_storage&&lv->data->ints.size()<max_list_items)[[likely]]{
                     ++lv->data->revision;
-                    lv->data->ints.push_back(r[i.c].i);
+                    lv->data->ints.push_back(r[i.c].i);HUA_PROFILE_COUNT(vm_list_append_fast);
                     r[i.a].i=static_cast<std::int64_t>(lv->data->ints.size());break;
                 }
                 register_list_fallback(c,pc-1,r,v);break;}
@@ -884,7 +994,10 @@ std::int64_t VirtualMachine::run_registers(const RegisterCode& c,RegisterValue* 
             case R::ReturnVoid:clear();return 0;
             case R::ReturnValue:{
                 Value value=operand(i.x,i.a);popped(value,c.span(pc-1));
-                value=enforce_return(copy_value(std::move(value)),c.returns,site,c.origin[pc-1]->flag);
+                const auto* plain=cget_if<PlainRecord>(&value.data);
+                if(plain&&c.returns.size()==1&&plain->layout->depth<=128&&plain->layout->name==c.returns.front())
+                    value=copy_value(std::move(value));
+                else value=enforce_return(copy_value(std::move(value)),c.returns,site,c.origin[pc-1]->flag);
                 if(c.result==Kind::Any){*result=std::move(value);clear();return 0;}
                 RegisterValue x;if(!unbox(value,c.result,x))runtime_error(c.span(pc-1),"register VM result kind mismatch","E8002");
                 clear();return x.i;}
@@ -945,7 +1058,7 @@ void VirtualMachine::register_value_op(const RegisterCode& c,std::size_t at,Regi
                 ArgumentLease lease(*this);auto& args=lease.values;args.reserve(i.c);
                 for(std::size_t k=0;k<i.c;++k){if(b.kinds[k]==Kind::Any){args.push_back(std::move(v[i.d+k]));popped(args.back(),call.span);}else args.push_back(box(r[i.b+k],b.kinds[k]));}
                 HUA_PROFILE_COUNT(builtin_calls);
-                auto out=invoke_builtin(*b.info,b.name,args,call.span,output_,call.contextual,call.type,context_);
+                HUA_PROFILE_BUILTIN(b.name);auto out=invoke_builtin(*b.info,b.name,args,call.span,output_,call.contextual,call.type,context_);
                 if(i.x!=Kind::Void)put(i.x,i.a,std::move(out),at);
                 break;}
             case R::VMov:v[i.a]=V(i.b);break;
@@ -1125,7 +1238,7 @@ void VirtualMachine::register_value_op(const RegisterCode& c,std::size_t at,Regi
     }
 }
 
-void VirtualMachine::register_list_fallback(const RegisterCode& c,std::size_t at,RegisterValue* r,Value* v){
+void VirtualMachine::register_list_fallback(const RegisterCode& c,std::size_t at,RegisterValue* r,Value* v){HUA_PROFILE_COUNT(vm_list_fallback);
     const Ins& i=c.code[at];
     auto V=[&](std::uint16_t x)->const Value&{return (x&const_tag)?c.value_constants[x&index_mask]:v[x];};
     auto take_val=[&](std::uint8_t f,std::uint16_t x)->Value{if(i.temps&f)return std::move(v[x]);return V(x);};
@@ -1137,7 +1250,7 @@ void VirtualMachine::register_list_fallback(const RegisterCode& c,std::size_t at
         ArgumentLease lease(*this);auto& args=lease.values;args.reserve(1);
         args.push_back(take_val(fb,i.b));popped(args.back(),call.span);
         HUA_PROFILE_COUNT(builtin_calls);
-        auto out=invoke_builtin(*b.info,b.name,args,call.span,output_,call.contextual,call.type,context_);
+        HUA_PROFILE_BUILTIN(b.name);auto out=invoke_builtin(*b.info,b.name,args,call.span,output_,call.contextual,call.type,context_);
         put(Kind::Int,i.a,std::move(out));return;
     }
     const auto& fl=c.fused_lists[i.t];

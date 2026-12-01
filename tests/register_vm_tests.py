@@ -6,10 +6,12 @@ import json, os, pathlib, re, subprocess, sys, tempfile
 hua = pathlib.Path(sys.argv[1]).resolve()
 work = pathlib.Path(tempfile.mkdtemp(prefix='hua-register-vm-', dir=sys.argv[3] if len(sys.argv) > 3 else None))
 checks = 0
-def run(path, frame, extra=()):
+def run(path, frame, extra=(), native_loop=True):
     env = dict(os.environ)
     if frame: env['HUA_NO_REGISTER_VM'] = '1'
     else: env.pop('HUA_NO_REGISTER_VM', None)
+    if native_loop: env.pop('HUA_NO_NATIVE_LOOPS', None)
+    else: env['HUA_NO_NATIVE_LOOPS'] = '1'
     p = subprocess.run([str(hua), 'run', str(path), '--report-budget', *extra], capture_output=True, text=True, encoding='utf-8', env=env, timeout=120)
     budget = [l for l in p.stderr.splitlines() if l.startswith('{"schema":"hua.execution.budget')]
     steps = json.loads(budget[-1])['steps'] if budget else None
@@ -32,12 +34,87 @@ def case(name, source, fast=True, extra=(), archive=False):
     checks += 1
     return a
 
+def compiled_loop_case(name, text, options=(), diagnostic=None):
+    global checks
+    source = work / (name + '.hua')
+    archive = source.with_suffix('.huab')
+    source.write_text(text, encoding='utf-8', newline='\n')
+    subprocess.run([str(hua), 'build', str(source), '-o', str(archive)], check=True,
+                   capture_output=True, timeout=120)
+    expected = run(source, False, options, native_loop=False)
+    for path in (source, archive):
+        assert run(path, False, options) == expected, (name, path, expected)
+        assert run(path, False, options, native_loop=False) == expected, (name,path)
+    if diagnostic:
+        assert expected[0] == 1 and diagnostic in expected[2], (name,expected)
+    else:
+        assert expected[0] == 0, (name,expected)
+    checks += 1
+
+
+compiled_loop_case('native_loop_signed_divisors_and_odd_exit', """fn calculate(seed int) int {
+    var i = 0
+    var total = seed
+    while i < 9001 {
+        if (i & 1) == 0 { total += seed // 3 }
+        else { total += seed % 3 }
+        i += 1
+    }
+    return total
+}
+fn main() { print(calculate(-19),calculate(17)) }
+""")
+compiled_loop_case('native_loop_late_overflow', """fn calculate() int {
+    var i = 0
+    var total = 0
+    while i < 15000 {
+        if i == 6000 { total = 9223372036854775807 }
+        total += 1
+        i += 1
+    }
+    return total
+}
+fn main() { print(calculate()) }
+""", diagnostic='E4002')
+compiled_loop_case('native_loop_exact_default_budget', """fn calculate() int {
+    var i = 0
+    var total = 0
+    while i < 500000 {
+        total += i
+        i += 1
+    }
+    return total
+}
+fn main() { print(calculate()) }
+""", diagnostic='E4099')
+
+
 case('loop', '''fn main() {
     var i = 0
     while i < 1000 { i += 1 }
     print(i)
 }
 ''')
+case('positive_constant_divisor', """fn segment(x int) {
+    print(x//2,x%2,x//3,x%3,x//97,x%97,x//100003,x%100003,
+          x//9223372036854775807,x%9223372036854775807)
+}
+fn main() {
+    segment(-9223372036854775807-1)
+    segment(-9223372036854775807)
+    segment(-100004)
+    segment(-3)
+    segment(-2)
+    segment(-1)
+    segment(0)
+    segment(1)
+    segment(2)
+    segment(3)
+    segment(100004)
+    segment(9223372036854775807)
+}
+""",archive=True)
+
 case('arith_range', '''fn main() {
     var total = 0
     for i in 0..2000 { total = (total + i * 3) % 1000003 }

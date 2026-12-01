@@ -22,6 +22,94 @@ def run_cmd(cmd: list[str], timeout: int = 60) -> subprocess.CompletedProcess[st
 
 POSITIVE_CASES: list[tuple[str, str, bool]] = [
     (
+        "inline_record_and_proven_list_loops",
+        """import std.list as list
+struct Pair { x int
+              y int }
+fn step(p Pair, k int) Pair { return Pair{x:p.x+k,y:p.y-p.x} }
+fn main() {
+    var values = list.from_slice([7,8])
+    var index = 0
+    while index < 4 {
+        unwrap(list.append(values,index))
+        index += 1
+    }
+    index = 0
+    var p = Pair{x:1,y:2}
+    while index < 6 {
+        let value = unwrap(list.get(values,index))
+        unwrap(list.set(values,index,value+10))
+        index += 1
+    }
+    p = step(p,unwrap(list.get(values,0)))
+    print(p.x,p.y,list.snapshot(values))
+}
+""",
+        False,
+    ),
+    (
+        "typed_strings_and_short_storage",
+        """import std.strings as s
+async fn copy_text(value string) string { return value }
+fn main() {
+    let z = "中abcdefghijklmnopqrst"
+    let y = "中abcdefghijklmnopqrs"
+    print(s.len_bytes(z),s.len_bytes(y),s.is_empty(""),s.is_empty(y))
+    print(s.contains(z,"中a"),s.index(z,"a"),s.last_index("中a中a","a"),s.index(z,"!"))
+    print(s.index(z,""),s.last_index(z,""))
+    print(s.trim(" \\t中 \\t"),s.trim_prefix(z,"中"),s.trim_suffix(z,"t"))
+    print(s.trim_prefix(z,"!"),s.trim_suffix(z,"!"))
+    print(s.split(",a,,",","),s.split("中x中","中"),s.split("中a",""),s.split("",","))
+    var a = y
+    let saved = a
+    a += "t"
+    print(a,saved,await copy_text(a),await copy_text(saved))
+}
+""",
+        False,
+    ),
+    (
+        "integer_text_map_keys",
+        """import std.strings as s
+import std.maps as maps
+fn number(x int) int { print(x)
+    return x }
+fn main() {
+    var m = map[string]int{"中42":7,"k-9223372036854775808":9}
+    let key = "中" + s.format_int(number(42),10)
+    print(unwrap(m[key]))
+    let present = "中" + s.format_int(42,10)
+    print(has(m,present),has(m,"中"+s.format_int(43,10)))
+    let missing = "中" + s.format_int(number(43),10)
+    print(maps.get_or(m,missing,number(12)))
+    print(maps.get_or(m,"k"+s.format_int(-9223372036854775807-1,10),number(13)))
+    let saved = "中"+s.format_int(42,10)
+    print(saved,unwrap(m[saved]))
+    print(m["中"+s.format_int(1,10)])
+}
+""",
+        False,
+    ),
+    (
+        "format_int_all_bases",
+        """import std.strings as strings
+fn traced(value int) int {
+    print(value)
+    return value
+}
+fn main() {
+    let least = -9223372036854775807 - 1
+    let greatest = 9223372036854775807
+    for base in 2..=36 {
+        print(strings.format_int(least, base), strings.format_int(greatest, base),
+              strings.format_int(-5, base), strings.format_int(0, base))
+    }
+    print(strings.format_int(traced(255), traced(16)))
+}
+""",
+        False,
+    ),
+    (
         "scalar_bitwise_shift_pow",
         """fn rec_sum(n int) int {
     if n <= 0 { return 0 }
@@ -190,6 +278,37 @@ fn main() {
 
 
 NEGATIVE_RUNTIME_CASES: list[tuple[str, str, str]] = [
+    ("guarded_list_short_fallback", """import std.list as list
+fn main() {
+    var values = list.from_slice([77])
+    var index = 0
+    while index < 2 {
+        let value = unwrap(list.get(values,index))
+        index += 1
+    }
+}
+""", "E4009"),
+    ("guarded_list_negative_fallback", """import std.list as list
+fn main() {
+    var values = list.from_slice([77,88])
+    var index = -1
+    while index < 2 {
+        unwrap(list.set(values,index,1))
+        index += 1
+    }
+}
+""", "E4009"),
+    ("inlined_leaf_overflow", """struct Pair { x int
+              y int }
+fn step(p Pair, k int) Pair { return Pair{x:p.x+k,y:p.y} }
+fn main() { print(step(Pair{x:9223372036854775807,y:0},1).x) }
+""", "E4002"),
+    *[
+        (f"format_int_base_{base}",
+         f"import std.strings as strings\nfn main() {{ print(strings.format_int(1, {base})) }}\n",
+         "E4003")
+        for base in (1, 37, 4294967306)
+    ],
     ("shl_overflow", "fn main() { let x = 1 << 63\n print(x) }\n", "E4002"),
     ("shl_bad_count_hi", "fn main() { let x = 1 << 64\n print(x) }\n", "E4005"),
     ("shl_bad_count_neg", "fn main() { let x = 1 << (-1)\n print(x) }\n", "E4005"),

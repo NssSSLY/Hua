@@ -101,20 +101,26 @@ pub fn keys(sdk string, entry string, generator string, headers string, clang st
     let host_path = path.join([sdk,"bin/hua.exe"])?
     let driver_path = path.join([sdk,"lib/compiler/release.huab"])?
     if scalar != "" {
-        let output = snapshot([host_path,"--release-sdk-inputs-v2",linker,
+        let arguments = [host_path,"--release-sdk-digests-v2",linker,
             "f:"+host_path,"f:"+driver_path,bin,headers,path.join([tool,"include"])?,
             path.join([tool,"lib/clang/23/include"])?,path.join([tool,"x86_64-w64-mingw32/include"])?,
             path.join([tool,"x86_64-w64-mingw32/usr/include"])?,"|",
             "f:"+linker,"f:"+semantics,"f:"+frontend,"f:"+scalar,
             path.join([tool,"x86_64-w64-mingw32/lib"])?,path.join([tool,"x86_64-w64-mingw32/mingw/lib"])?,
-            path.join([tool,"lib"])?,"|","f:"+generator],started)
+            path.join([tool,"lib"])?,"|","f:"+generator]
+        let output = snapshot(arguments,started)
         if is_ok(output) {
-            # Capture APIs normalize line endings differently across hosts.
-            let parts = strings.split(strings.replace(bytes.to_text(unwrap(output))?,"\r\n","\n"),"\n|\n")
+            let parts = strings.split(strings.trim(bytes.to_text(unwrap(output))?),"\n")
             if len(parts) != 3 { return err("invalid SDK fingerprint partitions") }
-            let compile = encode_key([flags,headers,hash_text(parts[0])])?
-            let link = encode_key([compile,hash_text(parts[1])])?
-            return ok(Keys{compile:compile,link:link,build:encode_key([link,entry,hash_text(parts[2])])?})
+            let compiler = strings.trim(parts[0])
+            let libraries = strings.trim(parts[1])
+            let tools = strings.trim(parts[2])
+            if !valid_digest(compiler) || !valid_digest(libraries) || !valid_digest(tools) {
+                return err("invalid SDK fingerprint digest")
+            }
+            let compile = encode_key(["sdk-digests-v2",flags,headers,compiler])?
+            let link = encode_key([compile,libraries])?
+            return ok(Keys{compile:compile,link:link,build:encode_key([link,entry,tools])?})
         }
     }
     let driver = file_hash(driver_path)?

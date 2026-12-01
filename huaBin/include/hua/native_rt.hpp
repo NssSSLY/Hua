@@ -240,25 +240,91 @@ struct StrRep:Pooled {
     StrRep(std::uint32_t count, std::string value);
 };
 class Str {
-    StrRep* p_;
-    static StrRep* empty_rep(){static StrRep e(StrRep::immortal,{});return &e;}
-    static void retain(StrRep* p) { if (p && p->rc != StrRep::immortal) ++p->rc; }
-    void drop() { if (p_ && p_->rc != StrRep::immortal && --p_->rc == 0) delete p_; }
 public:
-    Str():p_(empty_rep()){}
-    explicit Str(std::string text):p_(new StrRep{1,std::move(text)}){}
-    explicit Str(StrRep* literal):p_(literal){retain(p_);}
-    Str(const Str& o):p_(o.p_){retain(p_);}
-    Str(Str&& o)noexcept:p_(o.p_){o.p_=nullptr;}
-    Str& operator=(const Str& o){if(p_!=o.p_){retain(o.p_);drop();p_=o.p_;}return *this;}
-    Str& operator=(Str&& o)noexcept{if(this!=&o){drop();p_=o.p_;o.p_=nullptr;}return *this;}
-    ~Str(){drop();}
-    const std::string& text()const{return p_->text;}
-    bool operator==(const Str& o)const{return p_==o.p_||p_->text==o.p_->text;}
-    bool append_if_unique(const Str& suffix){
-        if(p_->rc!=1)return false;
-        p_->text.append(suffix.text());
-        p_->hash=0;
+    static constexpr std::size_t inline_limit = 22;
+private:
+    static constexpr unsigned char shared = 0xff;
+    alignas(StrRep*) std::array<char, 24> bytes_{};
+
+    unsigned char tag() const { return static_cast<unsigned char>(bytes_.back()); }
+    StrRep* rep() const {
+        StrRep* p;
+        std::memcpy(&p, bytes_.data(), sizeof p);
+        return p;
+    }
+    void attach(StrRep* p) {
+        std::memcpy(bytes_.data(), &p, sizeof p);
+        bytes_.back() = static_cast<char>(shared);
+    }
+    void set_inline(std::string_view text) {
+        if (!text.empty()) std::memmove(bytes_.data(), text.data(), text.size());
+        bytes_[text.size()] = '\0';
+        bytes_.back() = static_cast<char>(text.size());
+    }
+    void retain() const {
+        if (tag() != shared) return;
+        auto* p = rep();
+        if (p->rc != StrRep::immortal) ++p->rc;
+    }
+    void drop() const {
+        if (tag() != shared) return;
+        auto* p = rep();
+        if (p->rc != StrRep::immortal && --p->rc == 0) delete p;
+    }
+public:
+    Str() = default;
+    explicit Str(const char* text) : Str(std::string_view(text)) {}
+    explicit Str(std::string_view text) {
+        if (text.size() <= inline_limit) set_inline(text);
+        else attach(new StrRep{1, std::string(text)});
+    }
+    explicit Str(std::string&& text) {
+        if (text.size() <= inline_limit) set_inline(text);
+        else attach(new StrRep{1, std::move(text)});
+    }
+    explicit Str(StrRep* literal) {
+        if (literal->text.size() <= inline_limit) set_inline(literal->text);
+        else { attach(literal); retain(); }
+    }
+    Str(const Str& other) : bytes_(other.bytes_) { retain(); }
+    Str(Str&& other) noexcept : bytes_(other.bytes_) { other.set_inline({}); }
+    Str& operator=(const Str& other) {
+        if (this != &other) {
+            Str copy(other);
+            bytes_.swap(copy.bytes_);
+        }
+        return *this;
+    }
+    Str& operator=(Str&& other) noexcept {
+        if (this != &other) {
+            drop();
+            bytes_ = other.bytes_;
+            other.set_inline({});
+        }
+        return *this;
+    }
+    ~Str() { drop(); }
+
+    std::string_view text() const {
+        if (tag() == shared) return rep()->text;
+        return {bytes_.data(), tag()};
+    }
+    bool operator==(const Str& other) const { return text() == other.text(); }
+    bool operator<(const Str& other) const { return text() < other.text(); }
+    bool append_if_unique(const Str& suffix) {
+        const auto tail = suffix.text();
+        if (tag() != shared) {
+            const auto length = tag();
+            if (length + tail.size() > inline_limit) return false;
+            if (!tail.empty()) std::memmove(bytes_.data() + length, tail.data(), tail.size());
+            bytes_[length + tail.size()] = '\0';
+            bytes_.back() = static_cast<char>(length + tail.size());
+            return true;
+        }
+        auto* p = rep();
+        if (p->rc != 1) return false;
+        p->text.append(tail);
+        p->hash = 0;
         return true;
     }
     static std::uint64_t hash_text(std::string_view text){
@@ -267,13 +333,14 @@ public:
         for(unsigned char c:text){h^=c;h*=0x100000001b3ULL;}
         return h?h:1;
     }
-    std::uint64_t hash()const{
-        if(p_->rc==StrRep::immortal)return p_->hash;
-        if(!p_->hash)p_->hash=hash_text(p_->text);
-        return p_->hash;
+    std::uint64_t hash() const {
+        if (tag() != shared) return hash_text(text());
+        auto* p = rep();
+        if (!p->hash) p->hash = hash_text(p->text);
+        return p->hash;
     }
-    bool operator<(const Str& o)const{return p_->text<o.p_->text;}
 };
+static_assert(sizeof(Str) == 24);
 inline StrRep::StrRep(std::uint32_t count, std::string value)
     : rc(count), text(std::move(value)), hash(count == immortal ? Str::hash_text(text) : 0) {}
 
@@ -810,7 +877,7 @@ inline Value to_value(const Value& value){return value;}
 inline Value to_value(I v){return Value(v);}
 inline Value to_value(F v){return Value(v);}
 inline Value to_value(bool v){return Value(v);}
-inline Value to_value(const Str& v){return Value(v.text());}
+inline Value to_value(const Str& v){return Value(std::string(v.text()));}
 inline Value to_value(Unit){return Value{};}
 inline Value to_value(const TaskHandle& task) { return task.value; }
 template<class T> inline Value to_value(const Task<T>& task) { return task.value; }
@@ -858,7 +925,7 @@ template<class T> Value to_value(const List<T>& v){
 }
 inline hua::MapKey map_key(bool k){return hua::MapKey(k);}
 inline hua::MapKey map_key(I k){return hua::MapKey(k);}
-inline hua::MapKey map_key(const Str& k){return hua::MapKey(k.text());}
+inline hua::MapKey map_key(const Str& k){return hua::MapKey(std::string(k.text()));}
 template<class K,class V> Value to_value(const Map<K,V>& v){
     auto data=hua::managed<hua::MapData>();data->key_type=TypeName<K>::get();data->item_type=TypeName<V>::get();
     for(const auto& [k,x]:v.data->items)data->entries.emplace(map_key(k),to_value(x));
@@ -1557,13 +1624,25 @@ template<class T> Result<I,Str> list_append(const List<T>& l,T v,const SourceSpa
 // std.strings.split with a non-empty delimiter; the empty one (per character) and the item
 // limit go through the VM's implementation.
 inline Slice<Str> split(const Str& text,const Str& delimiter,const SourceSpan& s){
-    const auto& a=text.text();const auto& d=delimiter.text();
-    if(d.empty())[[unlikely]]return from_value<Slice<Str>>(call_builtin("$std$strings$split",s,{to_value(text),to_value(delimiter)},{false,false},"[]string"));
-    std::vector<Str> out;std::size_t at=0;
-    for(;;){auto next=a.find(d,at);out.emplace_back(a.substr(at,next==std::string::npos?next:next-at));
-        if(out.size()>1000000)[[unlikely]]return from_value<Slice<Str>>(call_builtin("$std$strings$split",s,{to_value(text),to_value(delimiter)},{false,false},"[]string"));
-        if(next==std::string::npos)break;at=next+d.size();}
-    return Slice<Str>::of(std::move(out));}
+    const auto input=text.text();
+    const auto separator=delimiter.text();
+    if(input.size()>16*1024*1024)
+        fail(s,"standard library text exceeds 16 MiB","E4099");
+    if(separator.empty())
+        return from_value<Slice<Str>>(call_builtin("$std$strings$split",s,{to_value(text),to_value(delimiter)},{false,false},"[]string"));
+    const bool single_byte=separator.size()==1;
+    std::vector<Str> parts;
+    if(single_byte && input.size()<=64)
+        parts.reserve(1+static_cast<std::size_t>(std::count(input.begin(),input.end(),separator.front())));
+    for(std::size_t start=0;;){
+        const auto next=single_byte ? input.find(separator.front(),start) : input.find(separator,start);
+        if(parts.size()==1000000) fail(s,"split item limit exceeded","E4099");
+        parts.emplace_back(input.substr(start,next==std::string_view::npos ? next : next-start));
+        if(next==std::string_view::npos)break;
+        start=next+separator.size();
+    }
+    return Slice<Str>::of(std::move(parts));
+}
 inline bool starts_with(const Str& s,const Str& p){return s.text().size()>=p.text().size()&&std::memcmp(s.text().data(),p.text().data(),p.text().size())==0;}
 inline bool ends_with(const Str& s,const Str& p){return s.text().size()>=p.text().size()&&std::memcmp(s.text().data()+s.text().size()-p.text().size(),p.text().data(),p.text().size())==0;}
 

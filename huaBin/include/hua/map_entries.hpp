@@ -28,26 +28,41 @@ private:
     mutable Node* max_{}; // greatest key while sorted_ (the last live node)
     static constexpr std::uint32_t deleted=0xffffffffu;
     static std::uint64_t mix(std::uint64_t x){x^=x>>33;x*=0xff51afd7ed558ccdULL;x^=x>>33;x*=0xc4ceb9fe1a85ec53ULL;x^=x>>33;return x;}
+    static std::uint64_t hash_text(std::string_view s){
+        std::uint64_t h=0xcbf29ce484222325ULL^s.size();
+        const auto* bytes=reinterpret_cast<const unsigned char*>(s.data());
+        std::size_t n=s.size();
+        while(n>=8){
+            std::uint64_t word;
+            std::memcpy(&word,bytes,8);
+            h=(h^mix(word))*0x100000001b3ULL;
+            bytes+=8;n-=8;
+        }
+        std::uint64_t tail=0;
+        if(n)std::memcpy(&tail,bytes,n);
+        return mix(h^tail^(static_cast<std::uint64_t>(n)<<56));
+    }
     static std::uint64_t hash_of(const MapKey& k){
         switch(k.index()){
         case 0:return mix(hua::get<0>(k)?0x9e3779b97f4a7c15ULL:0x6a09e667f3bcc909ULL);
         case 1:return mix(static_cast<std::uint64_t>(hua::get<1>(k))+0x243f6a8885a308d3ULL);
-        default:{const auto& s=hua::get<2>(k);std::uint64_t h=0xcbf29ce484222325ULL^s.size();
-            const auto* p=reinterpret_cast<const unsigned char*>(s.data());std::size_t n=s.size();
-            while(n>=8){std::uint64_t w;std::memcpy(&w,p,8);h=(h^mix(w))*0x100000001b3ULL;p+=8;n-=8;}
-            std::uint64_t w=0;std::memcpy(&w,p,n);return mix(h^w^(static_cast<std::uint64_t>(n)<<56));}
+        default:return hash_text(hua::get<2>(k));
         }
     }
     // Index slot holding `k`, or the slot where it would be inserted (first deleted or empty).
-    std::size_t probe(const MapKey& k,std::uint64_t h,bool& found)const{
+    template<class Match>
+    std::size_t probe_if(std::uint64_t h,bool& found,Match matches)const{
         const std::size_t mask=index_.size()-1;std::size_t i=h&mask,first_free=static_cast<std::size_t>(-1);
         for(;;i=(i+1)&mask){
             auto slot=index_[i];
             if(!slot){found=false;return first_free!=static_cast<std::size_t>(-1)?first_free:i;}
             if(slot==deleted){if(first_free==static_cast<std::size_t>(-1))first_free=i;continue;}
             const Node* n=order_[slot-1];
-            if(n->hash==h&&n->kv.first==k){found=true;return i;}
+            if(n->hash==h&&matches(n->kv.first)){found=true;return i;}
         }
+    }
+    std::size_t probe(const MapKey& k,std::uint64_t h,bool& found)const{
+        return probe_if(h,found,[&](const MapKey& stored){return stored==k;});
     }
     // Compaction moves positions, so only erase (never insert) asks for it: an insert
     // during iteration keeps the iterator's position meaningful.
@@ -108,6 +123,15 @@ public:
     const_iterator end()const{return {this,order_.size()};}
     iterator find(const MapKey& k){if(!live_)return end();bool f;auto i=probe(k,hash_of(k),f);return f?iterator{this,index_[i]-1u}:end();}
     const_iterator find(const MapKey& k)const{if(!live_)return end();bool f;auto i=probe(k,hash_of(k),f);return f?const_iterator{this,index_[i]-1u}:end();}
+    iterator find_text(std::string_view text){
+        if(!live_)return end();
+        bool found;
+        auto slot=probe_if(hash_text(text),found,[&](const MapKey& stored){
+            const auto* key=hua::get_if<std::string>(&stored);
+            return key&&*key==text;
+        });
+        return found?iterator{this,index_[slot]-1u}:end();
+    }
     bool contains(const MapKey& k)const{return find(k)!=end();}
     template<class V> std::pair<iterator,bool> emplace(MapKey k,V&& v){
         reserve_one();const auto h=hash_of(k);bool f;auto i=probe(k,h,f);
