@@ -1,5 +1,17 @@
 # Hua自举性能项目记忆索引
 
+## Step 3：方法级 x86_64 编译、`.pclntab` 与 `.huac` 持久化编译缓存（2026-12-02）
+
+冻结 96B `MethodVmCtx` 与重定位符号表，在 `X64Emitter` 补齐 `call_rel32`/`mov_imm64_reloc`/`PcLnEntry`/`publish_relocated`，实现方法级 x86_64 编译器（`method_jit.{hpp,cpp}`）与 64B 头 `.huac` 持久化编译缓存（`huac.{hpp,cpp}`，Tier 1 直接原生 + Tier 2 多模块字节码缓存）并接入 `hua run`。10 模块 250 函数 `.hua` 冷启动 `39.489 → 9.455 ms`（`4.18×`，进程内 `< 1 ms`），`fib(32)` `110.899 → 21.766 ms`（`5.09×`），完整 16 模块 `C3` 自举墙钟由 `83.932 s` 再降至 `77.695 s`（`-7.4%`，较 Step 1 累计 `-34.3%`，`d1ccd905...`，`868,695,635` 步）。`huac_cache_tests.py`（8/8）、`register_vm_tests.py`（55/55）、`concurrency_tests.py`（69/416）全过。[验收记录](runs/2026-12-02-inproc-x64-step3-huac-cache.md)
+
+## Step 2：`HuaMapHeader` / `HuaStr` / `HuaBufHeader` 快路径与 `MapEntries` 扁平存储（2026-12-01）
+
+冻结 24B SSO `HuaStr`、48B `HuaMapHeader`、32B `HuaBufHeader` 与 10 项零装箱 `extern "C"` 帮手，在 `MapEntries` 实现 `FlatIntSlot`/`FlatStrSlot`（透明物化 + GC 跳过），并在 `X64Emitter` 接入符号串消除、Map 读写与 Buffer 写入热循环。`map_str_50k` 达 `12.29 ms`（`1.12×` C++，`3.44×` 提速），`map_int_100k` `3.50×` 提速，`buf_str_100k` `3.60×` 提速（写入循环 `13.6×`），完整 16 模块 `C3` 自举墙钟由 `118.21 s` 降至 `83.93 s`（`-29.0%`）。55 组差分、7 项定向回归与 `huaBin` SDK 回归全过。[验收记录](runs/2026-12-01-inproc-x64-step2-map-str.md)
+
+## Step 0 + Step 1：稳定 `List<int>` ABI 与进程内轻量 `X64Emitter` 替换 Wasmtime（2026-12-01）
+
+冻结 48B `HuaListI64Header` / 40B `NativeVmCtx` 与 `hua_rt_list_i64_grow`，以零依赖严格 W^X `CodeArena` + `X64Emitter` 彻底替换 `register_native.hpp` 的 Wasmtime 路径并打通多段循环与 `List<int>` 零装箱热循环。同机预热对照 C++ `-O2`：`int_loop_5M` `0.99×/1.01×`、`point_mod_2M` `1.05×/1.04×`、`list_vec_300k` `1.50 ms`（`0.66×` C++，较 Wasmtime 提速 `10.4×`）。51 组差分、5 项定向回归、完整 16 模块 `C3`（`d1ccd905...`，`868,695,635` 步）及 `huaBin` SDK 回归全过。[验收记录](runs/2026-12-01-inproc-x64-step0-step1.md)
+
 ## 进程内轻量 x86_64 发射器、宿主容器稳定 ABI 与 `.huac` 持久化缓存方案（2026-12-01，设计稿）
 
 规划 Step 0（冻结 `HuaListI64Header`/`HuaStr`/`HuaMapHeader` 稳定 C ABI 边界）→ Step 1（进程内 `X64Emitter` + `CodeArena` 替换 Wasmtime 并打通 `List<int>` 热循环）→ Step 2（`Map`/`Str` 稳态 ≤ 1.20× C++）→ Step 3（方法级/全模块 LIR + `.pclntab` + `.huac` 持久化缓存，并与脱离 C++ 阶段 2 合一）。[详细方案](designs/2026-12-01-inproc-x64-and-huac-cache-plan.md)

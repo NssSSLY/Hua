@@ -24,6 +24,7 @@
 // Errors are located at the failing instruction and gain one "called from" per register
 // frame, as frame VM traces do. Budget steps count register instructions (D4).
 #include "hua/vm.hpp"
+#include "hua/method_jit.hpp"
 #include "register_native.hpp"
 #include "hua/runtime.hpp"
 #include "hua/tasks.hpp"
@@ -129,9 +130,17 @@ struct VirtualMachine::RegisterCode {
     std::vector<Binding*> globals;
     std::vector<std::string> types; // declared local types used by VStore
     mutable std::vector<std::unique_ptr<AccessCache>> caches;
-    std::size_t native_back_edge{};
-    mutable unsigned native_loop_entries{};
-    mutable std::unique_ptr<register_native::ScalarLoop> native_loop;
+    struct NativeLoopSlot {
+        std::size_t back_edge{};
+        std::size_t header{};
+        mutable bool return_mode{false};
+        mutable unsigned entries{};
+        mutable bool failed{false};
+        mutable std::unique_ptr<register_native::ScalarLoop> compiled;
+    };
+    std::vector<NativeLoopSlot> native_loops;
+    mutable bool method_jit_attempted{false};
+    mutable std::optional<LoadedMethodImage> method_jit;
     const SourceSpan& span(std::size_t pc) const {return origin[pc]->span;}
     AccessCache& cache(std::size_t pc) const {auto& c=caches[pc];if(!c)c=std::make_unique<AccessCache>();return *c;}
 };
@@ -184,34 +193,86 @@ bool native_candidate_op(const Ins& instruction) {
     if (native_op(instruction).has_value()) return true;
     switch (instruction.op) {
     case R::IterNext: return instruction.x != Kind::Bool;
+    case R::ListLen:
+    case R::ListGetI:
+    case R::ListSetI:
+    case R::ListAppendI:
     case R::PlainMakeStruct:
     case R::PlainInitField:
     case R::PlainBind:
     case R::PlainField:
     case R::VMov:
     case R::VLoad:
+    case R::VBind:
     case R::VStore:
+    case R::VBinary:
+    case R::VIndex:
+    case R::VCheckIndex:
+    case R::VLocateIndex:
+    case R::VStoreLocation:
     case R::VCheck:
     case R::Call:
+    case R::CallBuiltin:
         return true;
     default:
         return false;
     }
 }
 
-std::size_t native_back_edge(const std::vector<Ins>& instructions, unsigned constant_base) {
-    if (instructions.size() > 256 || constant_base > 48 || instructions.empty() || instructions.back().op != R::Return) return 0;
-    if (instructions.back().x != Kind::Int && instructions.back().x != Kind::Bool) return 0;
-    std::size_t back_edge = 0;
+template <class Slot>
+void find_native_loops(const std::vector<Ins>& instructions, unsigned constant_base,
+                       std::vector<Slot>& slots) {
+    if (instructions.size() > 512 || constant_base > 48 || instructions.empty()) return;
+    std::vector<std::pair<std::size_t, std::size_t>> back_edges; // (header, back_edge)
     for (std::size_t pc = 0; pc < instructions.size(); ++pc) {
         const auto& instruction = instructions[pc];
-        if (instruction.op != R::Jump || instruction.t >= pc) continue;
-        if (back_edge) return 0;
-        back_edge = pc;
+        if (instruction.op == R::Jump && instruction.t < pc) {
+            back_edges.emplace_back(instruction.t, pc);
+        }
     }
-    if (back_edge && std::all_of(instructions.begin() + instructions[back_edge].t, instructions.end(),
-                                 [](const Ins& instruction) { return native_candidate_op(instruction); })) return back_edge;
-    return 0;
+    if (back_edges.empty()) return;
+    for (std::size_t idx = 0; idx < back_edges.size(); ++idx) {
+        const auto [header, back_edge] = back_edges[idx];
+        // Compile innermost loops: skip only if another loop is nested inside or partially overlaps [header .. back_edge].
+        bool has_inner_or_partial = false;
+        for (std::size_t j = 0; j < back_edges.size(); ++j) {
+            if (j == idx) continue;
+            const auto [oh, ob] = back_edges[j];
+            if (ob < header || oh > back_edge) continue; // disjoint
+            if (oh < header && ob > back_edge) continue; // strictly enclosing outer loop: inner loop is fine
+            has_inner_or_partial = true;
+            break;
+        }
+        if (has_inner_or_partial) continue;
+        // Every op inside [header .. back_edge] must be supported, and no branch may escape beyond back_edge + 1.
+        bool ok = true;
+        for (std::size_t pc = header; pc <= back_edge; ++pc) {
+            const auto& ins = instructions[pc];
+            if (!native_candidate_op(ins)) { ok = false; break; }
+            if (ins.op == R::Jump || ins.op == R::JumpFalse || ins.op == R::JumpTrue || ins.op == R::IterNext) {
+                if (pc != back_edge && (ins.t <= pc || ins.t > back_edge + 1)) { ok = false; break; }
+            }
+        }
+        if (!ok) continue;
+        // Check if [back_edge + 1 .. end) is a clean scalar suffix ending in R::Return (Int/Bool).
+        bool return_mode = false;
+        if (idx + 1 == back_edges.size() && back_edge + 1 < instructions.size() &&
+            instructions.back().op == R::Return &&
+            (instructions.back().x == Kind::Int || instructions.back().x == Kind::Bool)) {
+            return_mode = true;
+            for (std::size_t pc = back_edge + 1; pc < instructions.size(); ++pc) {
+                const auto& ins = instructions[pc];
+                if (!native_candidate_op(ins) || ins.op == R::IterNext) { return_mode = false; break; }
+                if ((ins.op == R::Jump || ins.op == R::JumpFalse || ins.op == R::JumpTrue) &&
+                    (ins.t <= pc || ins.t >= instructions.size())) { return_mode = false; break; }
+            }
+        }
+        Slot slot;
+        slot.back_edge = back_edge;
+        slot.header = header;
+        slot.return_mode = return_mode;
+        slots.push_back(std::move(slot));
+    }
 }
 
 template <class RegisterCode>
@@ -220,7 +281,77 @@ struct NativeLoopLowerer {
     std::vector<register_native::Instruction> out;
     std::vector<std::int64_t> constants;
     std::vector<register_native::PlainInput> plain_inputs;
+    std::vector<register_native::ListInput> list_inputs;
+    std::vector<register_native::MapInput> map_inputs;
+    std::vector<register_native::BufInput> buf_inputs;
+    std::vector<register_native::StrInput> str_inputs;
+    std::vector<int> list_slot_of;
+    std::vector<int> map_slot_of;
+    std::vector<int> buf_slot_of;
     std::vector<register_native::RangeGuard> range_guards;
+
+    struct SymStr {
+        bool valid{false};
+        int str_slot{-1};
+        unsigned num_reg{0};
+        bool has_num{false};
+    };
+    struct PendingLoc {
+        bool valid{false};
+        int map_slot{-1};
+        bool is_int_key{false};
+        unsigned key_reg{0};
+        int prefix_slot{-1};
+    };
+    std::vector<SymStr> sym_strs;
+    std::vector<PendingLoc> pending_locs;
+    std::vector<PendingLoc> pending_gets;
+    std::vector<bool> v_discard_ok;
+    std::vector<std::optional<std::int64_t>> known_const_s;
+    std::vector<int> vload_src_map;
+
+    int add_const_str(std::string_view lit) {
+        for (std::size_t k = 0; k < str_inputs.size(); ++k)
+            if (str_inputs[k].is_const && str_inputs[k].literal == lit) return static_cast<int>(k);
+        str_inputs.push_back({true, 0, std::string(lit)});
+        return static_cast<int>(str_inputs.size() - 1);
+    }
+    int add_var_str(unsigned root_vreg) {
+        for (std::size_t k = 0; k < str_inputs.size(); ++k)
+            if (!str_inputs[k].is_const && str_inputs[k].value_reg == root_vreg) return static_cast<int>(k);
+        str_inputs.push_back({false, root_vreg, {}});
+        return static_cast<int>(str_inputs.size() - 1);
+    }
+    int add_map(unsigned root_vreg, std::uint8_t key_kind, bool written) {
+        for (std::size_t k = 0; k < map_inputs.size(); ++k) {
+            if (map_inputs[k].value_reg == root_vreg) {
+                if (map_inputs[k].key_kind != key_kind) return -1;
+                if (written) map_inputs[k].written = true;
+                return static_cast<int>(k);
+            }
+        }
+        map_inputs.push_back({root_vreg, key_kind, written});
+        return static_cast<int>(map_inputs.size() - 1);
+    }
+    int add_buf(unsigned root_vreg, bool written) {
+        for (std::size_t k = 0; k < buf_inputs.size(); ++k) {
+            if (buf_inputs[k].value_reg == root_vreg) {
+                if (written) buf_inputs[k].written = true;
+                return static_cast<int>(k);
+            }
+        }
+        buf_inputs.push_back({root_vreg, written});
+        return static_cast<int>(buf_inputs.size() - 1);
+    }
+    int resolve_handle(unsigned vreg) const {
+        unsigned cur = vreg;
+        for (int hops = 0; hops < 8; ++hops) {
+            if (cur >= vload_src_map.size()) return -1;
+            if (vload_src_map[cur] < 0) return static_cast<int>(cur);
+            cur = static_cast<unsigned>(vload_src_map[cur]);
+        }
+        return -1;
+    }
     unsigned orig_scalar_count{};
     unsigned param_count{};
     unsigned next_reg{};
@@ -426,6 +557,17 @@ struct NativeLoopLowerer {
                           std::vector<const RegisterCode*>& active,
                           unsigned depth) {
         if (const auto nop = native_op(i)) {
+            if (depth == 0 && !known_const_s.empty()) {
+                if (!branch(*nop) && *nop != NativeOp::Return && i.a < known_const_s.size()) {
+                    if (*nop == NativeOp::Move && i.b >= fn.constant_base) {
+                        known_const_s[i.a] = std::bit_cast<std::int64_t>(fn.constants[i.b - fn.constant_base]);
+                    } else if (*nop == NativeOp::Move && i.b < known_const_s.size()) {
+                        known_const_s[i.a] = known_const_s[i.b];
+                    } else {
+                        known_const_s[i.a].reset();
+                    }
+                }
+            }
             if (branch(*nop)) {
                 fixups.emplace_back(out.size(), i.t);
                 out.push_back({*nop, *nop == NativeOp::Jump ? 0u : map_s(i.a), 0, 0, 0, 1});
@@ -439,6 +581,26 @@ struct NativeLoopLowerer {
             return true;
         }
         switch (i.op) {
+        case R::ListLen: {
+            if (depth != 0 || (i.b & const_tag) || i.b >= list_slot_of.size() || list_slot_of[i.b] < 0) return false;
+            out.push_back({NativeOp::ListLen, map_s(i.a), static_cast<unsigned>(list_slot_of[i.b]), 0, 0, 1});
+            return true;
+        }
+        case R::ListGetI: {
+            if (depth != 0 || (i.b & const_tag) || i.b >= list_slot_of.size() || list_slot_of[i.b] < 0) return false;
+            out.push_back({NativeOp::ListGet, map_s(i.a), static_cast<unsigned>(list_slot_of[i.b]), map_s(i.c), 0, 1});
+            return true;
+        }
+        case R::ListSetI: {
+            if (depth != 0 || (i.b & const_tag) || i.b >= list_slot_of.size() || list_slot_of[i.b] < 0) return false;
+            out.push_back({NativeOp::ListSet, map_s(i.a), static_cast<unsigned>(list_slot_of[i.b]), map_s(i.c), 0, 1, map_s(i.d)});
+            return true;
+        }
+        case R::ListAppendI: {
+            if (depth != 0 || (i.b & const_tag) || i.b >= list_slot_of.size() || list_slot_of[i.b] < 0) return false;
+            out.push_back({NativeOp::ListAppend, map_s(i.a), static_cast<unsigned>(list_slot_of[i.b]), map_s(i.c), 0, 1});
+            return true;
+        }
         case R::PlainMakeStruct: {
             if ((i.a & const_tag) || i.a >= v_slots.size() || !v_slots[i.a].layout) return false;
             const auto& slot = v_slots[i.a];
@@ -471,6 +633,27 @@ struct NativeLoopLowerer {
         case R::PlainBind:
         case R::VMov:
         case R::VLoad: {
+            if (depth == 0 && (i.op == R::VLoad || i.op == R::VMov)) {
+                if (!(i.a & const_tag) && i.a < sym_strs.size()) {
+                    if (i.b & const_tag) {
+                        const auto& cv = fn.value_constants[i.b & index_mask];
+                        if (const auto* s = hua::string_data(&cv.data)) {
+                            sym_strs[i.a] = {true, add_const_str(*s), 0, false};
+                            out.push_back({NativeOp::Nop, 0, 0, 0, 0, 1});
+                            return true;
+                        }
+                    } else if (i.b < sym_strs.size() && sym_strs[i.b].valid) {
+                        sym_strs[i.a] = sym_strs[i.b];
+                        out.push_back({NativeOp::Nop, 0, 0, 0, 0, 1});
+                        return true;
+                    } else if (i.b < list_slot_of.size() && !v_slots[i.a].layout &&
+                               ((list_slot_of[i.a] >= 0 && list_slot_of[i.a] == list_slot_of[i.b]) ||
+                                (i.a < vload_src_map.size() && vload_src_map[i.a] == static_cast<int>(i.b)))) {
+                        out.push_back({NativeOp::Nop, 0, 0, 0, 0, 1});
+                        return true;
+                    }
+                }
+            }
             if ((i.a & const_tag) || (i.b & const_tag) || i.a >= v_slots.size() || i.b >= v_slots.size()) return false;
             if (i.op == R::PlainBind) {
                 const auto& op = *fn.origin[&i - fn.code.data()];
@@ -488,7 +671,231 @@ struct NativeLoopLowerer {
             if (!v_slots[i.b].layout || v_slots[i.b].layout->name != fn.types[type_idx - 1]) return false;
             return emit_plain_copy(v_slots[i.a], v_slots[i.b], 1);
         }
+        case R::VBind: {
+            if (depth == 0 && i.x == Kind::Any) {
+                const Kind sk = static_cast<Kind>((i.t >> 8) & 0xf);
+                const auto& op = *fn.origin[&i - fn.code.data()];
+                if (sk == Kind::Any && !(i.a & const_tag) && !(i.b & const_tag) &&
+                    i.a < sym_strs.size() && i.b < sym_strs.size() && sym_strs[i.b].valid &&
+                    (op.type.empty() || op.type == "string")) {
+                    sym_strs[i.a] = sym_strs[i.b];
+                    out.push_back({NativeOp::Nop, 0, 0, 0, 0, 1});
+                    return true;
+                }
+            }
+            return false;
+        }
+        case R::VBinary: {
+            if (depth == 0) {
+                const auto& op = *fn.origin[&i - fn.code.data()];
+                const Kind lk = static_cast<Kind>((i.t >> 24) & 0xf);
+                const Kind rk = static_cast<Kind>((i.t >> 20) & 0xf);
+                if (op.text == "+" && lk == Kind::Any && rk == Kind::Any &&
+                    !(i.a & const_tag) && i.a < sym_strs.size()) {
+                    // Support: const_str + SymStr{"", num_reg} -> SymStr{const_str, num_reg}
+                    std::optional<int> prefix_slot;
+                    if (i.b & const_tag) {
+                        const auto& cv = fn.value_constants[i.b & index_mask];
+                        if (const auto* s = hua::string_data(&cv.data)) prefix_slot = add_const_str(*s);
+                    } else if (i.b < sym_strs.size() && sym_strs[i.b].valid && !sym_strs[i.b].has_num) {
+                        prefix_slot = sym_strs[i.b].str_slot;
+                    }
+                    if (prefix_slot && !(i.c & const_tag) && i.c < sym_strs.size() &&
+                        sym_strs[i.c].valid && sym_strs[i.c].has_num && sym_strs[i.c].str_slot < 0) {
+                        sym_strs[i.a] = {true, *prefix_slot, sym_strs[i.c].num_reg, true};
+                        out.push_back({NativeOp::Nop, 0, 0, 0, 0, 1});
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        case R::VLocateIndex: {
+            if (depth == 0 && i.a < pending_locs.size()) {
+                const Kind bk = static_cast<Kind>((i.t >> 24) & 0xf);
+                const Kind ik = static_cast<Kind>((i.t >> 20) & 0xf);
+                if (bk == Kind::Any && !(i.b & const_tag)) {
+                    const int map_root = resolve_handle(i.b);
+                    if (map_root >= 0) {
+                        if (ik == Kind::Int) {
+                            const int ms = add_map(static_cast<unsigned>(map_root), 1, true);
+                            if (ms < 0) return false;
+                            pending_locs[i.a] = {true, ms, true, map_s(i.c), -1};
+                            out.push_back({NativeOp::Nop, 0, 0, 0, 0, 1});
+                            return true;
+                        }
+                        if (ik == Kind::Any && !(i.c & const_tag) && i.c < sym_strs.size() &&
+                            sym_strs[i.c].valid && sym_strs[i.c].has_num) {
+                            const int ms = add_map(static_cast<unsigned>(map_root), 2, true);
+                            if (ms < 0) return false;
+                            const int ps = sym_strs[i.c].str_slot >= 0 ? sym_strs[i.c].str_slot : add_const_str("");
+                            pending_locs[i.a] = {true, ms, false, sym_strs[i.c].num_reg, ps};
+                            out.push_back({NativeOp::Nop, 0, 0, 0, 0, 1});
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+        case R::VStoreLocation: {
+            if (depth == 0 && i.x == Kind::Int && i.c < pending_locs.size() && pending_locs[i.c].valid) {
+                const auto& op = *fn.origin[&i - fn.code.data()];
+                if (op.text != "=") return false;
+                const auto loc = pending_locs[i.c];
+                pending_locs[i.c] = {};
+                if (loc.is_int_key) {
+                    out.push_back({NativeOp::MapPutI, 64, static_cast<unsigned>(loc.map_slot), loc.key_reg, 0, 1, map_s(i.b), 0});
+                } else {
+                    out.push_back({NativeOp::MapPutPrefixI, 64, static_cast<unsigned>(loc.map_slot), loc.key_reg, 0, 1, map_s(i.b), static_cast<unsigned>(loc.prefix_slot)});
+                }
+                if (!(i.a & const_tag) && i.a < v_discard_ok.size()) v_discard_ok[i.a] = true;
+                return true;
+            }
+            return false;
+        }
+        case R::VIndex: {
+            if (depth == 0 && !(i.a & const_tag) && i.a < pending_gets.size()) {
+                const Kind bk = static_cast<Kind>((i.t >> 24) & 0xf);
+                const Kind ik = static_cast<Kind>((i.t >> 20) & 0xf);
+                if (bk == Kind::Any && !(i.b & const_tag)) {
+                    const int map_root = resolve_handle(i.b);
+                    if (map_root >= 0) {
+                        if (ik == Kind::Int) {
+                            const int ms = add_map(static_cast<unsigned>(map_root), 1, false);
+                            if (ms < 0) return false;
+                            pending_gets[i.a] = {true, ms, true, map_s(i.c), -1};
+                            out.push_back({NativeOp::Nop, 0, 0, 0, 0, 1});
+                            return true;
+                        }
+                        if (ik == Kind::Any && !(i.c & const_tag) && i.c < sym_strs.size() &&
+                            sym_strs[i.c].valid && sym_strs[i.c].has_num) {
+                            const int ms = add_map(static_cast<unsigned>(map_root), 2, false);
+                            if (ms < 0) return false;
+                            const int ps = sym_strs[i.c].str_slot >= 0 ? sym_strs[i.c].str_slot : add_const_str("");
+                            pending_gets[i.a] = {true, ms, false, sym_strs[i.c].num_reg, ps};
+                            out.push_back({NativeOp::Nop, 0, 0, 0, 0, 1});
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+        case R::CallBuiltin: {
+            if (depth != 0 || i.t >= fn.builtins.size()) return false;
+            const auto& b = fn.builtins[i.t];
+            // 1. strings.format_int(num, 10) or str(num) -> symbolic decimal string
+            if (b.name == "$std$strings$format_int" && i.c == 2 && b.kinds.size() == 2 &&
+                b.kinds[0] == Kind::Int && b.kinds[1] == Kind::Int && i.x == Kind::Any &&
+                !(i.a & const_tag) && i.a < sym_strs.size()) {
+                const std::uint16_t base_r = static_cast<std::uint16_t>(i.b + 1);
+                if (base_r < known_const_s.size() && known_const_s[base_r] == 10) {
+                    const unsigned saved_num = alloc_reg();
+                    if (saved_num >= 64) return false;
+                    out.push_back({NativeOp::Move, saved_num, map_s(i.b), 0, 0, 1});
+                    sym_strs[i.a] = {true, -1, saved_num, true};
+                    return true;
+                }
+            }
+            if (b.name == "str" && i.c == 1 && b.kinds.size() == 1 && b.kinds[0] == Kind::Int &&
+                i.x == Kind::Any && !(i.a & const_tag) && i.a < sym_strs.size()) {
+                const unsigned saved_num = alloc_reg();
+                if (saved_num >= 64) return false;
+                out.push_back({NativeOp::Move, saved_num, map_s(i.b), 0, 0, 1});
+                sym_strs[i.a] = {true, -1, saved_num, true};
+                return true;
+            }
+            // 2. maps.get_or(m, key, fallback_int) -> int
+            if (b.name == "$std$maps$get_or" && i.c == 3 && b.kinds.size() == 3 &&
+                b.kinds[0] == Kind::Any && b.kinds[2] == Kind::Int && i.x == Kind::Int) {
+                const int map_root = resolve_handle(i.d);
+                if (map_root < 0) return false;
+                if (b.kinds[1] == Kind::Int) {
+                    const int ms = add_map(static_cast<unsigned>(map_root), 1, false);
+                    if (ms < 0) return false;
+                    out.push_back({NativeOp::MapGetOrI, map_s(i.a), static_cast<unsigned>(ms), map_s(static_cast<std::uint16_t>(i.b + 1)), 0, 1, map_s(static_cast<std::uint16_t>(i.b + 2)), 0});
+                    return true;
+                }
+                if (b.kinds[1] == Kind::Any && i.d + 1 < sym_strs.size() && sym_strs[i.d + 1].valid && sym_strs[i.d + 1].has_num) {
+                    const int ms = add_map(static_cast<unsigned>(map_root), 2, false);
+                    if (ms < 0) return false;
+                    const int ps = sym_strs[i.d + 1].str_slot >= 0 ? sym_strs[i.d + 1].str_slot : add_const_str("");
+                    out.push_back({NativeOp::MapGetOrPrefixI, map_s(i.a), static_cast<unsigned>(ms), sym_strs[i.d + 1].num_reg, 0, 1, map_s(static_cast<std::uint16_t>(i.b + 2)), static_cast<unsigned>(ps)});
+                    return true;
+                }
+            }
+            // 3. has(m, key) -> bool
+            if (b.name == "has" && i.c == 2 && b.kinds.size() == 2 && b.kinds[0] == Kind::Any && i.x == Kind::Bool) {
+                const int map_root = resolve_handle(i.d);
+                if (map_root < 0) return false;
+                if (b.kinds[1] == Kind::Int) {
+                    const int ms = add_map(static_cast<unsigned>(map_root), 1, false);
+                    if (ms < 0) return false;
+                    out.push_back({NativeOp::MapHasI, map_s(i.a), static_cast<unsigned>(ms), map_s(static_cast<std::uint16_t>(i.b + 1)), 0, 1});
+                    return true;
+                }
+                if (b.kinds[1] == Kind::Any && i.d + 1 < sym_strs.size() && sym_strs[i.d + 1].valid && sym_strs[i.d + 1].has_num) {
+                    const int ms = add_map(static_cast<unsigned>(map_root), 2, false);
+                    if (ms < 0) return false;
+                    const int ps = sym_strs[i.d + 1].str_slot >= 0 ? sym_strs[i.d + 1].str_slot : add_const_str("");
+                    out.push_back({NativeOp::MapHasPrefixI, map_s(i.a), static_cast<unsigned>(ms), sym_strs[i.d + 1].num_reg, 0, 1, 0, static_cast<unsigned>(ps)});
+                    return true;
+                }
+            }
+            // 4. unwrap(m[key]) -> int
+            if (b.name == "unwrap" && i.c == 1 && b.kinds.size() == 1 && b.kinds[0] == Kind::Any &&
+                i.x == Kind::Int && i.d < pending_gets.size() && pending_gets[i.d].valid) {
+                const auto g = pending_gets[i.d];
+                pending_gets[i.d] = {};
+                if (g.is_int_key) {
+                    out.push_back({NativeOp::MapGetI, map_s(i.a), static_cast<unsigned>(g.map_slot), g.key_reg, 0, 1});
+                } else {
+                    out.push_back({NativeOp::MapGetPrefixI, map_s(i.a), static_cast<unsigned>(g.map_slot), g.key_reg, 0, 1, 0, static_cast<unsigned>(g.prefix_slot)});
+                }
+                return true;
+            }
+            // 5. buffer.write_str(b, s) / buffer.write_int(b, n)
+            if (b.name == "$std$buffer$write_str" && i.c == 2 && b.kinds.size() == 2 &&
+                b.kinds[0] == Kind::Any && b.kinds[1] == Kind::Any && (i.x == Kind::Void || i.x == Kind::Any)) {
+                const int buf_root = resolve_handle(i.d);
+                if (buf_root < 0) return false;
+                int str_slot = -1;
+                if (i.d + 1 < sym_strs.size() && sym_strs[i.d + 1].valid && !sym_strs[i.d + 1].has_num) {
+                    str_slot = sym_strs[i.d + 1].str_slot;
+                } else {
+                    const int sroot = resolve_handle(static_cast<unsigned>(i.d + 1));
+                    if (sroot >= 0) str_slot = add_var_str(static_cast<unsigned>(sroot));
+                }
+                if (str_slot < 0) return false;
+                const int bs = add_buf(static_cast<unsigned>(buf_root), true);
+                out.push_back({NativeOp::BufWriteStr, 64, static_cast<unsigned>(bs), 0, 0, 1, 0, static_cast<unsigned>(str_slot)});
+                if (i.x == Kind::Any && !(i.a & const_tag) && i.a < v_discard_ok.size()) v_discard_ok[i.a] = true;
+                return true;
+            }
+            if (b.name == "$std$buffer$write_int" && i.c == 2 && b.kinds.size() == 2 &&
+                b.kinds[0] == Kind::Any && b.kinds[1] == Kind::Int && (i.x == Kind::Void || i.x == Kind::Any)) {
+                const int buf_root = resolve_handle(i.d);
+                if (buf_root < 0) return false;
+                const int bs = add_buf(static_cast<unsigned>(buf_root), true);
+                out.push_back({NativeOp::BufWriteInt, 64, static_cast<unsigned>(bs), map_s(static_cast<std::uint16_t>(i.b + 1)), 0, 1});
+                if (i.x == Kind::Any && !(i.a & const_tag) && i.a < v_discard_ok.size()) v_discard_ok[i.a] = true;
+                return true;
+            }
+            return false;
+        }
+        case R::VCheckIndex: {
+            if (depth == 0 && i.x == Kind::Any && !(i.a & const_tag) && resolve_handle(i.a) >= 0) {
+                out.push_back({NativeOp::Nop, 0, 0, 0, 0, 1});
+                return true;
+            }
+            return false;
+        }
         case R::VCheck: {
+            if (depth == 0 && !(i.a & const_tag) && i.a < v_discard_ok.size() && v_discard_ok[i.a]) {
+                out.push_back({NativeOp::Nop, 0, 0, 0, 0, 1});
+                return true;
+            }
             if ((i.a & const_tag) || i.a >= v_slots.size() || !v_slots[i.a].layout) return false;
             out.push_back({NativeOp::Nop, 0, 0, 0, 0, 1});
             return true;
@@ -537,9 +944,12 @@ struct NativeLoopLowerer {
 template <class RegisterCode>
 std::unique_ptr<register_native::ScalarLoop> compile_native_loop(
     const RegisterCode& root,
+    const typename RegisterCode::NativeLoopSlot& slot,
     const std::function<const PlainRecordLayout*(const std::string&)>& plain_layout_of) {
-    const auto back_edge = root.native_back_edge;
-    const auto header = root.code[back_edge].t;
+    const auto back_edge = slot.back_edge;
+    const auto header = slot.header;
+    const bool return_mode = slot.return_mode;
+    const std::size_t region_end = return_mode ? root.code.size() : (back_edge + 1);
 
     NativeLoopLowerer<RegisterCode> lower{plain_layout_of};
     lower.orig_scalar_count = root.constant_base;
@@ -547,11 +957,67 @@ std::unique_ptr<register_native::ScalarLoop> compile_native_loop(
     lower.constants.reserve(root.constants.size() + 4);
     for (const auto& value : root.constants) lower.constants.push_back(std::bit_cast<std::int64_t>(value));
 
+    // Discover List<int> Value registers used in [header..region_end) (propagating through VLoad/VMov handle copies).
+    lower.list_slot_of.assign(root.values, -1);
+    std::vector<int> vload_src(root.values, -1);
+    std::vector<bool> v_written_non_alias(root.values, false);
+    for (std::size_t pc = header; pc < region_end; ++pc) {
+        const auto& i = root.code[pc];
+        if ((i.op == R::VLoad || i.op == R::VMov) && !(i.a & const_tag) && !(i.b & const_tag) &&
+            i.a < root.values && i.b < root.values && i.a != i.b) {
+            if (vload_src[i.a] == -1) vload_src[i.a] = static_cast<int>(i.b);
+            else if (vload_src[i.a] != static_cast<int>(i.b)) v_written_non_alias[i.a] = true;
+        } else if ((i.regs & fa) && (i.values & fa) && !(i.a & const_tag) && i.a < root.values) {
+            v_written_non_alias[i.a] = true;
+        }
+    }
+    auto resolve_list_root = [&](unsigned vreg) -> int {
+        unsigned cur = vreg;
+        for (int hops = 0; hops < 8; ++hops) {
+            if (v_written_non_alias[cur]) return -1;
+            if (vload_src[cur] < 0) return static_cast<int>(cur);
+            cur = static_cast<unsigned>(vload_src[cur]);
+        }
+        return -1;
+    };
+    for (std::size_t pc = header; pc < region_end; ++pc) {
+        const auto& i = root.code[pc];
+        if (i.op == R::ListLen || i.op == R::ListGetI || i.op == R::ListSetI || i.op == R::ListAppendI) {
+            if ((i.b & const_tag) || i.b >= root.values) return {};
+            const int root_v = resolve_list_root(i.b);
+            if (root_v < 0) return {};
+            int& s = lower.list_slot_of[static_cast<std::size_t>(root_v)];
+            if (s < 0) {
+                s = static_cast<int>(lower.list_inputs.size());
+                lower.list_inputs.push_back({static_cast<unsigned>(root_v), false, 0});
+            }
+            if (i.op == R::ListSetI || i.op == R::ListAppendI) lower.list_inputs[s].written = true;
+            // Also tag every VLoad alias along the chain with the same slot.
+            unsigned cur = i.b;
+            for (int hops = 0; hops < 8 && cur != static_cast<unsigned>(root_v); ++hops) {
+                lower.list_slot_of[cur] = s;
+                cur = static_cast<unsigned>(vload_src[cur]);
+            }
+        }
+    }
+    std::vector<bool> v_written_in_region = v_written_non_alias;
+    for (std::size_t v = 0; v < root.values; ++v) {
+        if (vload_src[v] >= 0 && lower.list_slot_of[v] < 0) v_written_in_region[v] = true;
+    }
+
+    // Initialize symbolic string / pending map / handle alias tracking for [header..region_end).
+    lower.sym_strs.assign(root.values, {});
+    lower.pending_locs.assign(root.locations, {});
+    lower.pending_gets.assign(root.values, {});
+    lower.v_discard_ok.assign(root.values, false);
+    lower.known_const_s.assign(root.constant_base, std::nullopt);
+    lower.vload_src_map = vload_src;
+
     // Discover PlainRecord layouts for Value registers in root.
     std::vector<const PlainRecordLayout*> root_layouts;
     lower.resolve_plain_layouts(root, root_layouts);
 
-    // Determine which Value registers are referenced in [header..end) and in [0..header).
+    // Determine which Value registers are referenced in [header..region_end) and in [0..header).
     std::vector<bool> v_used(root.values, false);
     std::vector<bool> v_prefix(root.values, false);
     auto mark_v_used = [&](std::size_t pc, std::vector<bool>& dst) {
@@ -567,8 +1033,9 @@ std::unique_ptr<register_native::ScalarLoop> compile_native_loop(
         }
     };
     for (std::size_t pc = 0; pc < header; ++pc) mark_v_used(pc, v_prefix);
-    for (std::size_t pc = header; pc < root.code.size(); ++pc) mark_v_used(pc, v_used);
-    // Any Value register written before header AND used in [header..end) is live-in (must be unpacked as Wasm param).
+    for (std::size_t pc = header; pc < region_end; ++pc) mark_v_used(pc, v_used);
+
+    // Any Value register written before header AND used in [header..region_end) is live-in.
     std::vector<bool> v_written_before(root.values, false);
     {
         std::size_t vp = 0;
@@ -585,25 +1052,23 @@ std::unique_ptr<register_native::ScalarLoop> compile_native_loop(
     }
 
     std::vector<typename NativeLoopLowerer<RegisterCode>::PlainSlot> root_slots(root.values);
-    // First allocate Wasm params for live-in PlainRecord Value registers.
+    // First allocate params for live-in PlainRecord Value registers (non-PlainRecord handles like Map/Buffer/String are validated on demand).
     for (unsigned v = 0; v < root.values; ++v) {
-        if (!v_used[v] || !v_written_before[v]) continue;
-        if (!is_int_bool_plain_layout(root_layouts[v])) return {};
+        if (!v_used[v] || !v_written_before[v] || lower.list_slot_of[v] >= 0) continue;
+        if (!is_int_bool_plain_layout(root_layouts[v])) continue;
         const unsigned fc = static_cast<unsigned>(root_layouts[v]->fields.size());
         const unsigned base = lower.alloc_regs(fc);
         if (base >= 64) return {};
         root_slots[v] = {root_layouts[v], base, fc};
-        lower.plain_inputs.push_back({v, root_layouts[v], fc, base});
+        lower.plain_inputs.push_back({v, root_layouts[v], fc, base, v_written_in_region[v]});
     }
     lower.param_count = lower.next_reg;
-    // Then allocate Wasm locals for loop-local and prefix-only PlainRecord Value registers.
+    // Then allocate locals for loop-local and prefix-only PlainRecord Value registers.
     for (unsigned v = 0; v < root.values; ++v) {
+        if (lower.list_slot_of[v] >= 0) continue;
         if (v_used[v] && v_written_before[v]) continue;
         if (!v_used[v] && !v_prefix[v]) continue;
-        if (!is_int_bool_plain_layout(root_layouts[v])) {
-            if (v_used[v]) return {};
-            continue;
-        }
+        if (!is_int_bool_plain_layout(root_layouts[v])) continue;
         const unsigned fc = static_cast<unsigned>(root_layouts[v]->fields.size());
         const unsigned base = lower.alloc_regs(fc);
         if (base >= 64) return {};
@@ -615,11 +1080,8 @@ std::unique_ptr<register_native::ScalarLoop> compile_native_loop(
         return NativeLoopLowerer<RegisterCode>::kConstTag | static_cast<unsigned>(reg - root.constant_base);
     };
 
-    // Emit prefix [0..header) as Unknown/scalar ops only for range analysis if pure scalar,
-    // otherwise emit header..end directly starting at new_header.
     const bool has_iter_next = root.code[header].op == R::IterNext;
     if (has_iter_next) {
-        // Ensure no inner branch jumps directly to header (except back_edge).
         for (std::size_t pc = header + 1; pc < back_edge; ++pc) {
             const auto& i = root.code[pc];
             if ((i.op == R::Jump || i.op == R::JumpFalse || i.op == R::JumpTrue) && i.t == header) return {};
@@ -654,12 +1116,12 @@ std::unique_ptr<register_native::ScalarLoop> compile_native_loop(
     }
 
     const std::size_t new_header = lower.out.size();
-    std::vector<std::size_t> pc_map(root.code.size(), 0);
+    std::vector<std::size_t> pc_map(root.code.size() + 1, 0);
     std::vector<std::pair<std::size_t, std::size_t>> fixups;
     std::vector<const RegisterCode*> active{&root};
     std::size_t new_back_edge = 0;
 
-    for (std::size_t pc = header; pc < root.code.size(); ++pc) {
+    for (std::size_t pc = header; pc < region_end; ++pc) {
         pc_map[pc] = lower.out.size();
         const auto& i = root.code[pc];
         if (pc == header && has_iter_next) {
@@ -687,31 +1149,45 @@ std::unique_ptr<register_native::ScalarLoop> compile_native_loop(
         if (i.op == R::IterNext) return {};
         if (!lower.emit_instruction(root, i, pc, map_root_s, root_slots, fixups, active, 0)) return {};
     }
+    pc_map[region_end] = lower.out.size();
 
     const unsigned final_constant_base = lower.next_reg;
     if (final_constant_base > 64) return {};
-    // Patch constant placeholder tags to [final_constant_base + idx] and branch targets.
     auto patch_reg = [&](unsigned& r) {
         if (r & NativeLoopLowerer<RegisterCode>::kConstTag) r = final_constant_base + (r & ~NativeLoopLowerer<RegisterCode>::kConstTag);
     };
     for (auto& ins : lower.out) {
         if (ins.op == NativeOp::Return || ins.op == NativeOp::JumpFalse || ins.op == NativeOp::JumpTrue) {
             patch_reg(ins.dst);
+        } else if (ins.op == NativeOp::ListLen || ins.op == NativeOp::BufWriteStr) {
+            // left is slot index, no scalar regs to patch.
+        } else if (ins.op == NativeOp::ListGet || ins.op == NativeOp::ListAppend ||
+                   ins.op == NativeOp::MapHasPrefixI || ins.op == NativeOp::MapGetPrefixI ||
+                   ins.op == NativeOp::MapHasI || ins.op == NativeOp::MapGetI ||
+                   ins.op == NativeOp::BufWriteInt) {
+            patch_reg(ins.right);
+        } else if (ins.op == NativeOp::ListSet || ins.op == NativeOp::MapPutPrefixI ||
+                   ins.op == NativeOp::MapGetOrPrefixI || ins.op == NativeOp::MapPutI ||
+                   ins.op == NativeOp::MapGetOrI) {
+            patch_reg(ins.right);
+            patch_reg(ins.extra);
         } else if (ins.op != NativeOp::Jump && ins.op != NativeOp::Nop && ins.op != NativeOp::Unknown) {
             patch_reg(ins.left);
             patch_reg(ins.right);
         }
     }
     for (const auto& [out_idx, target_pc] : fixups) {
-        if (target_pc < header || target_pc >= root.code.size()) return {};
+        if (target_pc < header || target_pc > region_end) return {};
         lower.out[out_idx].target = pc_map[target_pc];
     }
 
     return register_native::ScalarLoop::compile(
         lower.out, lower.constants, final_constant_base,
         lower.orig_scalar_count, lower.param_count,
-        std::move(lower.plain_inputs), std::move(lower.range_guards),
-        lower.max_inline_depth, new_header, new_back_edge);
+        std::move(lower.plain_inputs), std::move(lower.list_inputs),
+        std::move(lower.map_inputs), std::move(lower.buf_inputs), std::move(lower.str_inputs),
+        std::move(lower.range_guards),
+        lower.max_inline_depth, new_header, new_back_edge, return_mode);
 }
 
 bool native_loops_enabled() {
@@ -1172,7 +1648,7 @@ struct RegisterTranslator {
             if(i.regs&fd)i.d=map(i.d,i.values&fd);
         }
         out.caches.resize(out.code.size());out.locations=locations;
-        if (native_loops_enabled()) out.native_back_edge = native_back_edge(out.code, out.constant_base);
+        if (native_loops_enabled()) find_native_loops(out.code, out.constant_base, out.native_loops);
     }
 };
 
@@ -1241,16 +1717,324 @@ Value parameter_value(Value arg,const std::string& type,const SourceSpan& span,b
     auto v=enforce_type(copy_value(arg),type,span,contextual);
     return read_only(std::move(v));
 }
+
+template <class RegCode>
+std::optional<MethodModuleIR> lower_register_graph_to_method_ir(const RegCode& root, std::uint32_t init_steps) {
+    // Collect closed call graph starting at root.
+    std::vector<const RegCode*> fns;
+    std::unordered_map<const RegCode*, std::uint32_t> fn_index;
+    std::vector<const RegCode*> work{&root};
+    while (!work.empty()) {
+        const RegCode* cur = work.back();
+        work.pop_back();
+        if (fn_index.contains(cur)) continue;
+        if (fns.size() >= 256) return std::nullopt;
+        const auto idx = static_cast<std::uint32_t>(fns.size());
+        fn_index[cur] = idx;
+        fns.push_back(cur);
+        for (const auto* callee : cur->callee_code) {
+            if (!callee) return std::nullopt;
+            if (!fn_index.contains(callee)) work.push_back(callee);
+        }
+    }
+
+    MethodModuleIR ir;
+    ir.entry_fn = 0;
+    ir.init_steps = init_steps;
+
+    std::unordered_map<std::string, std::uint32_t> str_pool;
+    auto intern = [&](const std::string& s) -> std::uint32_t {
+        if (auto it = str_pool.find(s); it != str_pool.end()) return it->second;
+        const auto id = static_cast<std::uint32_t>(ir.strings.size());
+        ir.strings.push_back(s);
+        str_pool.emplace(s, id);
+        return id;
+    };
+
+    std::unordered_map<std::string, std::uint32_t> rodata_pool;
+    auto intern_rodata = [&](const std::string& s) -> std::uint32_t {
+        if (auto it = rodata_pool.find(s); it != rodata_pool.end()) return it->second;
+        const auto id = static_cast<std::uint32_t>(ir.rodata_strings.size());
+        ir.rodata_strings.push_back(s);
+        rodata_pool.emplace(s, id);
+        return id;
+    };
+
+    ir.functions.resize(fns.size());
+    for (std::size_t fi = 0; fi < fns.size(); ++fi) {
+        const RegCode& c = *fns[fi];
+        if (c.parameter_kinds.size() > 6 || c.constant_base > 256 || c.code.empty()) return std::nullopt;
+        for (std::size_t p = 0; p < c.parameter_kinds.size(); ++p) {
+            if (c.parameter_mut[p]) return std::nullopt;
+            if (c.parameter_kinds[p] != Kind::Int && c.parameter_kinds[p] != Kind::Bool) return std::nullopt;
+        }
+        if (c.result != Kind::Void && c.result != Kind::Int && c.result != Kind::Bool) return std::nullopt;
+
+        MethodFnIR fn;
+        fn.name_id = intern(c.function ? c.function->text : "");
+        fn.param_count = static_cast<std::uint16_t>(c.parameter_kinds.size());
+        fn.local_count = c.constant_base;
+        fn.result_kind = c.result == Kind::Void ? 0 : (c.result == Kind::Int ? 1 : 2);
+        fn.constants.reserve(c.constants.size());
+        for (const auto& cv : c.constants) fn.constants.push_back(cv.i);
+
+        // Track constant strings moved into value temps for print("...") and discarded print results.
+        std::vector<std::optional<std::uint32_t>> v_const_str(c.values);
+        std::vector<bool> v_discard_ok(c.values, false);
+
+        fn.code.reserve(c.code.size());
+        for (std::size_t pc = 0; pc < c.code.size(); ++pc) {
+            const Ins& i = c.code[pc];
+            const SourceSpan& sp = c.span(pc);
+            MethodIns mi{};
+            mi.a = i.a; mi.b = i.b; mi.c = i.c; mi.d = i.d;
+            mi.target = i.t;
+            mi.file_id = intern(sp.file_id);
+            mi.line = static_cast<std::uint32_t>(sp.line);
+            mi.col = static_cast<std::uint32_t>(sp.column);
+            mi.start_offset = static_cast<std::uint32_t>(sp.start_offset);
+            mi.end_offset = static_cast<std::uint32_t>(sp.end_offset);
+
+            switch (i.op) {
+            case R::Mov:
+                if (i.values || (i.x != Kind::Int && i.x != Kind::Bool)) return std::nullopt;
+                mi.op = MethodOp::Mov; break;
+            case R::AddI: mi.op = MethodOp::AddI; break;
+            case R::SubI: mi.op = MethodOp::SubI; break;
+            case R::MulI: mi.op = MethodOp::MulI; break;
+            case R::FloorDivI: mi.op = MethodOp::FloorDivI; break;
+            case R::ModI: mi.op = MethodOp::ModI; break;
+            case R::BitAndI: mi.op = MethodOp::BitAndI; break;
+            case R::BitOrI: mi.op = MethodOp::BitOrI; break;
+            case R::BitXorI: mi.op = MethodOp::BitXorI; break;
+            case R::ShlI: mi.op = MethodOp::ShlI; break;
+            case R::ShrI: mi.op = MethodOp::ShrI; break;
+            case R::LtI: mi.op = MethodOp::LtI; break;
+            case R::LeI: mi.op = MethodOp::LeI; break;
+            case R::GtI: mi.op = MethodOp::GtI; break;
+            case R::GeI: mi.op = MethodOp::GeI; break;
+            case R::EqI: mi.op = MethodOp::EqI; break;
+            case R::NeI: mi.op = MethodOp::NeI; break;
+            case R::EqB: mi.op = MethodOp::EqB; break;
+            case R::NeB: mi.op = MethodOp::NeB; break;
+            case R::NotB: mi.op = MethodOp::NotB; break;
+            case R::NegI: mi.op = MethodOp::NegI; break;
+            case R::Jump: mi.op = MethodOp::Jump; break;
+            case R::JumpFalse: mi.op = MethodOp::JumpFalse; break;
+            case R::JumpTrue: mi.op = MethodOp::JumpTrue; break;
+            case R::RangeInit: mi.op = MethodOp::RangeInit; break;
+            case R::IterNext:
+                mi.op = MethodOp::IterNext;
+                mi.flag = (i.x == Kind::Bool);
+                break;
+            case R::Call: {
+                if (i.t >= c.callee_code.size() || !c.scalar_calls[i.t]) return std::nullopt;
+                const auto* callee = c.callee_code[i.t];
+                auto it = fn_index.find(callee);
+                if (it == fn_index.end()) return std::nullopt;
+                if (i.x != Kind::Void && i.x != Kind::Int && i.x != Kind::Bool) return std::nullopt;
+                mi.op = MethodOp::Call;
+                mi.target = it->second;
+                mi.has_result = (i.x != Kind::Void);
+                break;
+            }
+            case R::VMov: {
+                if ((i.b & const_tag) && i.a < c.values) {
+                    const auto& vc = c.value_constants[i.b & index_mask];
+                    if (const auto* s = hua::string_data(&vc.data)) {
+                        v_const_str[i.a] = intern_rodata(*s);
+                        v_discard_ok[i.a] = false;
+                        mi.op = MethodOp::Nop;
+                        break;
+                    }
+                }
+                return std::nullopt;
+            }
+            case R::VCheck:
+                if (i.a < c.values && v_discard_ok[i.a]) {
+                    mi.op = MethodOp::Nop;
+                    break;
+                }
+                return std::nullopt;
+            case R::CallBuiltin: {
+                const auto& b = c.builtins[i.t];
+                const CoreBuiltin core = b.info ? b.info->core : CoreBuiltin::other;
+                if (core == CoreBuiltin::print && i.c == 1 && (i.x == Kind::Void || i.x == Kind::Any)) {
+                    if (b.kinds[0] == Kind::Int) {
+                        mi.op = MethodOp::PrintI64;
+                        mi.b = i.b;
+                    } else if (b.kinds[0] == Kind::Bool) {
+                        mi.op = MethodOp::PrintBool;
+                        mi.b = i.b;
+                    } else if (b.kinds[0] == Kind::Any) {
+                        std::optional<std::uint32_t> str_id;
+                        if (i.d & const_tag) {
+                            const auto& vc = c.value_constants[i.d & index_mask];
+                            if (const auto* s = hua::string_data(&vc.data)) str_id = intern_rodata(*s);
+                        } else if (i.d < c.values) {
+                            str_id = v_const_str[i.d];
+                        }
+                        if (!str_id) return std::nullopt;
+                        mi.op = MethodOp::PrintStr;
+                        mi.target = *str_id;
+                    } else {
+                        return std::nullopt;
+                    }
+                    if (i.x == Kind::Any && i.a < c.values) v_discard_ok[i.a] = true;
+                    break;
+                }
+                if (b.name == "std.time.monotonic_ns" && i.c == 0 && i.x == Kind::Int) {
+                    mi.op = MethodOp::MonotonicNs;
+                    mi.has_result = true;
+                    break;
+                }
+                if (core == CoreBuiltin::abs && i.c == 1 && b.kinds[0] == Kind::Int && i.x == Kind::Int) {
+                    mi.op = MethodOp::AbsI;
+                    mi.b = i.b;
+                    break;
+                }
+                if (core == CoreBuiltin::min && i.c == 2 && b.kinds[0] == Kind::Int && b.kinds[1] == Kind::Int && i.x == Kind::Int) {
+                    mi.op = MethodOp::MinI;
+                    mi.b = i.b;
+                    mi.c = static_cast<std::uint16_t>(i.b + 1);
+                    break;
+                }
+                if (core == CoreBuiltin::max && i.c == 2 && b.kinds[0] == Kind::Int && b.kinds[1] == Kind::Int && i.x == Kind::Int) {
+                    mi.op = MethodOp::MaxI;
+                    mi.b = i.b;
+                    mi.c = static_cast<std::uint16_t>(i.b + 1);
+                    break;
+                }
+                return std::nullopt;
+            }
+            case R::Return:
+                if (i.values || (i.x != Kind::Int && i.x != Kind::Bool)) return std::nullopt;
+                mi.op = MethodOp::Return; break;
+            case R::ReturnVoid:
+                mi.op = MethodOp::ReturnVoid; break;
+            default:
+                return std::nullopt;
+            }
+            fn.code.push_back(mi);
+        }
+        ir.functions[fi] = std::move(fn);
+    }
+    return ir;
+}
+}
+
+std::optional<CompiledMethodImage> VirtualMachine::try_compile_native_module(const Bytecode& bytecode) {
+    static const bool disabled = [] {
+        const char* v = std::getenv("HUA_NO_METHOD_JIT");
+        return v && *v && *v != '0';
+    }();
+    if (disabled) return std::nullopt;
+    // Only allow trivial module initializer (empty, or [Constant nil, Return]).
+    const auto& init_ins = bytecode.initializer.instructions;
+    if (init_ins.size() == 2) {
+        if (init_ins[0].op != Op::Constant || init_ins[0].constant.data.index() != 0 ||
+            init_ins[1].op != Op::Return) return std::nullopt;
+    } else if (init_ins.size() == 1) {
+        if (init_ins[0].op != Op::Return && init_ins[0].op != Op::Pop) return std::nullopt;
+    } else if (!init_ins.empty()) {
+        return std::nullopt;
+    }
+    auto main_it = model_.functions.find(entry_name_);
+    if (main_it == model_.functions.end() || !main_it->second) return std::nullopt;
+    bytecode_ = &bytecode;
+    register_codes_.clear();
+    code_layouts_.clear();
+    function_layouts_.clear();
+    builtin_layout_ = {};
+    auto& initial_layout = code_layout(bytecode.initializer);
+    for (const auto& name : builtin_names()) {
+        builtin_layout_.add(name);
+        builtin_layout_.add(std::string("$core$") + name);
+    }
+    for (const auto& [name, fn] : model_.functions) {
+        if (!model_.nested.contains(fn)) initial_layout.root.add(name);
+    }
+    auto builtins = managed<Environment>(&builtin_layout_);
+    global_ = managed<Environment>(&initial_layout.root);
+    global_->parent = builtins;
+    for (const auto& name : builtin_names()) {
+        builtins->insert(name, Binding{Value(Callable{nullptr, name, {}}), std::string("builtin:") + name, false});
+        builtins->insert(std::string("$core$") + name, Binding{Value(Callable{nullptr, name, {}}), std::string("builtin:") + name, false});
+    }
+    for (const auto& [name, fn] : model_.functions) {
+        if (!model_.nested.contains(fn)) global_->insert(name, Binding{Value(Callable{fn, "", {}}), "fn:" + name, false});
+    }
+    auto* root = register_code(*main_it->second);
+    if (!root || !root->parameter_kinds.empty()) return std::nullopt;
+    const auto init_steps = static_cast<std::uint32_t>(bytecode.initializer.instructions.size());
+    auto ir = lower_register_graph_to_method_ir(*root, init_steps);
+    if (!ir) return std::nullopt;
+    return compile_method_module(*ir);
 }
 
 bool VirtualMachine::register_call(const Callable& callable,const std::vector<Value>& args,const Instruction& site,const FunctionLayout& layout,std::size_t user_calls){
     // HUA_NO_REGISTER_VM=1 keeps every call on the frame path (differential testing).
     static const bool disabled=[]{const char* v=std::getenv("HUA_NO_REGISTER_VM");return v&&*v&&*v!='0';}();
+    static const bool method_jit_disabled=[]{const char* v=std::getenv("HUA_NO_METHOD_JIT");return v&&*v&&*v!='0';}();
     if(disabled||(context_&&context_->in_task)||callable.extra||!callable.function||!bytecode_||register_user_base_)return false;
     auto* code=register_code(*callable.function);if(!code)return false;
     if(args.size()!=code->parameter_kinds.size())return false;
     for(std::size_t i=0;i<args.size();++i)if(scalar(code->parameter_kinds[i])&&kind_of(args[i])!=code->parameter_kinds[i])return false;
     (void)layout;
+
+    // Method-level x86_64 fast path for closed scalar call graphs (e.g. recursive/multi-fn programs).
+    // Single-loop leaf functions without callees stay on Step 1/2's 2x-unrolled register-allocated NativeLoopSlot.
+    if (!method_jit_disabled && !observer_ && (!context_ || !context_->cancellation) &&
+        (!code->callees.empty() || code->native_loops.empty())) {
+        if (!code->method_jit_attempted) {
+            code->method_jit_attempted = true;
+            if (auto ir = lower_register_graph_to_method_ir(*code, 0)) {
+                if (auto compiled = compile_method_module(*ir)) {
+                    code->method_jit = load_method_image(*compiled);
+                }
+            }
+        }
+        if (code->method_jit && code->method_jit->valid()) {
+            std::int64_t arg_buf[6]{};
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                RegisterValue rv{};
+                unbox(args[i], code->parameter_kinds[i], rv);
+                arg_buf[i] = rv.i;
+            }
+            const std::size_t step_limit = context_ ? context_->execution_limits.steps : std::numeric_limits<std::size_t>::max();
+            const std::size_t call_limit = context_ ? context_->execution_limits.calls : 128;
+            std::uint32_t trace_buf[128]{};
+            MethodVmCtx mctx{};
+            mctx.args = arg_buf;
+            mctx.step_limit = static_cast<std::int64_t>(step_limit > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max())
+                                                         ? std::numeric_limits<std::int64_t>::max() : step_limit);
+            mctx.steps_used = static_cast<std::int64_t>(steps_);
+            mctx.call_depth = static_cast<std::uint64_t>(user_calls + 1);
+            mctx.call_limit = static_cast<std::uint64_t>(call_limit);
+            mctx.peak_calls = static_cast<std::uint64_t>(user_calls + 1);
+            mctx.trace_cap = 128;
+            mctx.trace_pcs = trace_buf;
+            mctx.output = &output_;
+
+            const std::int32_t rc = code->method_jit->execute(mctx);
+            const std::size_t ran_steps = static_cast<std::size_t>(mctx.steps_used) - steps_;
+            steps_ = static_cast<std::size_t>(mctx.steps_used);
+            pending_metric_steps_ += ran_steps;
+            if (context_ && context_->execution_metrics) {
+                context_->execution_metrics->call(static_cast<unsigned>(mctx.peak_calls));
+            }
+            flush_metrics();
+            if (rc != 0) {
+                throw code->method_jit->build_trap_diagnostic(mctx, site.span);
+            }
+            RegisterValue r;
+            r.i = mctx.result_out;
+            Value value = box(r, code->result);
+            if (!frames_.empty()) stack_.emplace_back(std::move(value));
+            else completed_ = std::move(value);
+            return true;
+        }
+    }
     const std::size_t limit=context_?context_->execution_limits.calls:128;
     if(register_file_.size()<(limit+2)*register_max_)register_file_.assign((limit+2)*register_max_,RegisterValue{});
     if(value_file_.size()<(limit+2)*value_max_)value_file_.resize((limit+2)*value_max_);
@@ -1283,7 +2067,7 @@ std::int64_t VirtualMachine::run_registers(const RegisterCode& c,RegisterValue* 
     const std::size_t step_limit=context_?context_->execution_limits.steps:std::numeric_limits<std::size_t>::max();
     const std::size_t call_limit=context_?context_->execution_limits.calls:128;
     unsigned poll=256;
-    bool try_native = c.native_back_edge && !observer_ && (!context_ || !context_->cancellation);
+    bool try_native = !c.native_loops.empty() && !observer_ && (!context_ || !context_->cancellation);
     // Value operands: registers, or (const_tag) the function's constant pool.
     auto V=[&](std::uint16_t x)->const Value&{return (x&const_tag)?c.value_constants[x&index_mask]:v[x];};
     auto operand=[&](Kind k,std::uint16_t x)->Value{return k==Kind::Any?V(x):box(r[x],k);};
@@ -1369,36 +2153,51 @@ std::int64_t VirtualMachine::run_registers(const RegisterCode& c,RegisterValue* 
                 auto out=unary_value(c.origin[pc-1]->text,box(r[i.b],static_cast<Kind>((i.t>>24)&0xf)),c.span(pc-1));
                 if(!unbox(out,i.x,r[i.a]))runtime_error(c.span(pc-1),"register VM result kind mismatch","E8002");break;}
             case R::Jump: {
-                if (try_native && pc-1 == c.native_back_edge) {
-                    // Wait for a hot back edge. Only the verified scalar/PlainRecord suffix is
-                    // compiled, and it never changes caller registers or VM state.
-                    constexpr unsigned hot_loop = 4096;
-                    if (c.native_loop_entries < hot_loop && ++c.native_loop_entries == hot_loop) {
-                        c.native_loop = compile_native_loop(c, [this](const std::string& type) -> const PlainRecordLayout* {
-                            auto* p = scalar_record_layout(type);
-                            return (p && *p) ? p->get() : nullptr;
-                        });
-                    }
-                    if (c.native_loop) {
-                        const std::size_t user_calls = register_user_base_ + depth;
-                        const std::size_t call_headroom = user_calls < call_limit ? (call_limit - user_calls) : 0;
-                        if (const auto completed = c.native_loop->resume(r, v, step_limit - steps_, call_headroom)) {
-                            steps_ += completed->steps;
-                            pending_metric_steps_ += completed->steps;
-                            if (context_ && context_->execution_metrics && c.native_loop->min_call_headroom() > 0) {
-                                context_->execution_metrics->call(static_cast<unsigned>(user_calls + c.native_loop->min_call_headroom()));
+                if (try_native && i.t < pc - 1) {
+                    const std::size_t edge = pc - 1;
+                    for (const auto& slot : c.native_loops) {
+                        if (slot.back_edge != edge) continue;
+                        if (slot.failed) break;
+                        constexpr unsigned hot_loop = 256;
+                        if (!slot.compiled && slot.entries < hot_loop && ++slot.entries == hot_loop) {
+                            auto plain_fn = [this](const std::string& type) -> const PlainRecordLayout* {
+                                auto* p = scalar_record_layout(type);
+                                return (p && *p) ? p->get() : nullptr;
+                            };
+                            slot.compiled = compile_native_loop(c, slot, plain_fn);
+                            if (!slot.compiled && slot.return_mode) {
+                                slot.return_mode = false;
+                                slot.compiled = compile_native_loop(c, slot, plain_fn);
                             }
-                            clear();
-                            return completed->value;
+                            if (!slot.compiled) slot.failed = true;
                         }
-                        // Includes overflow, call-depth limit, and exhausted budget. Re-execute from
-                        // the header to retain the exact diagnostic and its span.
-                        try_native = false;
-                    } else if (c.native_loop_entries == hot_loop) {
-                        try_native = false;
+                        if (slot.compiled) {
+                            const std::size_t user_calls = register_user_base_ + depth;
+                            const std::size_t call_headroom = user_calls < call_limit ? (call_limit - user_calls) : 0;
+                            if (const auto completed = slot.compiled->resume(r, v, step_limit - steps_, call_headroom)) {
+                                steps_ += completed->steps;
+                                pending_metric_steps_ += completed->steps;
+                                if (context_ && context_->execution_metrics && slot.compiled->min_call_headroom() > 0) {
+                                    context_->execution_metrics->call(static_cast<unsigned>(user_calls + slot.compiled->min_call_headroom()));
+                                }
+                                if (completed->deopt_commit) {
+                                    try_native = false;
+                                    break; // resume interpreter at header (pc = i.t)
+                                }
+                                if (completed->exited_loop) {
+                                    pc = slot.back_edge + 1;
+                                    goto jump_done;
+                                }
+                                clear();
+                                return completed->value;
+                            }
+                            try_native = false;
+                        }
+                        break;
                     }
                 }
                 pc=i.t;
+            jump_done:
                 break;
             }
             case R::JumpFalse:if(!r[i.a].i)pc=i.t;break;

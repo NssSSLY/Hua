@@ -181,6 +181,35 @@ Hello 和标量两模块冷构建中位 0.784／0.798 秒，EXE 约 0.46 MiB。�
 - 同机 200 万次迭代 4 字段 `Point` + `step(p, i)` 对照 Clang 23.1.2 `-O2 -static`：取模版 `point_mod_2M` 源码 `8.126 ms`（`1.000×` C++ `8.127 ms`）、HUAB `8.242 ms`（`1.014×`，相对关闭热循环 `486.9 ms` 提速 `59.1×`）；纯位掩码版 `point_mask_2M` 源码 `1.520 ms` / HUAB `1.526 ms`（相对 `456.1 ms` 提速 `298.9×`）。
 - `register_vm_tests.py` 46/46（含 5 项新增 `PlainRecord`/嵌套调用/迟发 `E4002`/预算与调用深度 `E4099` 精确计步差分）、4 项定向 CTest、完整 16 模块 `C3` 自举（`d1ccd905...`，`868,695,635` 步，`peak_calls 53`）与 `native_perf_batch1_tests.py --sdk huaBin` 全过；本地 `huaBin` 已同步。[验收记录](../.codex-sync/knowledge/bootstrap-performance/runs/2026-12-01-direct-run-plain-record-call-tier.md)
 
+### 0.2.23 普通 run 进程内轻量 `X64Emitter` 替换 Wasmtime 与 `List<int>` 零装箱热循环验收（2026-12-01，Step 0 + Step 1）
+
+- **稳定 ABI 与进程内发射器**：新增 `include/hua/runtime_abi.hpp`/`src/runtime_abi.cpp` 冻结 48B `HuaListI64Header`、`NativeVmCtx` 与 `hua_rt_list_i64_grow`；新增零依赖 `src/x64_emitter.hpp`（严格 W^X 4 KiB 分页 `CodeArena` + 轻量 `X64Emitter`），彻底替换 `src/register_native.hpp` 中的 Wasmtime 路径，接入硬件 `jo` 溢出检查、编译期证明精确的 64 位无符号常量乘法逆元除法/取模、多段顺序热循环独立编译（循环退出写回）及 `List<int>` 写循环部分提交去优化。
+- **同机 9 轮预热对照 Clang 23.1.2 `-O2 -static`**：
+  - `int_loop_5M`：HUAB `12.374 ms` / 源码 `12.727 ms`（**`0.99× / 1.01×` C++ `12.550 ms`**，原 Wasmtime `16.782 ms`）；
+  - `point_mod_2M`：HUAB `6.024 ms` / 源码 `5.966 ms`（**`1.05× / 1.04×` C++ `5.715 ms`**，原 Wasmtime `6.935 ms`）；
+  - `list_vec_300k`（30 万项 3 循环）：HUAB **`1.505 ms`** / 源码 **`1.495 ms`**（**`0.66×` C++ `2.277 ms`、反超 `1.52×`**，相对原 Wasmtime `15.607 ms` 提速 **`10.4×`**，首轮 `1.83 ms`）。
+- **正确性与自举**：`register_vm_tests.py` **51/51**（新增 5 组 `List<int>` 正/负例与迟发 `E4002` 部分提交去优化，双入口精确步数一致）、5 项定向回归、完整 16 模块 `C3` 自举（`d1ccd905...`，`868,695,635` 步，`peak_calls 53`）与 `native_perf_batch1_tests.py --sdk huaBin` 全过；本地 `huaBin` 已同步。[验收记录](../.codex-sync/knowledge/bootstrap-performance/runs/2026-12-01-inproc-x64-step0-step1.md)
+
+### 0.2.24 普通 run `HuaMapHeader` / `HuaStr` / `HuaBufHeader` 快路径与 `MapEntries` 扁平存储验收（2026-12-01，Step 2）
+
+- **稳定 C ABI 与扁平 Map 存储**：冻结 24B SSO `HuaStr`、48B `HuaMapHeader`、32B `HuaBufHeader` 与 10 项零装箱 `extern "C"` 帮手（`runtime_abi.{hpp,cpp}`）；在 `MapEntries` 内新增 `FlatIntSlot`（`map[int]int`）与 22B 内联 SSO `FlatStrSlot`（`map[string]int`），按需透明物化且 GC 跳过扁平标量 Map 边扫描。
+- **寄存器 VM 与 `X64Emitter` 扩面**：支持符号串 `"prefix" + format_int(n, 10)` / `str(n)` 零堆分配消除、`m[k] = v` / `maps.get_or` / `has` / `unwrap(m[k])` / `buffer.write_{str,int}` 直降 x86_64 帮手调用、最内层嵌套循环编译与 `return_mode = false` 自动回退。
+- **同机 9 轮预热对照 Clang 23.1.2 `-O2 -static`**：
+  - `map_str_50k`：HUAB **`12.291 ms`** / 源码 `13.357 ms`（**`1.12×` C++ `10.992 ms`**，较 Step 1 `42.239 ms` 提速 **`3.44×`**）；
+  - `map_int_100k`：HUAB **`12.343 ms`** / 源码 `13.541 ms`（较 Step 1 `43.201 ms` 提速 **`3.50×`**）；
+  - `buf_str_100k`：HUAB **`7.938 ms`** / 源码 `8.026 ms`（较 Step 1 `28.570 ms` 提速 **`3.60×`**，其中 10 万次 Buffer 写入循环由 `24.0 ms` 降至 **`1.77 ms`、`13.6×`**）。
+- **正确性与自举**：`register_vm_tests.py` **55/55**（新增 4 组 Map/Buffer 正负例，双入口精确步数一致）、7 项定向回归全过；完整 16 模块 `C3` 自举墙钟由 `118.21 s` 降至 **`83.932 s`（-29.0%）**，产物与步数逐字节一致（`d1ccd905...`，`868,695,635` 步）；本地 `huaBin` 已同步并通过 `native_perf_batch1_tests.py --sdk huaBin`。[验收记录](../.codex-sync/knowledge/bootstrap-performance/runs/2026-12-01-inproc-x64-step2-map-str.md)
+
+### 0.2.25 方法级 x86_64 编译、`.pclntab` 与 `.huac` 持久化编译缓存验收（2026-12-02，Step 3）
+
+- **方法级编译与 `.pclntab`**：冻结 96B `MethodVmCtx` 与 `RuntimeSymbolId` 重定位符号表；`X64Emitter` 新增 `call_rel32`、`mov_imm64_reloc`、`PcLnEntry` 与 `CodeArena::publish_relocated()`；新增 `include/hua/method_jit.hpp` / `src/method_jit.cpp` 支持闭合标量调用图（含递归/互调、硬件 `jo`、精确基本块计步与 `call_depth`/`peak_calls`）及 `.pclntab` 二分查找冷路径 `called from` 诊断还原。
+- **`.huac` 持久化编译缓存**：新增 `include/hua/huac.hpp` / `src/huac.cpp` 并接入 `hua run`（`src/main.cpp`）。采用 64B `HuacHeader` + 闭包清单（`size`/`mtime_ns`/`SHA-256`）+ `.text`/`.rodata`/`.reloc`/`.pclntab`，支持 Tier 1（直接加载执行，跳过前端与 VM）与 Tier 2（多模块 `.hua` 字节码缓存），支持 `HUA_CACHE_DIR`、`HUA_NO_HUAC=1` 与损坏回退自愈。
+- **同机实测**：
+  - 10 模块 250 函数 `.hua` 冷启动：`39.489 ms` → **`9.455 ms`（`4.18×`）**，持平空 C++ `-O2` EXE 进程启动（`9.689 ms`），进程内 `.huac` 校验+加载+执行 `< 1 ms`；
+  - 递归 `fib(32)`（705 万次调用）：寄存器解释器 `110.899 ms` → 无缓存 MethodJit `28.625 ms` → **`.huac` 命中 `21.766 ms`（`5.09×`）**；
+  - 完整 16 模块 `C3` 自举墙钟由 Step 2 的 `83.932 s` 再降至 **`77.695 s`（-7.4%，较 Step 1 累计 -34.3%）**，产物与步数逐字节一致（`d1ccd905...`，`868,695,635` 步，`peak_calls 53`）。
+- **正确性与回归**：`tests/huac_cache_tests.py` **8/8**、`register_vm_tests.py` **55/55**、`concurrency_tests.py` **69/416** 与 Step 2 三项预热基准零回退全过；本地 `huaBin` 已同步。[验收记录](../.codex-sync/knowledge/bootstrap-performance/runs/2026-12-02-inproc-x64-step3-huac-cache.md)
+
 ### 0.3 下一步
 
 <a id="cpp-parity-batches-20261128"></a>

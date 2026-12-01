@@ -7,6 +7,7 @@
 #include "hua/module.hpp"
 #include "hua/vm.hpp"
 #include "hua/archive.hpp"
+#include "hua/huac.hpp"
 #include "hua/lsp.hpp"
 #include <filesystem>
 #include <fstream>
@@ -169,16 +170,44 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
     try {
         hua::RuntimeContext context;context.input=&std::cin;context.working_directory=std::filesystem::current_path();context.execution_limits=execution.limits;context.execution_metrics=metrics;if(execute)context.arguments.assign(args.begin()+execution.arguments,args.end());
         auto path = std::filesystem::path(std::u8string(args[2].begin(), args[2].end()));
+        const std::string profile_tag = std::to_string(execution.limits.steps) + ":" +
+                                        std::to_string(execution.limits.calls);
         if(path.extension()==".huab") {
             if(build || args[1]=="ast" || args[1]=="interpret") { return usage_error(); }
+            if (args[1] == "run" && hua::huac_cache_enabled()) {
+                std::unique_ptr<hua::BytecodeImage> unused_cached;
+                const auto huac = hua::try_run_huac(path, profile_tag, execution.limits, metrics, output, std::cerr, unused_cached);
+                if (huac.hit) return huac.exit_code;
+            }
             image=std::make_unique<hua::BytecodeImage>(hua::read_huab(path));
             if(args[1]=="check")output<<"OK\n";
             else if(args[1]=="bytecode")output<<hua::disassemble(image->bytecode);
-            else return hua::report_entry(hua::VirtualMachine(image->model,output,&context).run(image->bytecode),std::cerr);
+            else {
+                hua::VirtualMachine vm(image->model, output, &context);
+                if (hua::huac_cache_enabled()) {
+                    if (auto compiled = vm.try_compile_native_module(image->bytecode)) {
+                        hua::SourceSpan entry_span{};
+                        if (auto it = image->model.functions.find("main"); it != image->model.functions.end() && it->second) {
+                            entry_span = it->second->span;
+                        }
+                        hua::write_huac_native(path, profile_tag, {path}, *compiled, entry_span);
+                    }
+                }
+                return hua::report_entry(vm.run(image->bytecode),std::cerr);
+            }
             return 0;
         }
         if(build&&args.size()==5&&std::filesystem::path(std::u8string(args[4].begin(),args[4].end())).extension()!=".huab")return usage_error();
         if (args[1] != "ast") {
+            if (args[1] == "run" && hua::huac_cache_enabled()) {
+                std::unique_ptr<hua::BytecodeImage> cached;
+                const auto huac = hua::try_run_huac(path, profile_tag, execution.limits, metrics, output, std::cerr, cached);
+                if (huac.hit) return huac.exit_code;
+                if (cached) {
+                    image = std::move(cached);
+                    return hua::report_entry(hua::VirtualMachine(image->model, output, &context).run(image->bytecode), std::cerr);
+                }
+            }
             const auto& tree = loader.load(path);
             auto model = hua::SemanticAnalyzer{}.analyze(tree,loader.externals());
             if (args[1] == "check") output << "OK\n";
@@ -191,7 +220,32 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
                     if(out.extension()!=".huab") { return usage_error(); }
                     hua::write_huab(out,bytecode,model,loader.sources());auto out_utf8=out.u8string();output<<"Built "<<std::string(out_utf8.begin(),out_utf8.end())<<'\n';
                 } else if (args[1] == "bytecode") output << hua::disassemble(bytecode);
-                else return hua::report_entry(hua::VirtualMachine(model, output,&context).run(bytecode),std::cerr);
+                else {
+                    hua::VirtualMachine vm(model, output, &context);
+                    if (hua::huac_cache_enabled()) {
+                        std::vector<std::filesystem::path> closure;
+                        bool all_on_disk = true;
+                        for (const auto* s : loader.sources()) {
+                            if (const auto* fp = loader.file_path(s->filename())) closure.push_back(*fp);
+                            else { all_on_disk = false; break; }
+                        }
+                        if (all_on_disk && !closure.empty()) {
+                            std::error_code ec;
+                            const auto manifest_toml = path.parent_path() / "hua.toml";
+                            if (std::filesystem::is_regular_file(manifest_toml, ec)) closure.push_back(manifest_toml);
+                            if (auto compiled = vm.try_compile_native_module(bytecode)) {
+                                hua::SourceSpan entry_span{};
+                                if (auto it = model.functions.find("main"); it != model.functions.end() && it->second) {
+                                    entry_span = it->second->span;
+                                }
+                                hua::write_huac_native(path, profile_tag, closure, *compiled, entry_span);
+                            } else {
+                                hua::write_huac_bytecode(path, profile_tag, closure, bytecode, model, loader.sources());
+                            }
+                        }
+                    }
+                    return hua::report_entry(vm.run(bytecode),std::cerr);
+                }
             }
             return 0;
         }

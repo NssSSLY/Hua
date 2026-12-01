@@ -1,5 +1,27 @@
 # 当前状态
 
+## 2026-12-02 Step 3 完成：方法级 x86_64 编译、`.pclntab` 冷路径诊断与 `.huac` 持久化编译缓存
+
+基于 Step 0–2 完成 Step 3 收官（尚未提交/推送 Git）：
+- 冻结 96B `MethodVmCtx` 与 `RuntimeSymbolId` 重定位符号表；在 `X64Emitter` 新增 `call_rel32`、`mov_imm64_reloc`、`PcLnEntry` 与 `CodeArena::publish_relocated()`；新增 `include/hua/method_jit.hpp` / `src/method_jit.cpp` 实现闭合标量调用图（含递归/互调）的方法级 x86_64 编译与 `.pclntab` 冷路径 `called from` 诊断还原。
+- 新增 `include/hua/huac.hpp` / `src/huac.cpp` 落地 64B 头 `.huac` 持久化编译缓存并接入 `hua run`：Tier 1 直接加载执行 `.text`/`.rodata`/`.reloc`/`.pclntab`（跳过前端与 VM），Tier 2 为通用多模块 `.hua` 缓存伴随 `.huac.huab`，支持闭包 `mtime`/`size`/`SHA-256` 校验与损坏自愈。
+- 同机实测：10 模块 250 函数 `.hua` 冷启动由 `39.489 ms` 降至 **`9.455 ms`（`4.18×`，持平空 C++ `-O2` EXE 启动 `9.689 ms`，进程内 `< 1 ms`）**；递归 `fib(32)` 由 `110.899 ms` 降至 **`21.766 ms`（`5.09×`）**；完整 16 模块 `C3` 自举墙钟由 `83.932 s` 再降至 **`77.695 s`（-7.4%，较 Step 1 累计 -34.3%）**，SHA-256（`d1ccd905...`）与精确步数（`868,695,635`）完全一致。
+- `huac_cache_tests.py`（8/8）、`register_vm_tests.py`（55/55）、`concurrency_tests.py`（69/416）与 Step 2 基准全过，`huaBin/` 已同步。[验收记录](knowledge/bootstrap-performance/runs/2026-12-02-inproc-x64-step3-huac-cache.md)
+
+## 2026-12-01 Step 2 完成：`HuaMapHeader` / `HuaStr` / `HuaBufHeader` 快路径与 `MapEntries` 扁平存储
+
+基于 Step 0 + Step 1 完成 Step 2（尚未提交/推送 Git）：
+- 冻结 24B SSO `HuaStr`、48B `HuaMapHeader`、32B `HuaBufHeader` 与 10 项零装箱 `extern "C"` 帮手；在 `MapEntries` 新增 `FlatIntSlot` 与 22B SSO `FlatStrSlot`（透明按需物化、GC 跳过扁平标量 Map）；`X64Emitter` 与 `NativeLoopLowerer` 接入 `"prefix" + format_int(n, 10)`/`str(n)` 零堆分配消除、Map 读写与 Buffer 写入热循环。
+- 同机预热对照 C++ `-O2`：`map_str_50k` **`12.29 ms`**（**`1.12×` C++ `10.99 ms`，`3.44×` 提速**）、`map_int_100k` **`12.34 ms`**（`3.50×` 提速）、`buf_str_100k` **`7.94 ms`**（`3.60×` 提速，Buffer 写入循环 `24.0 → 1.77 ms`）。
+- 55 组寄存器 VM 差分、7 项定向回归与 `huaBin` SDK 回归全过；完整 16 模块 `C3` 自举墙钟由 `118.21 s` 降至 **`83.93 s`（-29.0%）**，SHA-256（`d1ccd905...`）与精确步数（`868,695,635`）完全一致。下一阶段为 **Step 3（方法级/全模块 LIR + `.pclntab` + `.huac` 持久化编译缓存）**。[验收记录](knowledge/bootstrap-performance/runs/2026-12-01-inproc-x64-step2-map-str.md)
+
+## 2026-12-01 Step 0 + Step 1 完成：稳定 `List<int>` C ABI + 进程内轻量 `X64Emitter` 替换 Wasmtime
+
+基于 `main@ae89700` 完成进程内 x86_64 发射器路线 Step 0 与 Step 1（尚未提交/推送 Git）：
+- 新增 `include/hua/runtime_abi.hpp`/`src/runtime_abi.cpp` 冻结 `HuaListI64Header`（48B）与 `NativeVmCtx`（40B）稳定 C ABI；新增零依赖 `src/x64_emitter.hpp`（严格 W^X `CodeArena` + `X64Emitter`），彻底替换 `src/register_native.hpp` 中的 Wasmtime 路径，并在 `src/register_vm.cpp` 支持单函数多段热循环独立编译与 `List<int>` 零装箱热循环（含写循环部分提交去优化）。
+- 同机预热对照 C++ `-O2`：`int_loop_5M` `12.37/12.73 ms`（`0.99×/1.01×` C++ `12.55 ms`）、`point_mod_2M` `6.02/5.97 ms`（`1.05×/1.04×` C++ `5.72 ms`）、`list_vec_300k` **`1.50/1.50 ms`**（**`0.66×` C++ `2.28 ms`，反超 `1.52×`，较 Wasmtime `15.61 ms` 提速 `10.4×`**）。
+- 51 组寄存器 VM 差分、5 项定向回归、完整 16 模块 `C3`（`d1ccd905...`，`868,695,635` 步）与 `huaBin` SDK 回归全过；下一阶段为 Step 2（`HuaMapHeader` + `HuaStr` 快路径）与 Step 3（方法级编译 + `.huac` 持久化缓存）。[验收记录](knowledge/bootstrap-performance/runs/2026-12-01-inproc-x64-step0-step1.md)
+
 ## 2026-12-01 普通 run `PlainRecord` 固定布局结构体 + `range` + 直接调用热点
 
 共享寄存器 VM 原生热循环层已支持全 `int`/`bool` 固定布局 `PlainRecord` SROA、`for i in 0..n`（`R::IterNext`）与动态上界守卫、最多 4 层无环纯直接调用内联及精确步权计步。200 万次迭代 4 字段 `Point` + `step(p, i)` 对照 Clang `-O2`：取模版源码 `8.126 ms`（`1.000×`）、HUAB `8.242 ms`（`1.014×`，提速 `59.1×`），位掩码版 `1.520/1.526 ms`（提速 `298.9×`）。46 组寄存器 VM 差分（含迟发 `E4002`、预算/调用深度 `E4099` 与只读值复制）、4 项定向 CTest、完整 16 模块 `C3`（`d1ccd905...`，`868,695,635` 步）与 `native_perf_batch1_tests.py --sdk huaBin` 全过；本地 `huaBin` 已同步（尚未提交/推送 Git）。[验收记录](knowledge/bootstrap-performance/runs/2026-12-01-direct-run-plain-record-call-tier.md)

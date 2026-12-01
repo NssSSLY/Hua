@@ -218,6 +218,7 @@ void heap_edges(const StructData& x,const HeapVisitor& v){
 #endif
 heap_edges(x.fields,v);}
 void heap_edges(const MapData& x,const HeapVisitor& v){
+    if(x.entries.is_flat_scalar())return;
 #ifdef HUA_GC_COST_PROFILE
     if(gc_cost::current){++gc_cost::current->map_scans;gc_cost::current->map_entries+=x.entries.size();}
 #endif

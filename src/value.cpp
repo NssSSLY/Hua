@@ -757,7 +757,18 @@ MapEntries::iterator map_find(const MapValue& m,const Value& key,const SourceSpa
     }
     return m.data->entries.find(map_key(m,key,s));
 }
-void map_put(MapValue& m,const Value& key,Value value,const SourceSpan& s,bool contextual) {if(!m.writable)runtime_error(s,"cannot mutate a read-only map","E4007");auto k=map_key(m,key,s);auto v=enforce_type(std::move(value),m.data->item_type,s,contextual);if(m.data->entries.size()>=1000000&&!m.data->entries.contains(k))runtime_error(s,"map entry limit exceeded","E4099");m.data->entries.insert_or_assign(k,copy_value(v));}
+void map_put(MapValue& m,const Value& key,Value value,const SourceSpan& s,bool contextual) {
+    if(!m.writable)runtime_error(s,"cannot mutate a read-only map","E4007");
+    auto k=map_key(m,key,s);auto v=enforce_type(std::move(value),m.data->item_type,s,contextual);
+    if(m.data->entries.size()>=1000000&&!m.data->entries.contains(k))runtime_error(s,"map entry limit exceeded","E4099");
+    if(m.data->item_type=="int"){
+        if(const auto* iv=hua::get_if<I>(&v.data)){
+            if(m.data->key_type=="int"){m.data->entries.put_int_val(hua::get<I>(k),*iv);return;}
+            if(m.data->key_type=="string"){m.data->entries.put_str_val(hua::get<std::string>(k),*iv);return;}
+        }
+    }
+    m.data->entries.insert_or_assign(k,copy_value(v));
+}
 Value index_value(const Value& base,const Value& key,const SourceSpan& s) {
     if(auto m=hua::get_if<MapValue>(&base.data)){auto found=map_find(*m,key,s);if(found==m->data->entries.end())return {};retain_record_alias(found->second);return m->writable?found->second:read_only(found->second);}
     auto p=cget_if<SliceValue>(&base.data);if(!p)runtime_error(s,"index requires a slice, array or map","E4003");auto i=as_int(key,s);if(i<0||static_cast<std::size_t>(i)>=p->length)runtime_error(s,"index out of bounds","E4006");return sequence_read(*p,static_cast<std::size_t>(i));
@@ -778,6 +789,12 @@ void location_write(const ValueLocation& l,const Value& value,const SourceSpan& 
     if(l.sequence)sequence_write(*l.sequence,l.index,value);
     else if(l.map){
         if(l.map->entries.size()>=1000000 && !l.map->entries.contains(*l.key))runtime_error(span,"map entry limit exceeded","E4099");
+        if(l.map->item_type=="int"){
+            if(const auto* iv=hua::get_if<I>(&value.data)){
+                if(l.map->key_type=="int"){l.map->entries.put_int_val(hua::get<I>(*l.key),*iv);return;}
+                if(l.map->key_type=="string"){l.map->entries.put_str_val(hua::get<std::string>(*l.key),*iv);return;}
+            }
+        }
         l.map->entries.insert_or_assign(*l.key,copy_value(value));
     }else *l.value=copy_value(value);
 }

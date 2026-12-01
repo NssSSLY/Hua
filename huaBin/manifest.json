@@ -17,10 +17,10 @@
       "source": "scripts/hua-build.ps1"
     },
     "bin/hua.exe": {
-      "bytes": 6990336,
+      "bytes": 7205888,
       "role": "host",
-      "sha256": "6dd6d92d94f758d976744bb33fa4048ec896701f745ad853fc3002f5ba195745",
-      "source": "tests/artifacts/run-parity-native-loops/sdk-hua.exe"
+      "sha256": "8dc90e591a453ebffb6383d67b83a9645f1f61939f7cef5b4fcee20aa073700c",
+      "source": "tests/build/hua.exe"
     },
     "bin/wasmtime.dll": {
       "bytes": 22389760,
@@ -197,9 +197,9 @@
       "source": "include/hua/lsp.hpp"
     },
     "include/hua/map_entries.hpp": {
-      "bytes": 10362,
+      "bytes": 23584,
       "role": "runtime_header",
-      "sha256": "c2ebd68223038082c47ec93e239d09f7a1c470e2953f96d6611be98cb6f425a1",
+      "sha256": "4648e87f6e0c40b72b9c892e9c57a020b95f3046abdc570cf154f8bdb66d4a1b",
       "source": "include/hua/map_entries.hpp"
     },
     "include/hua/module.hpp": {
@@ -304,6 +304,12 @@
       "sha256": "57329a201bba42a0666a6a0a975c10bcf98b75a21a6d62b49a1bf10aa5d986ea",
       "source": "include/hua/runtime.hpp"
     },
+    "include/hua/runtime_abi.hpp": {
+      "role": "header",
+      "bytes": 9097,
+      "sha256": "44652db3a9da71f69ea6bc5433d1980bc044886db5838bc238e75d5f3bc7d742",
+      "source": "include/hua/runtime_abi.hpp"
+    },
     "include/hua/sema.hpp": {
       "bytes": 5200,
       "role": "runtime_header",
@@ -365,9 +371,9 @@
       "source": "include/hua/value.hpp"
     },
     "include/hua/vm.hpp": {
-      "bytes": 17735,
+      "bytes": 18005,
       "role": "runtime_header",
-      "sha256": "adde4c155b71d94993166c6fded7309842a2477b2942f0b18f062e4b593d172a",
+      "sha256": "5405e42887cdedf418b0bd9ddf70138e2aab436ab0fe3faf71af82ea1ee83cfa",
       "source": "include/hua/vm.hpp"
     },
     "lib/bootstrap/compiler.huab": {
@@ -407,10 +413,10 @@
       "source": "tests/artifacts/huab-vm-opt-20261128/kit-input/libhua_frontend.a"
     },
     "lib/windows-x86_64/libhua_semantics.a": {
-      "bytes": 13252968,
+      "bytes": 14069018,
       "role": "target_runtime",
-      "sha256": "c0da3962c96df1221456e5cd8c558005bd2d58d7de26510964c180a75edc0a74",
-      "source": "tests/artifacts/run-parity-native-loops/libhua_semantics.a"
+      "sha256": "eb6df4943d97417d4aace434c892d78d9070fb88e53cf19e084e727472b3eb2e",
+      "source": "tests/build/libhua_semantics.a"
     },
     "licenses/Hua.txt": {
       "bytes": 11357,

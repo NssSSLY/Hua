@@ -7,6 +7,7 @@
 #include "hua/entry.hpp"
 namespace hua {
 struct BuiltinInfo;
+struct CompiledMethodImage;
 // Optional diagnostics borrow values only for the duration of a boundary callback.
 // They do not change bytecode, instruction budgets, or child Task executors.
 struct VMCallObserver {
@@ -24,6 +25,9 @@ public:
     EntryResult run(const Bytecode& bytecode);
     // Entry function name for run (hua test runs each @test function this way).
     void set_entry(std::string name){entry_name_=std::move(name);}
+    // Attempts to compile the entry function and its closed call graph into a
+    // relocatable native x86_64 image (for .huac persistent caching).
+    std::optional<CompiledMethodImage> try_compile_native_module(const Bytecode& bytecode);
 private:
     friend struct VmSlotTestAccess;
     VMCallObserver* observer_{};

@@ -538,4 +538,157 @@ fn main() {
 }
 """, options=('--execution-profile', 'compiler'), diagnostic='E4099')
 
+compiled_loop_case('native_loop_list_append_update_sum', """import std.list as list
+fn kernel(n int) int {
+    let empty []int = []
+    var xs = list.from_slice(empty)
+    for i in 0..n {
+        unwrap(list.append(xs, (i * 17 + 3) % 1000003))
+    }
+    for i in 0..n {
+        let v = unwrap(list.get(xs, i))
+        unwrap(list.set(xs, i, v + (i & 255)))
+    }
+    var acc = 0
+    for i in 0..n {
+        acc = (acc + unwrap(list.get(xs, i))) % 1000000007
+    }
+    return acc + list.len(xs)
+}
+fn main() { print(kernel(5001), kernel(5002)) }
+""", options=('--execution-profile', 'compiler'))
+
+compiled_loop_case('native_loop_list_limit_exceeded', """import std.list as list
+fn fill(xs mut List<int>, n int) int {
+    for i in 0..n {
+        unwrap(list.append(xs, i))
+    }
+    return list.len(xs)
+}
+fn main() {
+    let empty []int = []
+    var xs = list.from_slice(empty)
+    fill(xs, 999500)
+    print(fill(xs, 1000))
+}
+""", options=('--execution-profile', 'compiler'), diagnostic='E4009')
+
+compiled_loop_case('native_loop_list_oob_deopt', """import std.list as list
+fn sum_oob(xs List<int>, n int) int {
+    var acc = 0
+    for i in 0..n {
+        acc = (acc + unwrap(list.get(xs, i))) % 1000000007
+    }
+    return acc
+}
+fn main() {
+    let empty []int = []
+    var xs = list.from_slice(empty)
+    for i in 0..1000 { unwrap(list.append(xs, i)) }
+    print(sum_oob(xs, 1500))
+}
+""", options=('--execution-profile', 'compiler'), diagnostic='E4009')
+
+compiled_loop_case('native_loop_list_late_overflow', """import std.list as list
+fn mutate_overflow(xs mut List<int>, n int) int {
+    for i in 0..n {
+        let v = unwrap(list.get(xs, i))
+        unwrap(list.set(xs, i, v + (i & 255)))
+    }
+    return list.len(xs)
+}
+fn main() {
+    let empty []int = []
+    var xs = list.from_slice(empty)
+    for i in 0..2000 { unwrap(list.append(xs, i)) }
+    unwrap(list.set(xs, 1500, 9223372036854775807))
+    print(mutate_overflow(xs, 2000))
+}
+""", options=('--execution-profile', 'compiler'), diagnostic='E4002')
+
+compiled_loop_case('native_loop_list_alias_guard', """import std.list as list
+fn mix(a mut List<int>, b List<int>, n int) int {
+    for i in 0..n {
+        let v = unwrap(list.get(b, i))
+        unwrap(list.set(a, i, v + 1))
+    }
+    var s = 0
+    for i in 0..n { s += unwrap(list.get(b, i)) }
+    return s
+}
+fn main() {
+    let empty []int = []
+    var xs = list.from_slice(empty)
+    for i in 0..1200 { unwrap(list.append(xs, i)) }
+    print(mix(xs, xs, 1200))
+}
+""", options=('--execution-profile', 'compiler'))
+
+compiled_loop_case('native_loop_map_string_keys', """import std.maps as maps
+import std.strings as strings
+fn kernel(n int) int {
+    var m = map[string]int{}
+    for i in 0..n {
+        let k = "k" + strings.format_int(i, 10)
+        m[k] = i * 3 + 1
+    }
+    var acc = 0
+    for i in 0..n {
+        let k = "k" + strings.format_int(i, 10)
+        if has(m, k) {
+            acc = (acc + unwrap(m[k])) % 1000000007
+        }
+        acc = (acc + maps.get_or(m, "missing" + strings.format_int(i, 10), 7)) % 1000000007
+    }
+    return acc
+}
+fn main() { print(kernel(1200), kernel(1201)) }
+""", options=('--execution-profile', 'compiler'))
+
+compiled_loop_case('native_loop_map_int_keys', """import std.maps as maps
+fn kernel(n int) int {
+    var m = map[int]int{}
+    for i in 0..n {
+        m[i] = (i * 7 + 5) % 1000003
+    }
+    var acc = 0
+    for i in 0..n {
+        if has(m, i) {
+            acc = (acc + maps.get_or(m, i, 0) + unwrap(m[i])) % 1000000007
+        }
+    }
+    return acc
+}
+fn main() { print(kernel(1200), kernel(1201)) }
+""", options=('--execution-profile', 'compiler'))
+
+compiled_loop_case('native_loop_map_missing_unwrap', """import std.strings as strings
+fn kernel(n int) int {
+    var m = map[string]int{}
+    for i in 0..500 {
+        m["k" + strings.format_int(i, 10)] = i
+    }
+    var acc = 0
+    for i in 0..n {
+        acc += unwrap(m["k" + strings.format_int(i, 10)])
+    }
+    return acc
+}
+fn main() { print(kernel(800)) }
+""", options=('--execution-profile', 'compiler'), diagnostic='E4009')
+
+compiled_loop_case('native_loop_buffer_write', """import std.buffer as buffer
+fn build(n int) int {
+    var b = buffer.new()
+    for i in 0..n {
+        buffer.write_str(b, "v=")
+        buffer.write_int(b, i)
+        buffer.write_str(b, ",")
+    }
+    let s = unwrap(buffer.take_text(b))
+    return len(s)
+}
+fn main() { print(build(1200), build(1201)) }
+""", options=('--execution-profile', 'compiler'))
+
 print(f'register VM differential OK ({checks} programs)')
