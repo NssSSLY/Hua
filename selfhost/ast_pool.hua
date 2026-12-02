@@ -264,8 +264,10 @@ pub fn span(pool Pool, source SourceId, start int, end int) Result<SourceSpan> {
     return ok(SourceSpan{source:source,start:start,end:end,line:lo,column:start-info.lines[lo-1]+1})
 }
 pub fn get(pool Pool, id NodeId) Result<Node> {
-    if id.pool != pool.identity || id.index < 0 || id.index >= count(pool) { return err("AST_BAD_NODE_ID") }
-    let node = list.get(pool.nodes,id.index)?
+    if id.pool != pool.identity || id.index < 0 { return err("AST_BAD_NODE_ID") }
+    let item = list.get(pool.nodes,id.index)
+    if is_err(item) { return err("AST_BAD_NODE_ID") }
+    let node = unwrap(item)
     if !same(node.id,id) { return err("AST_BAD_NODE_ID") }
     return ok(node)
 }

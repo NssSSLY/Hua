@@ -3,6 +3,7 @@
 // The generated scalar entry uses the same source locations and checked
 // integer operations as the full native runtime, without boxed containers.
 #include "hua/source.hpp"
+#include "hua/execution.hpp"
 #include <array>
 #include <cstdint>
 #include <initializer_list>
@@ -25,7 +26,7 @@ inline Value to_value(const Str& value) { return std::string_view(value); }
 [[noreturn]] void fail(const SourceSpan& site, const char* message, const char* code);
 
 struct ScalarState {
-    static constexpr unsigned call_limit = 128;
+    static constexpr unsigned call_limit = hua::default_call_limit;
     std::array<const SourceSpan*, call_limit> sites{};
     unsigned depth = 0;
 };
@@ -33,7 +34,15 @@ inline ScalarState scalar_state;
 
 inline unsigned enter_scalar(const SourceSpan& site) {
     const unsigned d = scalar_state.depth;
-    if (d >= ScalarState::call_limit) [[unlikely]] fail(site, "function call depth limit exceeded (128)", "E4099");
+    if (d >= ScalarState::call_limit) [[unlikely]] {
+        const auto message = "function call depth limit exceeded (" + std::to_string(ScalarState::call_limit) + ")";
+        fail(site, message.c_str(), "E4099");
+    }
+#ifdef _WIN32
+    if (d >= 128 && hua::native_stack_available() < 128 * 1024) [[unlikely]] {
+        fail(site, "native stack reserve exhausted", "E4099");
+    }
+#endif
     scalar_state.sites[d] = &site;
     scalar_state.depth = d + 1;
     return d;

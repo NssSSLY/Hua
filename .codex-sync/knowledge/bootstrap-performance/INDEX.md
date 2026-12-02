@@ -1,5 +1,13 @@
 # Hua自举性能项目记忆索引
 
+- 2026-12-02 [P2 D007 诊断聚合](runs/2026-12-02-p2-d007-diagnostics.md)。
+
+- 2026-12-02 [P1 收口与 `huaBin/` 同步](runs/2026-12-02-p1-integrated.md)：深调用 `1024`（`HUA-D041`）、`map[int]int` `1.168×` / Buffer `1.010×` 达标，`fork_values` 实测无净收益已撤回，`huaBin/` 达成 `C2 == C3` 不动点（`c1275b1d...`）并通过 66 项寄存器差分与 97 项清单校验。
+
+- 2026-12-02 [HUA-D040 遗留修复与 P1 基线](runs/2026-12-02-d040-follow-up-p1.md)。
+
+- 2026-12-02 [HUA-D040 预算与缓存修复](runs/2026-12-02-d040-jit-budget-and-cache.md)。
+
 ## 现状综合评估、Step 3 复核勘误与下一步方向（2026-12-02）
 
 基于 `main@8d21ef9` 全面评估性能、安全、实用性、易用性与生态边界，实测发现并登记两个 P0 缺陷（`HUA-D040`：方法级 JIT 预算耗尽步数/位置偏移、`.huac` Tier 1 无密钥可伪造与缺版本键），修正 `C3` 单次测量归因与冷启动指标口径，明确 P1（真实代码覆盖、调用深度 `HUA-D041`、`map[int]int`/Buffer 补齐）、P2（Linux `HUA-D042`、TCP/HTTP 服务端、诊断语法）与 P3（`.pclntab` 调试剖析 `HUA-D043`）实施顺序。[完整评估](designs/2026-12-02-status-and-next-directions.md)

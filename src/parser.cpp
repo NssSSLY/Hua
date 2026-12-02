@@ -114,7 +114,7 @@ NodePtr Parser::parse_tolerant(std::vector<Diagnostic>& errors) {
         try {
             root->add(statement());
         } catch (const Diagnostic& err) {
-            if (errors.size() < 32) errors.push_back(err);
+            if (errors.size() < check_diagnostic_limit) errors.push_back(err);
             if (pos_ == before && !at(K::End)) take();
             synchronize(true);
         }
@@ -332,14 +332,14 @@ NodePtr Parser::block() {
             try {
                 node->add(statement());
             } catch (const Diagnostic& err) {
-                if (recovery_errors_->size() < 32) recovery_errors_->push_back(err);
+                if (recovery_errors_->size() < check_diagnostic_limit) recovery_errors_->push_back(err);
                 if (pos_ == before && !at(K::RBrace) && !at(K::End)) take();
                 synchronize(false);
             }
         }
         if (at(K::RBrace)) {
             take();
-        } else if (recovery_errors_->size() < 32) {
+        } else if (recovery_errors_->size() < check_diagnostic_limit) {
             recovery_errors_->emplace_back("E2001", peek().span, "expected } to close block");
         }
         finish(*node);

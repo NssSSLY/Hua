@@ -567,7 +567,7 @@ def main() -> None:
 
     try:
         cache_dir = work / "release-cache"
-        env = clean_env({"HUA_RELEASE_CACHE": str(cache_dir)})
+        env = clean_env({"HUA_RELEASE_CACHE": str(cache_dir), "HUA_TRUST_RELEASE_CACHE": "1"})
 
         src_tree = work / "workspace_src"
         entry = create_multi_package_workspace(src_tree)

@@ -16,7 +16,8 @@ def verify(sdk, work):
     temporary = work / "temporary"
     temporary.mkdir()
     host = sdk / "bin/hua.exe"
-    env = os.environ | {"HUA_HOME": str(sdk), "TMP": str(temporary), "TEMP": str(temporary)}
+    env = os.environ | {"HUA_HOME": str(sdk), "TMP": str(temporary), "TEMP": str(temporary),
+                        "HUA_TRUST_RELEASE_CACHE": "1"}
     cache = work / "application-cache"
 
     def command(args, *, directory=project, cache_root=cache, success=True):

@@ -1,5 +1,6 @@
 """End-to-end LSP protocol tests for `hua lsp` (diagnostics, semantic tokens, hover, outline, definition, completion, multi-error recovery)."""
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -392,6 +393,32 @@ def main() -> int:
             })
             diags = wait_diagnostics(proc, notifications, main_uri)
             assert diags == [], f"Expected 0 diagnostics after fix, got {diags}"
+
+            # Compare semantic aggregation in the editor and on the same disk source.
+            diagnostic_file = tmp_dir / "independent_errors.hua"
+            diagnostic_code = (
+                "fn first() { print(missing_first) }\n"
+                "fn second() { print(missing_second) }\n"
+                "fn third() { print(missing_third) }\n"
+            )
+            diagnostic_file.write_text(diagnostic_code, encoding="utf-8")
+            diagnostic_uri = diagnostic_file.as_uri()
+            send_msg(proc, {
+                "jsonrpc": "2.0", "method": "textDocument/didOpen",
+                "params": {"textDocument": {"uri": diagnostic_uri, "languageId": "hua",
+                                            "version": 1, "text": diagnostic_code}},
+            })
+            diags = wait_diagnostics(proc, notifications, diagnostic_uri)
+            cli = subprocess.run([hua_exe, "check", diagnostic_file], capture_output=True, text=True,
+                                 encoding="utf-8", timeout=10)
+            assert cli.returncode == 1 and not cli.stdout, cli
+            positions = [
+                (code, int(line) - 1, int(col) - 1)
+                for code, line, col in re.findall(r"error\[(E\d+)\]: [^\n]+\n --> [^\n]+:(\d+):(\d+)", cli.stderr)
+            ]
+            assert positions == [
+                (d["code"], d["range"]["start"]["line"], d["range"]["start"]["character"]) for d in diags
+            ] and len(positions) == 3, (positions, diags)
 
             # 9. Clean shutdown + exit
             rid = next_id()

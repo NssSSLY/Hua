@@ -18,6 +18,7 @@ def verify(sdk, work, benchmark):
         env.pop(key, None)
     root = work / "cache"
     env["HUA_RELEASE_CACHE"] = str(root)
+    env["HUA_TRUST_RELEASE_CACHE"] = "1"
     host = sdk / "bin/hua.exe"
     report = {}
     sdk_manifest = json.loads((sdk / "manifest.json").read_text(encoding="utf-8"))
@@ -60,6 +61,12 @@ def verify(sdk, work, benchmark):
     run("hello-cold", hello, out, (1, 1, 1))
     baseline = sha256(out.read_bytes()).hexdigest()
     run("hello-hot", hello, out, (0, 0, 0))
+    before = set(root.iterdir())
+    untrusted = run("populated-cache-without-trust", hello, out, (1, 1, 1),
+                    override={"HUA_TRUST_RELEASE_CACHE": ""})
+    assert untrusted["cache_status"] == "bypass", untrusted
+    assert set(root.iterdir()) == before
+    executable(out, "hello")
     out.unlink()
     run("recover", hello, out, (0, 0, 0))
     assert sha256(out.read_bytes()).hexdigest() == baseline

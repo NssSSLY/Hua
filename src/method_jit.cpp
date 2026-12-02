@@ -31,6 +31,7 @@ constexpr std::uint32_t kTrapCallDepth     = 4;
 constexpr std::uint32_t kTrapShiftRange    = 5;
 constexpr std::uint32_t kTrapShiftOverflow = 6;
 constexpr std::uint32_t kTrapRangeZero     = 7;
+constexpr std::uint32_t kTrapDivOverflow   = 8;
 
 // Internal Hua native calling convention: R15 = MethodVmCtx*, R14 = steps_used,
 // args in RCX, RDX, R8, R9, R10, R11 (max 6 args).
@@ -85,22 +86,10 @@ bool emit_function(X64Emitter& e, const MethodFnIR& fn,
 
     const std::size_t n = fn.code.size();
     std::vector<Label> pc_labels(n + 1);
-    std::vector<bool> is_bb_start(n, false);
-    is_bb_start[0] = true;
-
-    for (std::size_t pc = 0; pc < n; ++pc) {
-        const auto& ins = fn.code[pc];
-        if (ins.op == MethodOp::Jump || ins.op == MethodOp::JumpFalse ||
-            ins.op == MethodOp::JumpTrue || ins.op == MethodOp::IterNext) {
-            if (ins.target > n) return false;
-            if (ins.target < n) is_bb_start[ins.target] = true;
-            if (pc + 1 < n) is_bb_start[pc + 1] = true;
-        } else if (ins.op == MethodOp::Call || ins.op == MethodOp::Return ||
-                   ins.op == MethodOp::ReturnVoid || ins.op == MethodOp::PrintI64 ||
-                   ins.op == MethodOp::PrintBool || ins.op == MethodOp::PrintStr ||
-                   ins.op == MethodOp::MonotonicNs) {
-            if (pc + 1 < n) is_bb_start[pc + 1] = true;
-        }
+    for (const auto& ins : fn.code) {
+        if ((ins.op == MethodOp::Jump || ins.op == MethodOp::JumpFalse ||
+             ins.op == MethodOp::JumpTrue || ins.op == MethodOp::IterNext) &&
+            ins.target > n) return false;
     }
 
     // Prologue
@@ -129,16 +118,11 @@ bool emit_function(X64Emitter& e, const MethodFnIR& fn,
         e.record_pcln(ins.file_id, ins.line, ins.col, fn.name_id, ins.start_offset, ins.end_offset);
         const auto ins_pc_off = static_cast<std::uint32_t>(e.buf.size());
 
-        // Basic-block step accounting: exact match to register_vm.cpp per executed instruction.
-        if (is_bb_start[pc]) {
-            std::int32_t bb_len = 1;
-            while (pc + static_cast<std::size_t>(bb_len) < n && !is_bb_start[pc + static_cast<std::size_t>(bb_len)]) {
-                ++bb_len;
-            }
-            e.add_imm(Reg::R14, bb_len);
-            e.cmp_rm(Reg::R14, Reg::R15, kCtxStepLimit);
-            e.jcc(CC::A, add_trap(kTrapBudget, ins_pc_off));
-        }
+        // Charge the instruction that is about to run, including the
+        // first instruction rejected by the budget.
+        e.add_imm(Reg::R14, 1);
+        e.cmp_rm(Reg::R14, Reg::R15, kCtxStepLimit);
+        e.jcc(CC::A, add_trap(kTrapBudget, ins_pc_off));
 
         switch (ins.op) {
         case MethodOp::Nop:
@@ -186,14 +170,19 @@ bool emit_function(X64Emitter& e, const MethodFnIR& fn,
             load_val(e, fn, Reg::RCX, ins.c);
             e.test(Reg::RCX, Reg::RCX);
             e.jcc(CC::E, add_trap(kTrapDivZero, ins_pc_off));
-            // Check INT64_MIN / -1 overflow
-            Label not_min_div;
+            Label divide, done;
             e.cmp_imm(Reg::RCX, -1);
-            e.jcc(CC::NE, not_min_div);
-            e.mov_imm(Reg::R8, std::numeric_limits<std::int64_t>::min());
-            e.cmp(Reg::RAX, Reg::R8);
-            e.jcc(CC::E, add_trap(kTrapOverflow, ins_pc_off));
-            e.bind(not_min_div);
+            e.jcc(CC::NE, divide);
+            if (ins.op == MethodOp::ModI) {
+                // Every remainder for divisor -1 is zero, including INT64_MIN.
+                e.xor32(Reg::RDX, Reg::RDX);
+                e.jmp(done);
+            } else {
+                e.mov_imm(Reg::R8, std::numeric_limits<std::int64_t>::min());
+                e.cmp(Reg::RAX, Reg::R8);
+                e.jcc(CC::E, add_trap(kTrapDivOverflow, ins_pc_off));
+            }
+            e.bind(divide);
             e.cqo();
             e.idiv(Reg::RCX); // RAX = q, RDX = rem
             // Floor adjustment: if (rem != 0 && ((rem < 0) != (y < 0))) { --q; rem += y; }
@@ -209,6 +198,7 @@ bool emit_function(X64Emitter& e, const MethodFnIR& fn,
                 e.add(Reg::RDX, Reg::RCX);
             }
             e.bind(done_div);
+            e.bind(done);
             store_val(e, ins.a, ins.op == MethodOp::FloorDivI ? Reg::RAX : Reg::RDX);
             break;
         }
@@ -629,6 +619,8 @@ Diagnostic LoadedMethodImage::build_trap_diagnostic(const MethodVmCtx& ctx, cons
         code = "E4002"; msg = "integer overflow"; break;
     case kTrapDivZero:
         code = "E4004"; msg = "division by zero"; break;
+    case kTrapDivOverflow:
+        code = "E4002"; msg = "integer division overflow"; break;
     case kTrapBudget:
         code = "E4099"; msg = "execution step limit exceeded (" + std::to_string(ctx.step_limit) + ")";
         untraced = true; break;

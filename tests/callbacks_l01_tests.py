@@ -98,7 +98,7 @@ map{a: 3, b: 2, c: 1} 2 map{a: 3, b: 2, c: 1}
     runtime_failure('fn bad(x int) int { return 10 // (x - 2) }\nfn main() { print(alg.map([1, 2, 3], bad)) }\n','E4004')
     runtime_failure('fn bad(acc int, x int) int { return acc // (x - 2) }\nfn main() { print(alg.fold([1, 2], 5, bad)) }\n','E4004')
     # Callback re-entry counts toward the call depth limit.
-    runtime_failure('fn deep(x int) int {\n    if x == 0 { return 0 }\n    return alg.fold([x - 1], 0, add)\n}\nfn add(a int, x int) int { return a + deep(x) }\nfn main() { print(deep(200)) }\n','E4099')
+    runtime_failure('fn deep(x int) int {\n    if x == 0 { return 0 }\n    return alg.fold([x - 1], 0, add)\n}\nfn add(a int, x int) int { return a + deep(x) }\nfn main() { print(deep(1200)) }\n','E4099')
     # E5: a callback that changes the same List (through a module global) stops the call.
     runtime_failure('var g = list.from_slice([3, 1, 2])\nfn key(x int) int {\n    unwrap(list.append(g, 9))\n    return x\n}\nfn main() { list.sort_by_key(g, key) }\n','list modified during callback')
     runtime_failure('var g = list.from_slice([3, 1, 2])\nfn less(a int, b int) bool {\n    list.clear(g)\n    return a < b\n}\nfn main() { list.sort_by(g, less) }\n','list modified during callback')

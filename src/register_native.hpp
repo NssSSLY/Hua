@@ -7,6 +7,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -54,6 +55,7 @@ struct MapInput {
     unsigned value_reg;
     std::uint8_t key_kind{0}; // 1=int, 2=string
     bool written{false};
+    bool unique_counted_keys{false};
 };
 
 struct BufInput {
@@ -65,6 +67,11 @@ struct StrInput {
     bool is_const{false};
     unsigned value_reg{0};
     std::string literal;
+};
+
+struct BufferBatch {
+    unsigned slot;
+    std::string iteration_text;
 };
 
 struct RangeGuard {
@@ -128,22 +135,49 @@ public:
         for (const auto& mi : map_inputs) if (mi.written) has_side_effects = true;
         for (const auto& bi : buf_inputs) if (bi.written) has_side_effects = true;
 
+        // Stage repeatable text only for a straight-line, proved non-trapping loop.
+        // The buffer is updated after the machine code completes successfully.
+        std::optional<BufferBatch> buffer_batch;
+        if (uniform && !return_mode && buf_inputs.size() == 1 &&
+            list_inputs.empty() && map_inputs.empty()) {
+            std::string text;
+            bool repeatable = true;
+            for (std::size_t pc = header + 2; pc < back_edge - 1; ++pc) {
+                const auto& ins = code[pc];
+                if (ins.op == Op::BufWriteStr && ins.left == 0 && ins.aux < str_inputs.size() &&
+                    str_inputs[ins.aux].is_const &&
+                    str_inputs[ins.aux].literal.size() <= 16384 - text.size()) {
+                    text += str_inputs[ins.aux].literal;
+                } else if (branch(ins.op) || op_may_trap(ins, constants, constant_base, facts, pc)) {
+                    repeatable = false;
+                    break;
+                }
+            }
+            if (repeatable && !text.empty()) buffer_batch = BufferBatch{0, std::move(text)};
+        }
+
         bool has_rt_calls = false;
         for (std::size_t pc = header; pc < region_end; ++pc) {
             switch (code[pc].op) {
             case Op::MapPutPrefixI: case Op::MapGetOrPrefixI: case Op::MapHasPrefixI: case Op::MapGetPrefixI:
             case Op::MapPutI: case Op::MapGetOrI: case Op::MapHasI: case Op::MapGetI:
-            case Op::BufWriteStr: case Op::BufWriteInt:
+                has_rt_calls = true; break;
+            case Op::BufWriteStr:
+                if (!buffer_batch) has_rt_calls = true;
+                break;
+            case Op::BufWriteInt:
                 has_rt_calls = true; break;
             default: break;
             }
         }
 
-        if (has_side_effects) {
-            // Require uniform counted loop so exact iteration steps & append counts are known.
-            if (!uniform) return {};
+        if (has_side_effects && !buffer_batch) {
+            // The fallback restarts at the iteration header. Native writes must finish
+            // the iteration without any subsequent deopt. Emit the suffix in the VM.
+            if (!uniform || return_mode) return {};
             const std::uint64_t live_hdr = live_after(code, constant_base, header, region_end);
             bool seen_mut_live = false;
+            bool seen_container_write = false;
             for (std::size_t pc = header + 2; pc < back_edge - 1; ++pc) {
                 const auto& ins = code[pc];
                 if (ins.op == Op::Nop || branch(ins.op) || ins.op == Op::Return) continue;
@@ -151,7 +185,8 @@ public:
                 const bool is_mut = ins.op == Op::ListSet || ins.op == Op::ListAppend ||
                                     ins.op == Op::MapPutPrefixI || ins.op == Op::MapPutI ||
                                     ins.op == Op::BufWriteStr || ins.op == Op::BufWriteInt;
-                if ((may_trap || is_mut) && seen_mut_live) return {};
+                if ((may_trap || is_mut) && (seen_mut_live || seen_container_write)) return {};
+                seen_container_write |= is_mut;
                 if (ins.op != Op::BufWriteStr && ins.op != Op::BufWriteInt &&
                     ins.op != Op::MapPutPrefixI && ins.op != Op::MapPutI && ins.dst < constant_base) {
                     if (live_hdr & (std::uint64_t{1} << ins.dst)) seen_mut_live = true;
@@ -174,6 +209,8 @@ public:
             } else if (ins.op == Op::MapPutI || ins.op == Op::MapGetOrI ||
                        ins.op == Op::MapHasI || ins.op == Op::MapGetI) {
                 if (ins.left >= map_inputs.size()) return {};
+                if (ins.op == Op::MapPutI && uniform && ins.right == trip->counter)
+                    map_inputs[ins.left].unique_counted_keys = true;
             } else if (ins.op == Op::BufWriteStr) {
                 if (ins.left >= buf_inputs.size() || ins.aux >= str_inputs.size()) return {};
             } else if (ins.op == Op::BufWriteInt) {
@@ -183,7 +220,7 @@ public:
 
         X64Codegen cg{code, constants, constant_base, param_count,
                       facts, trip, uniform, return_mode, has_side_effects, has_rt_calls,
-                      header, back_edge, exit, region_end};
+                      header, back_edge, exit, region_end, buffer_batch.has_value()};
         if (!cg.emit_function()) return {};
 
         void* entry = x64::CodeArena::instance().publish(cg.e.buf);
@@ -198,6 +235,7 @@ public:
         loop->list_inputs_ = std::move(list_inputs);
         loop->map_inputs_ = std::move(map_inputs);
         loop->buf_inputs_ = std::move(buf_inputs);
+        loop->buffer_batch_ = std::move(buffer_batch);
         loop->str_inputs_ = std::move(str_inputs);
         loop->range_guards_ = std::move(range_guards);
         loop->min_call_headroom_ = min_call_headroom;
@@ -217,9 +255,10 @@ public:
     }
 
     std::optional<Result> resume(RegisterValue* registers, Value* values,
-                                 std::uint64_t remaining, std::size_t call_headroom) {
+                                 std::uint64_t remaining, std::size_t call_headroom,
+                                 ExecutionMetrics* metrics) {
 #if !HUA_X64_JIT_SUPPORTED
-        (void)registers; (void)values; (void)remaining; (void)call_headroom;
+        (void)registers; (void)values; (void)remaining; (void)call_headroom; (void)metrics;
         return {};
 #else
         constexpr auto limit = std::numeric_limits<std::int64_t>::max() - 512;
@@ -320,6 +359,24 @@ public:
         for (std::size_t i = 0; i < orig_scalar_count_; ++i)
             regs_buf_[i] = std::bit_cast<std::int64_t>(registers[i]);
 
+        // Reserve only for counted loops that store distinct induction-variable keys.
+        for (std::size_t k = 0; k < map_inputs_.size(); ++k) {
+            if (map_inputs_[k].unique_counted_keys && visits > 0) {
+                auto* map = static_cast<MapData*>(map_headers_[k].owner);
+                constexpr std::uint64_t max_entries = 1'000'000;
+                const auto capacity = map_headers_[k].len + visits;
+                if (capacity <= max_entries) {
+                    try { map->entries.reserve_int_values(static_cast<std::size_t>(capacity)); }
+                    catch (const std::bad_alloc&) { return {}; }
+                }
+            }
+        }
+        if (buffer_batch_) {
+            constexpr std::size_t max_buffer_bytes = 128 * 1024 * 1024;
+            const auto& header = buf_headers_[buffer_batch_->slot];
+            if (visits > (max_buffer_bytes - header.len) / buffer_batch_->iteration_text.size()) return {};
+        }
+
         // Pre-grow append lists once all guards have passed.
         for (std::size_t k = 0; k < list_inputs_.size(); ++k) {
             const auto& in = list_inputs_[k];
@@ -343,6 +400,30 @@ public:
         ctx.strings = str_views_.empty() ? nullptr : str_views_.data();
 
         const int rc = entry_(&ctx);
+        if (buffer_batch_) {
+            if (rc != 1 || ctx.steps_out <= 0 || static_cast<std::uint64_t>(ctx.steps_out) > remaining)
+                return {};
+            const auto& text = buffer_batch_->iteration_text;
+            auto& out = *static_cast<std::string*>(buf_headers_[buffer_batch_->slot].owner);
+            const auto added = static_cast<std::size_t>(visits) * text.size();
+            if (added) {
+                const auto old_size = out.size();
+                try { out.resize(old_size + added); }
+                catch (const std::bad_alloc&) { return {}; }
+                char* tail = out.data() + old_size;
+                std::memcpy(tail, text.data(), text.size());
+                for (auto filled = text.size(); filled < added;) {
+                    const auto copy = std::min(filled, added - filled);
+                    std::memcpy(tail + filled, tail, copy);
+                    filled += copy;
+                }
+            }
+        }
+        if (metrics) {
+            ++metrics->native_loop_entries;
+            if (rc != 1) ++metrics->native_loop_deopts;
+            if (rc != 0) metrics->native_loop_steps += static_cast<std::uint64_t>(ctx.steps_out);
+        }
 
         if (rc == 0) {
             // Clean deopt: restore any pre-resized append lists.
@@ -733,6 +814,7 @@ private:
         bool has_side_effects;
         bool has_rt_calls;
         std::size_t header, back_edge, exit, region_end;
+        bool batched_text;
 
         x64::X64Emitter e;
         // Virtual register location: either pinned to a physical GPR or spilled to [rsp + spill_off].
@@ -1128,6 +1210,7 @@ private:
                 return true;
             }
             if (i.op == Op::BufWriteStr) {
+                if (batched_text) return true;
                 e.mov_load(kArg0, kCtx, 48);
                 if (i.left > 0) e.add_imm(kArg0, static_cast<std::int32_t>(i.left * sizeof(HuaBufHeader)));
                 e.mov_load(kArg1, kCtx, 56);
@@ -1549,6 +1632,7 @@ private:
     std::vector<ListInput> list_inputs_;
     std::vector<MapInput> map_inputs_;
     std::vector<BufInput> buf_inputs_;
+    std::optional<BufferBatch> buffer_batch_;
     std::vector<StrInput> str_inputs_;
     std::vector<RangeGuard> range_guards_;
     unsigned min_call_headroom_{};

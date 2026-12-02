@@ -552,7 +552,18 @@ Value copy_value(const Value& v,bool deep,unsigned depth,bool resource_alias) {
         }
         return Value(ListValue{data,true});
     }
-    if(deep) if(auto p=hua::get_if<MapValue>(&v.data)){auto data=managed<MapData>();data->key_type=p->data->key_type;data->item_type=p->data->item_type;for(const auto& [k,x]:p->data->entries)data->entries.emplace(k,copy_value(x,true,depth+1,resource_alias));return Value(MapValue{data,true});}
+    if(deep) if(auto p=hua::get_if<MapValue>(&v.data)){
+        const auto& source = *p->data;
+        auto data=managed<MapData>();
+        data->key_type=source.key_type;
+        data->item_type=source.item_type;
+        if (source.entries.is_flat_scalar() && depth >= 128 && !source.entries.empty())
+            runtime_error({},"value nesting limit exceeded","E4099");
+        data->entries=source.entries.copy_values([&](const Value& item) {
+            return copy_value(item,true,depth+1,resource_alias);
+        });
+        return Value(MapValue{data,true});
+    }
     if(auto p=cget_if<SliceValue>(&v.data);p&&(deep||p->fixed)) {
         auto storage=managed<std::vector<Value>>(); storage->reserve(p->length);
         for(std::size_t i=0;i<p->length;++i) storage->push_back(copy_value(sequence_copy_source(*p,i),deep,depth+1,resource_alias));
@@ -751,6 +762,15 @@ Value make_multi(std::vector<Value> values,std::vector<bool> contextual) {auto m
 std::vector<Value> unpack_multi(const Value& v,std::size_t count,const SourceSpan& s) {auto p=hua::get_if<MultiValue>(&v.data);if(!p||p->data->values.size()!=count)runtime_error(s,"multiple value count mismatch","E4003");return p->data->values;}
 Value make_map(const std::string& type,const SourceSpan& s) {const auto& ts=type_arguments(canonical_type(type),"map");if(ts.size()!=2||(ts[0]!="bool"&&ts[0]!="int"&&ts[0]!="string"))runtime_error(s,"map keys require bool/int/string","E4003");auto data=managed<MapData>();data->key_type=ts[0];data->item_type=ts[1];return Value(MapValue{data,true});}
 MapKey map_key(const MapValue& map,const Value& key,const SourceSpan& s) {auto value=enforce_type(key,map.data->key_type,s);if(auto p=hua::get_if<bool>(&value.data))return *p;if(auto p=hua::get_if<I>(&value.data))return *p;if(auto p=hua::string_data(&value.data))return *p;runtime_error(s,"map keys require bool/int/string","E4003");}
+std::optional<bool> try_flat_map_int(const MapValue& m, const Value& key, std::int64_t& out) noexcept {
+    if (!m.data || !m.data->entries.is_flat_scalar()) return std::nullopt;
+    if (m.data->key_type == "int") {
+        if (const auto* k = hua::get_if<I>(&key.data)) return m.data->entries.find_int_val(*k, out);
+    } else if (const auto* k = hua::string_data(&key.data)) {
+        return m.data->entries.find_str_val(*k, out);
+    }
+    return std::nullopt;
+}
 MapEntries::iterator map_find(const MapValue& m,const Value& key,const SourceSpan& s){
     if(m.data->key_type=="string"){
         if(const auto* text=hua::string_data(&key.data))return m.data->entries.find_text(*text);
@@ -770,7 +790,14 @@ void map_put(MapValue& m,const Value& key,Value value,const SourceSpan& s,bool c
     m.data->entries.insert_or_assign(k,copy_value(v));
 }
 Value index_value(const Value& base,const Value& key,const SourceSpan& s) {
-    if(auto m=hua::get_if<MapValue>(&base.data)){auto found=map_find(*m,key,s);if(found==m->data->entries.end())return {};retain_record_alias(found->second);return m->writable?found->second:read_only(found->second);}
+    if(auto m=hua::get_if<MapValue>(&base.data)){
+        I plain;
+        if (const auto fast = try_flat_map_int(*m,key,plain)) return *fast ? Value(plain) : Value{};
+        auto found=map_find(*m,key,s);
+        if(found==m->data->entries.end())return {};
+        retain_record_alias(found->second);
+        return m->writable?found->second:read_only(found->second);
+    }
     auto p=cget_if<SliceValue>(&base.data);if(!p)runtime_error(s,"index requires a slice, array or map","E4003");auto i=as_int(key,s);if(i<0||static_cast<std::size_t>(i)>=p->length)runtime_error(s,"index out of bounds","E4006");return sequence_read(*p,static_cast<std::size_t>(i));
 }
 ValueLocation index_location(Value base,Value key,const SourceSpan& s) {

@@ -160,6 +160,22 @@ void SemanticAnalyzer::infer_return_capabilities(){
     }}
 }
 SemanticModel SemanticAnalyzer::analyze(const Node& program,std::shared_ptr<ExternalRegistry> external) {
+    return analyze_impl(program, std::move(external), nullptr);
+}
+std::optional<SemanticModel> SemanticAnalyzer::analyze_for_check(const Node& program, std::vector<Diagnostic>& errors,
+                                                                std::shared_ptr<ExternalRegistry> external) {
+    errors.clear();
+    try {
+        auto model = analyze_impl(program, std::move(external), &errors);
+        if (errors.empty()) return model;
+    } catch (const Diagnostic& error) {
+        errors.push_back(error);
+    }
+    order_check_diagnostics(errors);
+    return std::nullopt;
+}
+SemanticModel SemanticAnalyzer::analyze_impl(const Node& program,std::shared_ptr<ExternalRegistry> external,
+                                             std::vector<Diagnostic>* errors) {
     probing_=false;defer_site_=nullptr;field_shapes_.clear();node_views_.clear();node_positions_.clear();node_position_views_.clear();return_facts_.clear();effects_.clear();actual_origins_.clear();actual_views_.clear();pending_return_={};pending_effects_={};effect_roots_.clear();exit_views_.clear();saw_return_=false;
     // Parsing reserved reference/unsafe syntax is useful, but no executor can
     // implement it yet. Scan even unreachable code before any execution/build.
@@ -206,7 +222,8 @@ SemanticModel SemanticAnalyzer::analyze(const Node& program,std::shared_ptr<Exte
     }
     infer_mutating_methods();infer_return_capabilities();model_.relations=interface_relations(model_);TypeRelationScope relation_scope(model_.relations);
     for(const auto& n:program.children)if(n->kind!=N::Function && n->kind!=N::Struct)statement(*n);
-    infer_field_capabilities(program);
+    infer_field_capabilities(errors);
+    if (errors && !errors->empty()) return {};
     // Function bodies see all module-level bindings; local bindings remain declaration-ordered.
     HUA_SEMA_PHASE(checking);
     auto functions=model_.functions;auto globals=HUA_SEMA_SNAPSHOT(scopes_,global_snapshot);
@@ -214,22 +231,31 @@ SemanticModel SemanticAnalyzer::analyze(const Node& program,std::shared_ptr<Exte
         if(model_.nested.contains(fn))continue;
         HUA_SEMA_FUNCTION(name,0,false);
         HUA_SEMA_RESTORE(scopes_,globals,function_reset);scopes_.emplace_back();current_function_=fn;
-        if(auto dot=name.find('.');dot!=std::string::npos)define("self",{name.substr(0,dot),false,model_.mutating[name],{}},fn->span);
-        auto params=parameters(*fn);
-        if(name.find('.')!=std::string::npos)seed("self",fn,!model_.mutating[name]);
-        if(name=="main" && !params.empty())error(*fn,"main must take no parameters","E3005");
-        for(const auto* p:params){define(declared_name(*p),{p->children.empty()?"":type_name(*p->children[0]),false,mutable_parameter(*p),{}},p->span);seed(declared_name(*p),p,!mutable_parameter(*p));}
-        if(fn->text.find(" external")!=std::string::npos) {
-            if(!model_.external || !model_.external->contains(name))error(*fn,"unregistered external declaration","E7003");
-            scopes_.pop_back();current_function_=nullptr;continue;
+        defer_site_ = nullptr;
+        try {
+            if(auto dot=name.find('.');dot!=std::string::npos)define("self",{name.substr(0,dot),false,model_.mutating[name],{}},fn->span);
+            auto params=parameters(*fn);
+            if(name.find('.')!=std::string::npos)seed("self",fn,!model_.mutating[name]);
+            if(name=="main" && !params.empty())error(*fn,"main must take no parameters","E3005");
+            for(const auto* p:params){define(declared_name(*p),{p->children.empty()?"":type_name(*p->children[0]),false,mutable_parameter(*p),{}},p->span);seed(declared_name(*p),p,!mutable_parameter(*p));}
+            if(fn->text.find(" external")!=std::string::npos) {
+                if(!model_.external || !model_.external->contains(name))error(*fn,"unregistered external declaration","E7003");
+                scopes_.pop_back();current_function_=nullptr;continue;
+            }
+            if(fn->text.find(" abstract")!=std::string::npos){scopes_.pop_back();current_function_=nullptr;continue;}
+            statements(*fn->children.back(),false);
+            auto result=result_type(*fn);
+            if(!result.empty() && result!="void" && !result.ends_with('?') && !definitely_returns(*fn->children.back()))
+                error(*fn,"typed function may reach its end without returning a value","E3006");
+            scopes_.pop_back();current_function_=nullptr;
+        } catch (const Diagnostic& error) {
+            if (!errors) throw;
+            errors->push_back(error);
+            if (errors->size() == check_diagnostic_limit) break;
         }
-        if(fn->text.find(" abstract")!=std::string::npos){scopes_.pop_back();current_function_=nullptr;continue;}
-        statements(*fn->children.back(),false);
-        auto result=result_type(*fn);
-        if(!result.empty() && result!="void" && !result.ends_with('?') && !definitely_returns(*fn->children.back()))
-            error(*fn,"typed function may reach its end without returning a value","E3006");
-        scopes_.pop_back();current_function_=nullptr;
     }
+    current_function_ = nullptr;
+    if (errors && !errors->empty()) return {};
     for(const auto& [node,type]:model_.types)if(node->kind==N::Call&&node->children.size()==1&&type=="Result<void,>")error(*node,"ok() requires an explicit Result<void,E> context","E3004");
     return model_;
 }
@@ -955,7 +981,7 @@ void SemanticAnalyzer::finish_effects(){
         for(auto& [path,value]:ancestors){if(auto previous=writes.find(path);previous!=writes.end()){previous->second.readonly_children=true;previous->second.deep_owned=false;}else writes.emplace(std::move(path),std::move(value));}
     }
 }
-void SemanticAnalyzer::infer_field_capabilities(const Node&){
+void SemanticAnalyzer::infer_field_capabilities(std::vector<Diagnostic>* errors){
     HUA_SEMA_PHASE(summaries);
     auto globals=HUA_SEMA_SNAPSHOT(scopes_,global_snapshot);auto functions=model_.functions;
     for(auto& scope:globals)for(auto& [name,symbol]:scope)if(symbol.declaration){symbol.origins={{symbol.declaration,"",!symbol.writable,false}};for(auto& [path,view]:symbol.views)view.origins={{symbol.declaration,path,!symbol.writable,false}};}
@@ -964,13 +990,25 @@ void SemanticAnalyzer::infer_field_capabilities(const Node&){
         for(const auto& [name,fn]:functions){if(model_.nested.contains(fn)||fn->text.find(" external")!=std::string::npos||fn->text.find(" abstract")!=std::string::npos)continue;
             HUA_SEMA_FUNCTION(name,pass,true);
             HUA_SEMA_RESTORE(scopes_,globals,function_reset);scopes_.emplace_back();current_function_=fn;pending_return_={};pending_effects_={};effect_roots_.clear();exit_views_.clear();saw_return_=false;
-            if(auto dot=name.find('.');dot!=std::string::npos){define("self",{name.substr(0,dot),false,model_.mutating[name],{}},fn->span);seed("self",fn,!model_.mutating[name]);}
-            for(const auto* p:parameters(*fn)){define(declared_name(*p),{p->children.empty()?"":type_name(*p->children[0]),false,mutable_parameter(*p),{}},p->span);seed(declared_name(*p),p,!mutable_parameter(*p));}
-            select_effect_roots();statements(*fn->children.back(),false);capture_effect_exit();finish_effects();
+            defer_site_ = nullptr;
+            try {
+                if(auto dot=name.find('.');dot!=std::string::npos){define("self",{name.substr(0,dot),false,model_.mutating[name],{}},fn->span);seed("self",fn,!model_.mutating[name]);}
+                for(const auto* p:parameters(*fn)){define(declared_name(*p),{p->children.empty()?"":type_name(*p->children[0]),false,mutable_parameter(*p),{}},p->span);seed(declared_name(*p),p,!mutable_parameter(*p));}
+                select_effect_roots();statements(*fn->children.back(),false);capture_effect_exit();finish_effects();
 #ifdef HUA_SEMA_PROFILE
-            if(sema_profile::active)sema_profile::summary_change(name,!return_facts_.contains(name)||return_facts_.at(name)!=pending_return_,!effects_.contains(name)||effects_.at(name)!=pending_effects_);
+                if(sema_profile::active)sema_profile::summary_change(name,!return_facts_.contains(name)||return_facts_.at(name)!=pending_return_,!effects_.contains(name)||effects_.at(name)!=pending_effects_);
 #endif
-            {HUA_SEMA_AREA(summary_store);return_facts_[name]=pending_return_;effects_[name]=pending_effects_;}
+                {HUA_SEMA_AREA(summary_store);return_facts_[name]=pending_return_;effects_[name]=pending_effects_;}
+            } catch (const Diagnostic& error) {
+                if (!errors) throw;
+                errors->push_back(error);
+                if (errors->size() == check_diagnostic_limit) break;
+            }
+        }
+        // Diagnostics invalidate this pass. Partial effects cannot seed a later pass.
+        if (errors && !errors->empty()) {
+            changed = false;
+            break;
         }
         changed=previous_returns!=return_facts_||previous_effects!=effects_;
 #ifdef HUA_SEMA_PROFILE

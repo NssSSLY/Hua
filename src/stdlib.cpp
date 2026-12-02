@@ -1,5 +1,6 @@
 #include "hua/stdlib.hpp"
 #include <deque>
+#include <cstring>
 #include "hua/file.hpp"
 #include "hua/stream.hpp"
 #include "hua/http_backend.hpp"
@@ -475,7 +476,14 @@ const StandardFunction* standard_function(std::string_view name){
 bool standard_module(std::string_view name){for(const auto& f:standard_functions())if(name=="std."+f.module)return true;return false;}
 Value standard_result(Value value,bool ok,const std::string& type){return Value(ResultValue{ok,result_box(std::move(value)),type,"string",true,false});}
 std::string text_utf8_error(std::string_view s) {
-    for(std::size_t i=0;i<s.size();) {auto b=static_cast<unsigned char>(s[i++]);if(b<128)continue;unsigned n;std::uint32_t v,min;
+    std::size_t i = 0;
+    while (s.size() - i >= sizeof(std::uint64_t)) {
+        std::uint64_t word;
+        std::memcpy(&word, s.data() + i, sizeof(word));
+        if (word & 0x8080808080808080ULL) break;
+        i += sizeof(word);
+    }
+    while(i<s.size()) {auto b=static_cast<unsigned char>(s[i++]);if(b<128)continue;unsigned n;std::uint32_t v,min;
         if(b>=194&&b<=223){n=1;v=b&31;min=128;}else if(b>=224&&b<=239){n=2;v=b&15;min=2048;}else if(b>=240&&b<=244){n=3;v=b&7;min=65536;}else return "invalid UTF-8";
         if(n>s.size()-i)return "truncated UTF-8";while(n--){auto c=static_cast<unsigned char>(s[i++]);if((c&192)!=128)return "invalid UTF-8 continuation";v=(v<<6)|(c&63);}
         if(v<min||v>0x10ffff||(v>=0xd800&&v<=0xdfff))return "invalid UTF-8 code point";
@@ -601,9 +609,47 @@ Value invoke_standard(const StandardFunction& f,const std::vector<Value>& input,
     if(n=="trim"){auto begin=a.find_first_not_of(" \t\r\n\v\f");if(begin==std::string::npos)return Value(std::string{});return Value(a.substr(begin,a.find_last_not_of(" \t\r\n\v\f")-begin+1));}
     if(n=="lower_ascii"||n=="upper_ascii"){auto out=a;for(char& c:out){if(n=="lower_ascii"&&c>='A'&&c<='Z')c+=32;else if(n=="upper_ascii"&&c>='a'&&c<='z')c-=32;}return Value(std::move(out));}
     if(n=="split"){
-        std::vector<std::string> out;const auto& delimiter=text(1);
-        if(delimiter.empty()){auto invalid=text_utf8_error(a);if(!invalid.empty())runtime_error(s,invalid,"E4003");for(std::size_t at=0;at<a.size();){std::size_t next=at+1;while(next<a.size()&&(static_cast<unsigned char>(a[next])&192)==128)++next;out.push_back(a.substr(at,next-at));at=next;if(out.size()>max_items)runtime_error(s,"split item limit exceeded","E4099");}}
-        else {std::size_t at=0;while(true){auto next=a.find(delimiter,at);out.push_back(a.substr(at,next==std::string::npos?next:next-at));if(out.size()>max_items)runtime_error(s,"split item limit exceeded","E4099");if(next==std::string::npos)break;at=next+delimiter.size();}}return strings(out);
+        auto out = managed<std::vector<Value>>();
+        const auto& delimiter = text(1);
+        auto append = [&](std::size_t first, std::size_t count) {
+            if (out->size() == max_items) runtime_error(s,"split item limit exceeded","E4099");
+            const auto piece = std::string_view(a).substr(first, count);
+            if (piece.size() <= std::string{}.capacity()) {
+                out->emplace_back().data.emplace<std::string>(piece);
+            } else {
+                out->emplace_back(std::string(piece));
+            }
+        };
+        if (delimiter.empty()) {
+            auto invalid = text_utf8_error(a);
+            if (!invalid.empty()) runtime_error(s,invalid,"E4003");
+            for (std::size_t at = 0; at < a.size();) {
+                std::size_t next = at + 1;
+                while (next < a.size() && (static_cast<unsigned char>(a[next]) & 192) == 128) ++next;
+                append(at, next - at);
+                at = next;
+            }
+        } else if (delimiter.size() == 1 && a.size() >= 4096) {
+            const char mark = delimiter[0];
+            const auto count = static_cast<std::size_t>(std::count(a.begin(), a.end(), mark)) + 1;
+            if (count > max_items) runtime_error(s,"split item limit exceeded","E4099");
+            out->reserve(count);
+            std::size_t first = 0;
+            for (std::size_t at = 0; at < a.size(); ++at) {
+                if (a[at] != mark) continue;
+                append(first, at - first);
+                first = at + 1;
+            }
+            append(first, a.size() - first);
+        } else {
+            for (std::size_t at = 0;;) {
+                const auto next = a.find(delimiter, at);
+                append(at, next == std::string::npos ? next : next - at);
+                if (next == std::string::npos) break;
+                at = next + delimiter.size();
+            }
+        }
+        return Value(SliceValue{out,0,out->size(),false,"string"});
     }
     if(n=="replace"){const auto& before=text(1);const auto& after=text(2);if(before.empty())return Value(a);std::string out;std::size_t at=0;while(true){auto next=a.find(before,at);auto length=next==std::string::npos?a.size()-at:next-at;if(length>max_text-out.size())runtime_error(s,"replace text exceeds 16 MiB","E4099");out.append(a,at,length);if(next==std::string::npos)break;if(after.size()>max_text-out.size())runtime_error(s,"replace text exceeds 16 MiB","E4099");out+=after;at=next+before.size();}return Value(std::move(out));}
     runtime_error(s,"unknown standard function","E4003");

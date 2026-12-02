@@ -1,5 +1,24 @@
 # 当前状态
 
+## 2026-12-02 P2 D007 首片
+
+CLI 与 LSP 共享检查诊断聚合。Windows 6 项 CTest、SDK CLI 与 LSP 以及原生发布冒烟回归通过。已同步 `huaBin/`，97 项清单全部匹配。[验收](knowledge/bootstrap-performance/runs/2026-12-02-p2-d007-diagnostics.md) · [检查点](checkpoints/2026-12-02-p2-d007.md)
+
+## 2026-12-02 P1 收口与 `huaBin/` 同步（`HUA-D041` 已验收，`HUA-D028` 阶段收口）
+
+- **深调用与栈安全（`HUA-D041` 已验收）**：Windows `default` 与 `compiler` 调用深度上限提至 `1024`，寄存器按分段按需扩容，方法级 JIT 按可用原生栈选择执行路径；`deep-scalar`/`deep-record`/`deep-overflow` 在 `interpret` / `run` / `run --release` 三路径全部通过。
+- **容器基准达标（`HUA-D028`）**：标量扁平 Map 读取直达与安全计数循环预分配、`Buffer` 直线计数循环批量写入与单字节 `split` 提速已落地。同机 Clang `-O2` 30 样本中位数：`map[int]int` **`1.168×`**（`10.146` vs `8.689 ms`），`Buffer` 写+拆分 **`1.010×`**（`3.028` vs `2.999 ms`），两项均达成 `≤ 1.2×` 目标。
+- **自举热点与 `fork_values` 结论**：C04 双站点整数键、调用点字段投影与 `types.hua` 写回过滤/句柄转移将 16 模块步数由 `868.70M` 降至 `863.14M`；`fork_values` 经纯净交错 A/B 验证无墙钟净收益（`180.58s` vs `176.78s`）已撤回（保留 `MapEntries::copy_values`）。实测确认 99.1% 步数仍在通用 `RegisterVM` 解释器中，后续自举墙钟提速需转向 VM 执行层/JIT 覆盖真实代码。
+- **`huaBin/` 同步与验证**：已同步 22 份构建产物与 `manifest.json`（全部 97 项哈希校验通过），重建原生 `hua-generator.exe`（`20ab91e8...`）与 `hua-archive.exe`（`de6ec45a...`），达成 `C2 == C3` 逐字节不动点（`c1275b1d...`，`863,138,598` 步，`peak_calls 53`）；`register_vm_tests.py` **66/66** 与 CTest `register_vm`/`huac_cache`/`stdlib_contract` **3/3** 通过。[P1 整体验收记录](knowledge/bootstrap-performance/runs/2026-12-02-p1-integrated.md) · [检查点](checkpoints/2026-12-02-p1-closeout.md)
+
+## 2026-12-02 HUA-D040 补验与 P1 基线
+
+Windows SDK 已同步整数边界、循环回退、JIT 执行计数与发布缓存默认旁路。61 组 VM 差分、旧缓存隔离和 SDK 发布缓存验收通过。P1 三轮完整自举基线默认 VM 131.320 秒、原生 17.246 秒。阶段探针 C04 能力分析为 72.835 秒，约占 59.5%。[证据](knowledge/bootstrap-performance/runs/2026-12-02-d040-follow-up-p1.md)
+
+## 2026-12-02 HUA-D040 预算与缓存修复
+
+方法级 JIT 逐指令检查预算，源码与 HUAB 的两项新增差分覆盖块中超限和超限前输出。磁盘 `.huac` 及其伴随字节码读写已停用，进程内 JIT 照常生成和执行。Windows `huaBin` 宿主及语义库已同步。[验证记录](knowledge/bootstrap-performance/runs/2026-12-02-d040-jit-budget-and-cache.md)
+
 ## 2026-12-02 现状综合评估与 Step 3 复核勘误（基于 `main@8d21ef9`）
 
 完成围绕性能、安全性、实用性、易用性、生态与可构建程序边界的全面评估，并已登记 `HUA-D040`–`HUA-D043` 及更新 `HUA-D028`：

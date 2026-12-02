@@ -593,6 +593,23 @@ fn bind(p mut opool.Pool, e mut Environment, name string, input Value, mutable b
     if next.root.oid>=262144 && pure_scalar(next.root.type_name) { next.root.oid=next.root.oid % 262144 }
     store(e,name,next)
 }
+# Parameter field projection must preserve readonly and deep-owner rules on lookup misses.
+fn argument_view(p mut opool.Pool, input Value, path string, type_name string) View {
+    if path=="" { return input.root }
+    let stored=input.fields[input.prefix+path]
+    if is_some(stored) {
+        var fact=unwrap(stored)
+        if input.readonly_fields || !input.root.writable { fact.writable=false
+            fact.readonly_children=true }
+        return fact
+    }
+    var fact=projected(p,input.root,path,type_name)
+    if record(type_name) && input.root.record_copy { fact=copy_view(fact) }
+    if !input.root.deep_owned || !input.root.writable { fact.writable=false
+        fact.readonly_children=true }
+    return fact
+}
+
 fn instantiate_view_at(p mut opool.Pool, site_id int, src View, actual map[string]Value) View {
     let oid=src.oid
     if oid==0 { return src }
@@ -611,16 +628,9 @@ fn instantiate_view_at(p mut opool.Pool, site_id int, src View, actual map[strin
         let readonly=(poid % 2)==1
         let owner=opool.param_owner(p,aid)
         let path=opool.param_path(p,aid)
-        if has(actual,owner) {
-            let root=unwrap(actual[owner])
-            var fact=root.root
-            if path!="" {
-                fact=field_fact(p,root,path,src.type_name)
-                if !has(root.fields,root.prefix+path) && !root.root.deep_owned { fact.writable=false
-                    fact.readonly_children=true }
-                if !root.root.writable { fact.writable=false
-                    fact.readonly_children=true }
-            }
+        let bound=actual[owner]
+        if is_some(bound) {
+            let fact=argument_view(p,unwrap(bound),path,src.type_name)
             if !src.record_copy {
                 out.writable=out.writable && fact.writable && !readonly
                 out.readonly_children=out.readonly_children || fact.readonly_children || readonly
@@ -646,16 +656,9 @@ fn instantiate_view_at(p mut opool.Pool, site_id int, src View, actual map[strin
     for aid, readonly in opool.param_map(p,poid) {
         let owner=opool.param_owner(p,aid)
         let path=opool.param_path(p,aid)
-        if has(actual,owner) {
-            let root=unwrap(actual[owner])
-            var fact=root.root
-            if path!="" {
-                fact=field_fact(p,root,path,src.type_name)
-                if !has(root.fields,root.prefix+path) && !root.root.deep_owned { fact.writable=false
-                    fact.readonly_children=true }
-                if !root.root.writable { fact.writable=false
-                    fact.readonly_children=true }
-            }
+        let bound=actual[owner]
+        if is_some(bound) {
+            let fact=argument_view(p,unwrap(bound),path,src.type_name)
             if !src.record_copy {
                 out.writable=out.writable && fact.writable && !readonly
                 out.readonly_children=out.readonly_children || fact.readonly_children || readonly

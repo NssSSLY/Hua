@@ -1445,6 +1445,11 @@ private:
 
         std::unordered_map<std::string, std::vector<JsonOut>> diag_map;
         diag_map[doc.uri] = {};
+        const auto add_diagnostic = [&](const Diagnostic& error, const ModuleLoader* loader = nullptr) {
+            std::string target_uri;
+            auto item = make_diagnostic_json(error, doc, loader, target_uri);
+            diag_map[target_uri].push_back(std::move(item));
+        };
 
         // Step 1: Tolerant lex + parse (collects multiple syntax errors & builds partial AST)
         std::vector<Diagnostic> syntax_errors;
@@ -1472,9 +1477,7 @@ private:
             doc.symbols = std::move(fresh);
             if (!outline.empty() || syntax_errors.empty()) doc.outline = std::move(outline);
         } catch (const Diagnostic& lex_err) {
-            std::string target_uri;
-            auto j = make_diagnostic_json(lex_err, doc, nullptr, target_uri);
-            diag_map[target_uri].push_back(std::move(j));
+            add_diagnostic(lex_err);
         } catch (...) {
         }
 
@@ -1483,11 +1486,8 @@ private:
 
         // Step 2: If tolerant parse found syntax errors, report ALL of them immediately
         if (lex_ok && !syntax_errors.empty()) {
-            for (const auto& err : syntax_errors) {
-                std::string target_uri;
-                auto j = make_diagnostic_json(err, doc, nullptr, target_uri);
-                diag_map[target_uri].push_back(std::move(j));
-            }
+            order_check_diagnostics(syntax_errors);
+            for (const auto& error : syntax_errors) add_diagnostic(error);
         } else if (lex_ok) {
             // Step 3: Clean syntax -> run full ModuleLoader (with VFS overlays) + SemanticAnalyzer
             if (doc.path) {
@@ -1496,22 +1496,21 @@ private:
                     if (d.path) loader.set_overlay(*d.path, d.text);
                 }
                 try {
-                    const auto& linked = loader.load(*doc.path);
-                    auto model = SemanticAnalyzer{}.analyze(linked, loader.externals());
-                    std::string file_id = filename;
-                    for (const auto* s : loader.sources()) {
-                        if (const auto* fp = loader.file_path(s->filename())) {
-                            if (uri_for_path(*fp) == doc.uri) {
-                                file_id = s->filename();
-                                break;
+                    std::vector<Diagnostic> errors;
+                    if (const auto* linked = loader.load_for_check(*doc.path, errors)) {
+                        if (auto model = SemanticAnalyzer{}.analyze_for_check(*linked, errors, loader.externals())) {
+                            std::string file_id = filename;
+                            for (const auto* source : loader.sources()) {
+                                const auto* path = loader.file_path(source->filename());
+                                if (path && uri_for_path(*path) == doc.uri) {
+                                    file_id = source->filename();
+                                    break;
+                                }
                             }
+                            enrich_from_sema(*linked, *model, file_id, doc.symbols);
                         }
                     }
-                    enrich_from_sema(linked, model, file_id, doc.symbols);
-                } catch (const Diagnostic& err) {
-                    std::string target_uri;
-                    auto j = make_diagnostic_json(err, doc, &loader, target_uri);
-                    diag_map[target_uri].push_back(std::move(j));
+                    for (const auto& error : errors) add_diagnostic(error, &loader);
                 } catch (const std::exception& ex) {
                     diag_map[doc.uri].push_back(JsonOut::object({
                         {"range", lsp_range_json({{0, 0}, {0, 1}})},
@@ -1522,14 +1521,13 @@ private:
                 }
             } else {
                 try {
-                    auto tokens = Lexer(*doc.source).scan();
-                    auto tree = Parser(std::move(tokens)).parse();
-                    auto model = SemanticAnalyzer{}.analyze(*tree);
-                    enrich_from_sema(*tree, model, doc.source->filename(), doc.symbols);
-                } catch (const Diagnostic& err) {
-                    std::string target_uri;
-                    auto j = make_diagnostic_json(err, doc, nullptr, target_uri);
-                    diag_map[target_uri].push_back(std::move(j));
+                    auto tree = Parser(doc.tokens).parse();
+                    std::vector<Diagnostic> errors;
+                    if (auto model = SemanticAnalyzer{}.analyze_for_check(*tree, errors))
+                        enrich_from_sema(*tree, *model, doc.source->filename(), doc.symbols);
+                    for (const auto& error : errors) add_diagnostic(error);
+                } catch (const Diagnostic& error) {
+                    add_diagnostic(error);
                 } catch (...) {
                 }
             }

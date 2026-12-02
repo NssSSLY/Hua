@@ -272,6 +272,10 @@ Routine<Value> Interpreter::call(const Callable& callable,const std::vector<Valu
     }
     if(fn.text.find(" abstract")!=std::string::npos)runtime_error(site.span,"interface prototype requires a concrete receiver","E4003");
     if(fn.text.find(" unsafe")!=std::string::npos)runtime_error(site.span,"unsafe function execution/FFI is not implemented","E4008");
+#ifdef _WIN32
+    if(calls_>=128 && native_stack_available()<128*1024)
+        runtime_error(site.span,"native stack reserve exhausted","E4099");
+#endif
     if(calls_>=context_->execution_limits.calls)runtime_error(site.span,"function call depth limit exceeded ("+std::to_string(context_->execution_limits.calls)+")","E4099");
     if(context_->execution_metrics)context_->execution_metrics->call(calls_+1);
     Restore call_guard(calls_,calls_+1);

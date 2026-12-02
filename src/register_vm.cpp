@@ -1994,7 +1994,14 @@ bool VirtualMachine::register_call(const Callable& callable,const std::vector<Va
                 }
             }
         }
-        if (code->method_jit && code->method_jit->valid()) {
+        const auto call_limit = context_ ? context_->execution_limits.calls : default_call_limit;
+        bool stack_ready = true;
+#ifdef _WIN32
+        // Each generated frame has at most 256 eight-byte slots plus its prologue.
+        const auto headroom = call_limit > user_calls ? call_limit - user_calls : 0;
+        stack_ready = native_stack_available() > 128 * 1024 + std::uint64_t{headroom} * 2112;
+#endif
+        if (code->method_jit && code->method_jit->valid() && stack_ready) {
             std::int64_t arg_buf[6]{};
             for (std::size_t i = 0; i < args.size(); ++i) {
                 RegisterValue rv{};
@@ -2002,8 +2009,7 @@ bool VirtualMachine::register_call(const Callable& callable,const std::vector<Va
                 arg_buf[i] = rv.i;
             }
             const std::size_t step_limit = context_ ? context_->execution_limits.steps : std::numeric_limits<std::size_t>::max();
-            const std::size_t call_limit = context_ ? context_->execution_limits.calls : 128;
-            std::uint32_t trace_buf[128]{};
+            if (method_trace_.size() < call_limit) method_trace_.resize(call_limit);
             MethodVmCtx mctx{};
             mctx.args = arg_buf;
             mctx.step_limit = static_cast<std::int64_t>(step_limit > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max())
@@ -2012,8 +2018,8 @@ bool VirtualMachine::register_call(const Callable& callable,const std::vector<Va
             mctx.call_depth = static_cast<std::uint64_t>(user_calls + 1);
             mctx.call_limit = static_cast<std::uint64_t>(call_limit);
             mctx.peak_calls = static_cast<std::uint64_t>(user_calls + 1);
-            mctx.trace_cap = 128;
-            mctx.trace_pcs = trace_buf;
+            mctx.trace_cap = call_limit;
+            mctx.trace_pcs = method_trace_.data();
             mctx.output = &output_;
 
             const std::int32_t rc = code->method_jit->execute(mctx);
@@ -2021,7 +2027,10 @@ bool VirtualMachine::register_call(const Callable& callable,const std::vector<Va
             steps_ = static_cast<std::size_t>(mctx.steps_used);
             pending_metric_steps_ += ran_steps;
             if (context_ && context_->execution_metrics) {
-                context_->execution_metrics->call(static_cast<unsigned>(mctx.peak_calls));
+                auto& metrics = *context_->execution_metrics;
+                ++metrics.method_jit_entries;
+                metrics.method_jit_steps += ran_steps;
+                metrics.call(static_cast<unsigned>(mctx.peak_calls));
             }
             flush_metrics();
             if (rc != 0) {
@@ -2035,9 +2044,12 @@ bool VirtualMachine::register_call(const Callable& callable,const std::vector<Va
             return true;
         }
     }
-    const std::size_t limit=context_?context_->execution_limits.calls:128;
-    if(register_file_.size()<(limit+2)*register_max_)register_file_.assign((limit+2)*register_max_,RegisterValue{});
-    if(value_file_.size()<(limit+2)*value_max_)value_file_.resize((limit+2)*value_max_);
+    const std::size_t limit=context_?context_->execution_limits.calls:default_call_limit;
+    const auto initial_frames = std::min<std::size_t>(limit + 2, 128);
+    const auto scalar_slots = std::max<std::size_t>(1, initial_frames * register_max_);
+    const auto value_slots = std::max<std::size_t>(1, initial_frames * value_max_);
+    if(register_file_.size()<scalar_slots)register_file_.resize(scalar_slots);
+    if(value_file_.size()<value_slots)value_file_.resize(value_slots);
     RegisterValue* regs=register_file_.data();Value* values=value_file_.data();
     std::size_t s=0,v=0;
     for(std::size_t i=0;i<args.size();++i){
@@ -2050,7 +2062,7 @@ bool VirtualMachine::register_call(const Callable& callable,const std::vector<Va
     if(observer_){flush_metrics();observer_->enter(callable.function,frames_.empty()?nullptr:frames_.back().function,args);}
     register_user_base_=user_calls+1;
     Value result;std::int64_t raw;
-    try{raw=run_registers(*code,regs,values,0,site.span,&result);}
+    try{raw=run_registers(*code,regs,values,register_file_.size(),value_file_.size(),0,site.span,&result);}
     catch(const Untraced& e){register_user_base_=0;flush_metrics();throw e.error;}
     catch(...){register_user_base_=0;flush_metrics();throw;}
     register_user_base_=0;flush_metrics();
@@ -2061,11 +2073,13 @@ bool VirtualMachine::register_call(const Callable& callable,const std::vector<Va
     return true;
 }
 
-std::int64_t VirtualMachine::run_registers(const RegisterCode& c,RegisterValue* r,Value* v,std::size_t depth,const SourceSpan& site,Value* result){
+std::int64_t VirtualMachine::run_registers(const RegisterCode& c, RegisterValue* r, Value* v,
+                                           std::size_t scalar_slots, std::size_t value_slots, std::size_t depth,
+                                           const SourceSpan& site, Value* result){
     for(std::size_t i=0;i<c.constants.size();++i)r[c.constant_base+i]=c.constants[i];
     const Ins* code=c.code.data();std::size_t pc=0;
     const std::size_t step_limit=context_?context_->execution_limits.steps:std::numeric_limits<std::size_t>::max();
-    const std::size_t call_limit=context_?context_->execution_limits.calls:128;
+    const std::size_t call_limit=context_?context_->execution_limits.calls:default_call_limit;
     unsigned poll=256;
     bool try_native = !c.native_loops.empty() && !observer_ && (!context_ || !context_->cancellation);
     // Value operands: registers, or (const_tag) the function's constant pool.
@@ -2174,7 +2188,8 @@ std::int64_t VirtualMachine::run_registers(const RegisterCode& c,RegisterValue* 
                         if (slot.compiled) {
                             const std::size_t user_calls = register_user_base_ + depth;
                             const std::size_t call_headroom = user_calls < call_limit ? (call_limit - user_calls) : 0;
-                            if (const auto completed = slot.compiled->resume(r, v, step_limit - steps_, call_headroom)) {
+                            auto* metrics = context_ ? context_->execution_metrics.get() : nullptr;
+                            if (const auto completed = slot.compiled->resume(r, v, step_limit - steps_, call_headroom, metrics)) {
                                 steps_ += completed->steps;
                                 pending_metric_steps_ += completed->steps;
                                 if (context_ && context_->execution_metrics && slot.compiled->min_call_headroom() > 0) {
@@ -2220,12 +2235,28 @@ std::int64_t VirtualMachine::run_registers(const RegisterCode& c,RegisterValue* 
                 const std::size_t user_calls=register_user_base_+depth;
                 if(user_calls>=call_limit)runtime_error(c.span(pc-1),"function call depth limit exceeded ("+std::to_string(call_limit)+")","E4099");
                 if(context_&&context_->execution_metrics)context_->execution_metrics->call(static_cast<unsigned>(user_calls+1));
-                RegisterValue* next=r+c.registers;Value* nextv=v+c.values;
-                if(next+callee.registers>register_file_.data()+register_file_.size()||nextv+callee.values>value_file_.data()+value_file_.size())
-                    runtime_error(c.span(pc-1),"function call depth limit exceeded ("+std::to_string(call_limit)+")","E4099");
+#ifdef _WIN32
+                if(depth>=128 && native_stack_available()<128*1024)
+                    runtime_error(call.span,"native stack reserve exhausted","E4099");
+#endif
+                RegisterValue* next=r+c.registers;
+                Value* nextv=v+c.values;
+                auto next_scalars = scalar_slots - c.registers;
+                auto next_values = value_slots - c.values;
+                // Keep live arguments and ValueLocation pointers stable during growth.
+                std::vector<RegisterValue> extra_scalars;
+                std::vector<Value> extra_values;
+                if (next_scalars < callee.registers || next_values < callee.values) [[unlikely]] {
+                    next_scalars = std::max<std::size_t>(1, 16 * register_max_);
+                    next_values = std::max<std::size_t>(1, 16 * value_max_);
+                    extra_scalars.resize(next_scalars);
+                    extra_values.resize(next_values);
+                    next = extra_scalars.data();
+                    nextv = extra_values.data();
+                }
                 if(c.scalar_calls[i.t]&&!observer_)[[likely]]{
                     for(std::size_t k=0;k<i.c;++k)next[k]=r[i.b+k];
-                    const auto raw=run_registers(callee,next,nextv,depth+1,call.span,i.x==Kind::Any?&v[i.a]:nullptr);
+                    const auto raw=run_registers(callee,next,nextv,next_scalars,next_values,depth+1,call.span,i.x==Kind::Any?&v[i.a]:nullptr);
                     if(i.x!=Kind::Any&&i.x!=Kind::Void)r[i.a].i=raw;
                     break;}
                 // Arguments leave the operand stack (pop's check), then convert as enter_function does.
@@ -2247,10 +2278,10 @@ std::int64_t VirtualMachine::run_registers(const RegisterCode& c,RegisterValue* 
                 Value out;std::int64_t raw;
                 if(observer_)[[unlikely]]{
                     flush_metrics();observer_->enter(callee.function,c.function,observed);
-                    raw=run_registers(callee,next,nextv,depth+1,call.span,&out);
+                    raw=run_registers(callee,next,nextv,next_scalars,next_values,depth+1,call.span,&out);
                     Value shown;if(callee.result==Kind::Any)shown=out;else{RegisterValue x;x.i=raw;shown=box(x,callee.result);}
                     flush_metrics();observer_->leave(callee.function,&shown);
-                }else raw=run_registers(callee,next,nextv,depth+1,call.span,&out);
+                }else raw=run_registers(callee,next,nextv,next_scalars,next_values,depth+1,call.span,&out);
                 if(i.x==Kind::Any)v[i.a]=std::move(out);else if(i.x!=Kind::Void)r[i.a].i=raw;
                 break;}
             case R::ListLen:{

@@ -49,8 +49,8 @@ template<class T> struct Task {
 class NativeFiber;
 struct State {
     std::int64_t steps_left{100000000000};std::uint64_t step_limit{100000000000};
-    unsigned depth{0},call_limit{128};
-    std::array<const SourceSpan*,160> sites{};
+    unsigned depth{0},call_limit{hua::default_call_limit};
+    std::array<const SourceSpan*,hua::default_call_limit> sites{};
     hua::RuntimeContext* context{};
     std::ostream* output{};
     NativeFiber* fiber{};
@@ -89,7 +89,12 @@ template<bool CountSteps=true, bool Tasks=false> inline unsigned enter(const Sou
     auto& running = execution_state<Tasks>();
     if constexpr (Tasks) task_poll(running, site);
     const unsigned depth = running.depth;
-    if (depth >= running.call_limit) [[unlikely]] depth_limit_exceeded(site);
+    if (depth >= running.call_limit || depth >= running.sites.size()) [[unlikely]] depth_limit_exceeded(site);
+#ifdef _WIN32
+    if (depth >= 128 && hua::native_stack_available() < 128 * 1024) [[unlikely]] {
+        hua::runtime_error(site, "native stack reserve exhausted", "E4099");
+    }
+#endif
     running.sites[depth] = &site;
     running.depth = depth + 1;
     if constexpr (CountSteps) step<Tasks>();

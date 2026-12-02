@@ -7,8 +7,8 @@
 #include "hua/module.hpp"
 #include "hua/vm.hpp"
 #include "hua/archive.hpp"
-#include "hua/huac.hpp"
 #include "hua/lsp.hpp"
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -38,6 +38,16 @@ void usage(std::ostream& out) {
         << "       hua build --release <file.hua> [-o file.exe]\n"
         << "       hua test <file.hua> [--filter text]\n"
         << "       hua lsp\n";
+}
+void write_diagnostic(const hua::Diagnostic& error, const hua::Source* origin, std::ostream& out) {
+    if (origin) {
+        out << error.render(*origin);
+        return;
+    }
+    out << "error[" << error.code() << "]: " << error.what() << '\n';
+    const auto& span = error.span();
+    if (!span.file_id.empty()) out << " --> " << span.file_id << ':' << span.line << ':' << span.column << '\n';
+    out << hua::render_source_trace(error.trace());
 }
 int usage_error() { std::cerr<<"error[E0004]: invalid command arguments\n";usage(std::cerr);return 2; }
 // hua test (2026-10-24): runs each top-level @test function of a source file, in
@@ -170,48 +180,34 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
     try {
         hua::RuntimeContext context;context.input=&std::cin;context.working_directory=std::filesystem::current_path();context.execution_limits=execution.limits;context.execution_metrics=metrics;if(execute)context.arguments.assign(args.begin()+execution.arguments,args.end());
         auto path = std::filesystem::path(std::u8string(args[2].begin(), args[2].end()));
-        const std::string profile_tag = std::to_string(execution.limits.steps) + ":" +
-                                        std::to_string(execution.limits.calls);
         if(path.extension()==".huab") {
             if(build || args[1]=="ast" || args[1]=="interpret") { return usage_error(); }
-            if (args[1] == "run" && hua::huac_cache_enabled()) {
-                std::unique_ptr<hua::BytecodeImage> unused_cached;
-                const auto huac = hua::try_run_huac(path, profile_tag, execution.limits, metrics, output, std::cerr, unused_cached);
-                if (huac.hit) return huac.exit_code;
-            }
             image=std::make_unique<hua::BytecodeImage>(hua::read_huab(path));
             if(args[1]=="check")output<<"OK\n";
             else if(args[1]=="bytecode")output<<hua::disassemble(image->bytecode);
             else {
                 hua::VirtualMachine vm(image->model, output, &context);
-                if (hua::huac_cache_enabled()) {
-                    if (auto compiled = vm.try_compile_native_module(image->bytecode)) {
-                        hua::SourceSpan entry_span{};
-                        if (auto it = image->model.functions.find("main"); it != image->model.functions.end() && it->second) {
-                            entry_span = it->second->span;
-                        }
-                        hua::write_huac_native(path, profile_tag, {path}, *compiled, entry_span);
-                    }
-                }
                 return hua::report_entry(vm.run(image->bytecode),std::cerr);
             }
             return 0;
         }
         if(build&&args.size()==5&&std::filesystem::path(std::u8string(args[4].begin(),args[4].end())).extension()!=".huab")return usage_error();
-        if (args[1] != "ast") {
-            if (args[1] == "run" && hua::huac_cache_enabled()) {
-                std::unique_ptr<hua::BytecodeImage> cached;
-                const auto huac = hua::try_run_huac(path, profile_tag, execution.limits, metrics, output, std::cerr, cached);
-                if (huac.hit) return huac.exit_code;
-                if (cached) {
-                    image = std::move(cached);
-                    return hua::report_entry(hua::VirtualMachine(image->model, output, &context).run(image->bytecode), std::cerr);
-                }
+        if (args[1] == "check") {
+            std::vector<hua::Diagnostic> errors;
+            if (const auto* tree = loader.load_for_check(path, errors))
+                hua::SemanticAnalyzer{}.analyze_for_check(*tree, errors, loader.externals());
+            int status = 0;
+            for (const auto& error : errors) {
+                write_diagnostic(error, loader.source(error.span().file_id), std::cerr);
+                status = std::max(status, hua::diagnostic_exit_code(error.code()));
             }
+            if (!status) output << "OK\n";
+            return status;
+        }
+        if (args[1] != "ast") {
             const auto& tree = loader.load(path);
             auto model = hua::SemanticAnalyzer{}.analyze(tree,loader.externals());
-            if (args[1] == "check") output << "OK\n";
-            else if (args[1] == "interpret") return hua::report_entry(hua::Interpreter(model, output,&context).run(tree),std::cerr);
+            if (args[1] == "interpret") return hua::report_entry(hua::Interpreter(model, output,&context).run(tree),std::cerr);
             else {
                 auto bytecode = hua::BytecodeCompiler{}.compile(tree, model);
                 if(build) {
@@ -222,28 +218,6 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
                 } else if (args[1] == "bytecode") output << hua::disassemble(bytecode);
                 else {
                     hua::VirtualMachine vm(model, output, &context);
-                    if (hua::huac_cache_enabled()) {
-                        std::vector<std::filesystem::path> closure;
-                        bool all_on_disk = true;
-                        for (const auto* s : loader.sources()) {
-                            if (const auto* fp = loader.file_path(s->filename())) closure.push_back(*fp);
-                            else { all_on_disk = false; break; }
-                        }
-                        if (all_on_disk && !closure.empty()) {
-                            std::error_code ec;
-                            const auto manifest_toml = path.parent_path() / "hua.toml";
-                            if (std::filesystem::is_regular_file(manifest_toml, ec)) closure.push_back(manifest_toml);
-                            if (auto compiled = vm.try_compile_native_module(bytecode)) {
-                                hua::SourceSpan entry_span{};
-                                if (auto it = model.functions.find("main"); it != model.functions.end() && it->second) {
-                                    entry_span = it->second->span;
-                                }
-                                hua::write_huac_native(path, profile_tag, closure, *compiled, entry_span);
-                            } else {
-                                hua::write_huac_bytecode(path, profile_tag, closure, bytecode, model, loader.sources());
-                            }
-                        }
-                    }
                     return hua::report_entry(vm.run(bytecode),std::cerr);
                 }
             }
@@ -270,12 +244,7 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
         const auto* origin = loader.source(error.span().file_id);
         if (!origin && image) origin=image->source(error.span().file_id);
         if (!origin && source && source->filename()==error.span().file_id) origin = source.get();
-        if (origin) std::cerr << error.render(*origin);
-        else {
-            std::cerr << "error[" << error.code() << "]: " << error.what() << '\n';
-            if(!error.span().file_id.empty())std::cerr << " --> " << error.span().file_id << ':' << error.span().line << ':' << error.span().column << '\n';
-            std::cerr<<hua::render_source_trace(error.trace());
-        }
+        write_diagnostic(error, origin, std::cerr);
         return hua::diagnostic_exit_code(error.code());
     }
 }

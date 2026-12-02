@@ -2,19 +2,28 @@
 # path (HUA_NO_REGISTER_VM=1): same stdout, same diagnostics with the same "called from"
 # traces, same exit code. Cases marked `fast` must actually take the register path, which
 # shows as a different budget step count (D4: register instructions are counted).
-import json, os, pathlib, re, subprocess, sys, tempfile
+import json, os, pathlib, platform, re, subprocess, sys, tempfile
 hua = pathlib.Path(sys.argv[1]).resolve()
 work = pathlib.Path(tempfile.mkdtemp(prefix='hua-register-vm-', dir=sys.argv[3] if len(sys.argv) > 3 else None))
 checks = 0
-def run(path, frame, extra=(), native_loop=True):
+x64 = platform.machine().lower() in ('amd64', 'x86_64')
+call_limit = 1024 if os.name == 'nt' else 128
+
+def run(path, frame, extra=(), native_loop=True, method_jit=True, path_counts=None):
     env = dict(os.environ)
+    if method_jit: env.pop('HUA_NO_METHOD_JIT', None)
+    else: env['HUA_NO_METHOD_JIT'] = '1'
     if frame: env['HUA_NO_REGISTER_VM'] = '1'
     else: env.pop('HUA_NO_REGISTER_VM', None)
     if native_loop: env.pop('HUA_NO_NATIVE_LOOPS', None)
     else: env['HUA_NO_NATIVE_LOOPS'] = '1'
     p = subprocess.run([str(hua), 'run', str(path), '--report-budget', *extra], capture_output=True, text=True, encoding='utf-8', env=env, timeout=120)
     budget = [l for l in p.stderr.splitlines() if l.startswith('{"schema":"hua.execution.budget')]
-    steps = json.loads(budget[-1])['steps'] if budget else None
+    metrics = json.loads(budget[-1]) if budget else {}
+    if x64 and path_counts is not None:
+        for name, ran in path_counts.items():
+            assert (metrics[name] > 0) == ran, (path, name, metrics)
+    steps = metrics.get('steps')
     stderr = '\n'.join(l for l in p.stderr.splitlines() if not l.startswith('{"schema":"hua.execution.budget'))
     return p.returncode, p.stdout, stderr, steps
 def case(name, source, fast=True, extra=(), archive=False):
@@ -34,7 +43,68 @@ def case(name, source, fast=True, extra=(), archive=False):
     checks += 1
     return a
 
-def compiled_loop_case(name, text, options=(), diagnostic=None):
+def method_budget_case(name, body, stdout, line, column):
+    global checks
+    path = work / (name + '.hua')
+    path.write_text(body, encoding='utf-8', newline='\n')
+    expected = run(path, False, native_loop=False, method_jit=False,
+                   path_counts={'method_jit_entries': False})
+    assert expected[0] == 1 and 'error[E4099]' in expected[2], (name, expected)
+    assert expected[1] == stdout and expected[3] == 1000001, (name, expected)
+    assert f'{path}:{line}:{column}' in expected[2], (name, expected)
+    assert run(path, False, native_loop=False, path_counts={'method_jit_entries': True}) == expected, (name, expected)
+    archive = path.with_suffix('.huab')
+    subprocess.run([str(hua), 'build', str(path), '-o', str(archive)], check=True,
+                   capture_output=True, timeout=120)
+    assert run(archive, False, native_loop=False, method_jit=False) == expected, (name, archive)
+    assert run(archive, False, native_loop=False, path_counts={'method_jit_entries': True}) == expected, (name, archive)
+    checks += 1
+
+
+method_budget_case('method_budget_mid_block', '''fn inc(n int) int { return n + 1 }
+fn main() {
+    var s = 0
+    for i in 0..200000 {
+        s = inc(s)
+        s = s + i % 3
+    }
+    print(s)
+}
+''', '', 6, 17)
+
+method_budget_case('method_budget_preserves_print', '''fn inc(n int) int { return n + 1 }
+fn main() {
+    var s = 0
+    for i in 0..200000 {
+        s = inc(s)
+        if i % 20000 == 0 { print(i) }
+        s = s + i % 3
+    }
+    print(s)
+}
+''', '0\n20000\n40000\n60000\n', 6, 12)
+
+
+for name, op in (('minimum_int_remainder', '%'), ('minimum_int_divide', '//')):
+    source = work / (name + '.hua')
+    source.write_text(f"""fn calculate(x int, y int) int {{ return x {op} y }}
+fn main() {{ print(calculate(-9223372036854775807 - 1, -1)) }}
+""", encoding='utf-8', newline='\n')
+    archive = source.with_suffix('.huab')
+    subprocess.run([str(hua), 'build', str(source), '-o', str(archive)], check=True,
+                   capture_output=True, timeout=120)
+    for path in (source, archive):
+        expected = run(path, False, native_loop=False, method_jit=False)
+        if op == '%':
+            assert expected[:3] == (0, '0\n', ''), (path, expected)
+        else:
+            assert expected[0] == 1 and 'error[E4002]: integer division overflow' in expected[2], (path, expected)
+        assert run(path, True)[:3] == expected[:3], (path, expected)
+        assert run(path, False, native_loop=False, path_counts={'method_jit_entries': True}) == expected
+    checks += 1
+
+
+def compiled_loop_case(name, text, options=(), diagnostic=None, path_counts=None):
     global checks
     source = work / (name + '.hua')
     archive = source.with_suffix('.huab')
@@ -43,7 +113,7 @@ def compiled_loop_case(name, text, options=(), diagnostic=None):
                    capture_output=True, timeout=120)
     expected = run(source, False, options, native_loop=False)
     for path in (source, archive):
-        assert run(path, False, options) == expected, (name, path, expected)
+        assert run(path, False, options, path_counts=path_counts) == expected, (name, path, expected)
         assert run(path, False, options, native_loop=False) == expected, (name,path)
     if diagnostic:
         assert expected[0] == 1 and diagnostic in expected[2], (name,expected)
@@ -534,9 +604,9 @@ fn dive(d int) int {
 }
 fn main() {
     let warm = hot(5000)
-    print(warm, dive(126))
+    print(warm, dive(DEPTH))
 }
-""", options=('--execution-profile', 'compiler'), diagnostic='E4099')
+""".replace('DEPTH', str(call_limit - 2)), options=('--execution-profile', 'compiler'), diagnostic='E4099')
 
 compiled_loop_case('native_loop_list_append_update_sum', """import std.list as list
 fn kernel(n int) int {
@@ -690,5 +760,67 @@ fn build(n int) int {
 }
 fn main() { print(build(1200), build(1201)) }
 """, options=('--execution-profile', 'compiler'))
+
+compiled_loop_case('native_loop_buffer_one_write', """import std.buffer as buffer
+fn main() {
+    var b = buffer.new()
+    for i in 0..1200 { buffer.write_str(b, "a") }
+    print(len(unwrap(buffer.take_text(b))))
+}
+""", path_counts={'native_loop_entries': True})
+
+compiled_loop_case('native_loop_no_replay_after_buffer_write', """import std.buffer as buffer
+fn main() {
+    var b = buffer.new()
+    for i in 0..1200 {
+        buffer.write_str(b, "a")
+        buffer.write_int(b, i)
+    }
+    print(len(unwrap(buffer.take_text(b))))
+}
+""", path_counts={'native_loop_entries': False})
+
+if os.name == 'nt':
+    deep = """fn down(n int) int {
+    if n == 0 { return 0 }
+    return 1 + down(n - 1)
+}
+fn main() { print(down(DEPTH)) }
+"""
+    for n in (500, call_limit - 2, call_limit - 1):
+        name = f'deep_{n}'
+        result = case(name, deep.replace('DEPTH', str(n)), archive=True)
+        source = work / (name + '.hua')
+        assert run(source, False, method_jit=False) == result
+        if n == call_limit - 1:
+            assert result[0] == 1 and f'function call depth limit exceeded ({call_limit})' in result[2], result
+        else:
+            assert result[:2] == (0, f'{n}\n'), result
+
+compiled_loop_case('native_loop_batch_constant_buffer_writes', """import std.buffer as buffer
+fn main() {
+    var b = buffer.new()
+    buffer.write_str(b, "prefix")
+    for i in 0..1200 {
+        buffer.write_str(b, "ab")
+        buffer.write_str(b, ",")
+    }
+    let out = unwrap(buffer.take_text(b))
+    print(len(out), unwrap(buffer.take_text(b)))
+}
+""", path_counts={'native_loop_entries': True})
+
+flat_reads = case('flat_scalar_reads_preserve_order_and_misses', """import std.maps as maps
+fn main() {
+    var data = map[int]int{}
+    data[3] = 15
+    data[-7] = 44
+    data[0] = 9
+    print(has(data, 3), has(data, 99), unwrap(data[-7]), maps.get_or(data, 99, -2))
+    print(delete(data, 0), maps.get_or(data, 0, 7))
+    for k, v in data { print(k, v) }
+}
+""", fast=False, archive=True)
+assert flat_reads[:2] == (0, 'true false 44 -2\ntrue 7\n-7 44\n3 15\n'), flat_reads
 
 print(f'register VM differential OK ({checks} programs)')

@@ -200,6 +200,19 @@ Hello 和标量两模块冷构建中位 0.784／0.798 秒，EXE 约 0.46 MiB。�
   - `buf_str_100k`：HUAB **`7.938 ms`** / 源码 `8.026 ms`（较 Step 1 `28.570 ms` 提速 **`3.60×`**，其中 10 万次 Buffer 写入循环由 `24.0 ms` 降至 **`1.77 ms`、`13.6×`**）。
 - **正确性与自举**：`register_vm_tests.py` **55/55**（新增 4 组 Map/Buffer 正负例，双入口精确步数一致）、7 项定向回归全过；完整 16 模块 `C3` 自举墙钟由 `118.21 s` 降至 **`83.932 s`（-29.0%）**，产物与步数逐字节一致（`d1ccd905...`，`868,695,635` 步）；本地 `huaBin` 已同步并通过 `native_perf_batch1_tests.py --sdk huaBin`。[验收记录](../.codex-sync/knowledge/bootstrap-performance/runs/2026-12-01-inproc-x64-step2-map-str.md)
 
+
+### 0.2.27 P1 阶段收口：深调用 1024、Map/Buffer 达标与 `huaBin/` 同步（2026-12-02）
+
+- **深调用与栈安全（`HUA-D041`）**：Windows 默认与 `compiler` 调用深度上限提高至 `1024`，寄存器按分段按需扩容，方法级 JIT 按可用原生栈选择执行路径；`deep-scalar`/`deep-record`/`deep-overflow` 在 `interpret`/`run`/`run --release` 三路径一致通过。
+- **容器基准达标（`HUA-D028`）**：标量扁平 Map 读取直达与安全计数循环预分配、`Buffer` 直线计数循环批量提交与单字节 `split` 快径落地；同机 Clang `-O2` 30 样本中位数：`map[int]int` **`1.168×`**（`10.146` vs `8.689 ms`），Buffer 写+拆分 **`1.010×`**（`3.028` vs `2.999 ms`），两项均达 `≤ 1.2×` 目标。
+- **自举热点与 `huaBin/` 同步**：保留 C04 双站点整数键、调用点字段投影、AST 边界复用、`types.hua` 变更写回过滤与分支句柄转移及 `MapEntries::copy_values`；实测 `fork_values` 在纯净交错 A/B 中无墙钟净收益已撤回（99.1% 步数仍在通用 `RegisterVM` 解释器中，后续自举提速需转向 VM 执行层/JIT 覆盖真实代码）。已同步 `huaBin/`（97 项清单哈希校验通过），重建原生 `hua-generator.exe`（`20ab91e8...`）与 `hua-archive.exe`（`de6ec45a...`），达成 `C2(34.76 s) == C3(147.20 s, 863,138,598 步)` 逐字节不动点（`c1275b1d...`），`register_vm_tests.py` 66/66 与 CTest `register_vm`/`huac_cache`/`stdlib_contract` 3/3 通过。[P1 整体验收记录](../.codex-sync/knowledge/bootstrap-performance/runs/2026-12-02-p1-integrated.md)
+
+### 0.2.26 HUA-D040 预算与缓存修复（2026-12-02）
+
+方法级 JIT 改为每条指令执行前扣步。原复现从 JIT 的第 5 行、1,000,004 步修正到解释器一致的第 6 行、1,000,001 步，第二个差分用例验证预算耗尽前的输出。磁盘 `.huac` 机器码和伴随字节码停止加载与写入，旧版缓存直接失效。下节命中收益属于旧版历史数据。当前逐指令检查的性能影响待同机复测。[验证记录](../.codex-sync/knowledge/bootstrap-performance/runs/2026-12-02-d040-jit-budget-and-cache.md)
+
+补验发现并修复最小有符号整数取余与整除诊断差异。方法级和循环 JIT 的执行报告新增实际进入机器码的次数及计步，容器写入循环禁止在同次迭代中提交后回退重放。原生发布缓存默认旁路，对显式授权目录保留增量构建。[补验与基线记录](../.codex-sync/knowledge/bootstrap-performance/runs/2026-12-02-d040-follow-up-p1.md)
+
 ### 0.2.25 方法级 x86_64 编译、`.pclntab` 与 `.huac` 持久化编译缓存验收（2026-12-02，Step 3）
 
 - **方法级编译与 `.pclntab`**：冻结 96B `MethodVmCtx` 与 `RuntimeSymbolId` 重定位符号表；`X64Emitter` 新增 `call_rel32`、`mov_imm64_reloc`、`PcLnEntry` 与 `CodeArena::publish_relocated()`；新增 `include/hua/method_jit.hpp` / `src/method_jit.cpp` 支持闭合标量调用图（含递归/互调、硬件 `jo`、精确基本块计步与 `call_depth`/`peak_calls`）及 `.pclntab` 二分查找冷路径 `called from` 诊断还原。
@@ -217,6 +230,10 @@ Hello 和标量两模块冷构建中位 0.784／0.798 秒，EXE 约 0.46 MiB。�
 ### 0.3 下一步
 
 <a id="cpp-parity-batches-20261128"></a>
+
+#### P1 真实工作负载
+
+16 模块 C3 的三轮交错中位数为默认 VM 131.320 秒、仅关闭方法级 JIT 128.773 秒、原生 17.246 秒。九个产物逐字节一致，VM 均为 868,695,635 步。方法级机器码覆盖约 0.86% 的步数。阶段探针中 C04 能力分析用 72.835 秒，占约 59.5%。按函数主要工作量，先核定来源合并和调用点实例化的输入分布。自举与深调用、Map、Buffer 各自验收。[当前数据](../.codex-sync/knowledge/bootstrap-performance/runs/2026-12-02-d040-follow-up-p1.md)
 
 #### 对标 C/C++ `-O2` 的实施顺序
 

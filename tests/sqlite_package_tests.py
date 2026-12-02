@@ -173,7 +173,7 @@ def main() -> None:
         )
         (app / "main.hua").write_text(APP_MAIN_HUA, encoding="utf-8")
 
-        env = clean_env(sdk, {"HUA_RELEASE_CACHE": str(cache_dir)})
+        env = clean_env(sdk, {"HUA_RELEASE_CACHE": str(cache_dir), "HUA_TRUST_RELEASE_CACHE": "1"})
         expected = (
             "rollback_err: sqlite constraint sqlite3 true\n"
             "row_count: 1\n"

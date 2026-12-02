@@ -13,6 +13,7 @@
 #       1..1048575      => multi-set index in p.sets
 #       >= 1048576      => inline singleton local tail atom: laid=loid-1048576
 import std.list as list
+import std.maps as maps
 import std.strings as strings
 
 pub struct Pool {
@@ -22,6 +23,8 @@ pub struct Pool {
     sites List<string>
     l_tails List<string>
     lmaps List<[]int>
+    lmap_pairs map[int]int
+    lmap_merges map[int]int
     canon map[string]int
     im map[int]int
     sm map[string]int }
@@ -67,6 +70,8 @@ pub fn create() Pool {
         sites:list.from_slice(["","!"]),
         l_tails:list.from_slice(empty_str()),
         lmaps:lmaps,
+        lmap_pairs:map[int]int{},
+        lmap_merges:map[int]int{},
         canon:canon,
         im:map[int]int{},
         sm:map[string]int{} }
@@ -471,8 +476,37 @@ pub fn project_local(p mut Pool, loid int, path string) int {
 
 # ---- Multi-site local maps stored as sorted flat []int pairs [s0,c0,s1,c1,...] ----
 
+# Encode common local-origin IDs in 17 bits with separate ranges for sets and singleton tails.
+fn compact_local(oid int) int {
+    if oid>=0 && oid<65536 { return oid }
+    if oid>=1048576 && oid<1114112 { return oid-983040 }
+    return -1
+}
+
+fn intern_two_sites(p mut Pool, s0 int, c0 int, s1 int, c1 int) int {
+    let a=compact_local(c0)
+    let b=compact_local(c1)
+    if a>=0 && b>=0 {
+        let key=(s0*131072+a)*2147483648+s1*131072+b
+        let prior=maps.get_or(p.lmap_pairs,key,0)
+        if prior!=0 { return prior }
+        let id=list.len(p.lmaps)
+        unwrap(list.append(p.lmaps,[s0,c0,s1,c1]))
+        p.lmap_pairs[key]=id
+        return id
+    }
+    let key="lm:"+str(s0)+":"+str(c0)+","+str(s1)+":"+str(c1)
+    let prior=maps.get_or(p.canon,key,0)
+    if prior!=0 { return prior }
+    let id=list.len(p.lmaps)
+    unwrap(list.append(p.lmaps,[s0,c0,s1,c1]))
+    p.canon[key]=id
+    return id
+}
+
 fn intern_lmap_pairs(p mut Pool, pairs []int) int {
     let n=len(pairs)
+    if n==4 { return intern_two_sites(p,pairs[0],pairs[1],pairs[2],pairs[3]) }
     var parts=list.from_slice(empty_str())
     var i=0
     while i<n {
@@ -497,12 +531,7 @@ fn merge_lmap(p mut Pool, a_site int, a_loid int, b_site int, b_loid int) int {
             c0=b_loid
             s1=a_site
             c1=a_loid }
-        let key="lm:"+str(s0)+":"+str(c0)+","+str(s1)+":"+str(c1)
-        if has(p.canon,key) { return unwrap(p.canon[key]) }
-        let id=list.len(p.lmaps)
-        unwrap(list.append(p.lmaps,[s0,c0,s1,c1]))
-        p.canon[key]=id
-        return id
+        return intern_two_sites(p,s0,c0,s1,c1)
     }
     if a_site==16383 && b_site==16383 {
         if a_loid==b_loid { return a_loid }
@@ -576,6 +605,12 @@ fn merge_lmap(p mut Pool, a_site int, a_loid int, b_site int, b_loid int) int {
     if b_site==16383 { lm_id=b_loid
         s=a_site
         cl=a_loid }
+    let compact=compact_local(cl)
+    let key=(lm_id*16384+s)*131072+compact
+    if compact>=0 {
+        let prior=maps.get_or(p.lmap_merges,key,0)
+        if prior!=0 { return prior }
+    }
     let pa=unwrap(list.get(p.lmaps,lm_id))
     let na=len(pa)
     var k=0
@@ -583,9 +618,11 @@ fn merge_lmap(p mut Pool, a_site int, a_loid int, b_site int, b_loid int) int {
     while k<na {
         let sa=pa[k]
         if sa==s {
-            if pa[k+1]==cl { return lm_id }
             let cm=merge_local(p,pa[k+1],cl)
-            if cm==pa[k+1] { return lm_id }
+            if cm==pa[k+1] {
+                if compact>=0 && len(p.lmap_merges)<32768 { p.lmap_merges[key]=lm_id }
+                return lm_id
+            }
             pos=k
             cl=cm
             break
@@ -593,8 +630,6 @@ fn merge_lmap(p mut Pool, a_site int, a_loid int, b_site int, b_loid int) int {
         if sa>s { break }
         k+=2
     }
-    let sk="ml:"+str(lm_id)+":"+str(s)+":"+str(cl)
-    if has(p.sm,sk) { return unwrap(p.sm[sk]) }
     var out=list.from_slice(empty_int())
     if pos>=0 {
         for i in 0..na {
@@ -621,7 +656,7 @@ fn merge_lmap(p mut Pool, a_site int, a_loid int, b_site int, b_loid int) int {
         }
     }
     let res=intern_lmap_pairs(p,list.snapshot(out))
-    if len(p.sm)<16384 { p.sm[sk]=res }
+    if compact>=0 && len(p.lmap_merges)<32768 { p.lmap_merges[key]=res }
     return res
 }
 

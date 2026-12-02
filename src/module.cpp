@@ -341,6 +341,22 @@ const std::filesystem::path* ModuleLoader::file_path(const std::string& id) cons
         if (m->source && m->source->filename() == id) return &m->path;
     return nullptr;
 }
+const Node* ModuleLoader::load_for_check(const std::filesystem::path& entry, std::vector<Diagnostic>& errors) {
+    struct Reset {
+        std::vector<Diagnostic>*& slot;
+        ~Reset() { slot = nullptr; }
+    } reset{check_errors_};
+    errors.clear();
+    check_errors_ = &errors;
+    try {
+        return &load(entry);
+    } catch (const Diagnostic& error) {
+        if (errors.empty()) errors.push_back(error);
+        else for (auto& syntax_error : errors) syntax_error.add_trace(error.trace());
+        order_check_diagnostics(errors);
+        return nullptr;
+    }
+}
 const Node& ModuleLoader::load(const std::filesystem::path& entry) {
     linked_.reset();modules_.clear();cache_.clear();ordered_.clear();loading_.clear();bytes_=0;
     has_manifest_=false;root_package_={};packages_.clear();
@@ -499,7 +515,13 @@ ModuleLoader::Module& ModuleLoader::visit(const std::filesystem::path& path,cons
         else error(module.source->span(0,1),"native manifest requires HUA_NATIVE 1 or HUA_NATIVE 2 header","E7002");
         auto parse_text=module.source->text();parse_text[0]='#';Source interface(module.source->filename(),std::move(parse_text));
         module.tree=Parser(Lexer(interface).scan()).parse();
-    }else module.tree=Parser(Lexer(*module.source).scan()).parse();
+    }else {
+        Parser parser(Lexer(*module.source).scan());
+        if (check_errors_ && !wasm) {
+            module.tree = parser.parse_tolerant(*check_errors_);
+            if (!check_errors_->empty()) throw check_errors_->front();
+        } else module.tree = parser.parse();
+    }
     if(native||wasm) {
         ExternalModule external{};external.id=module.prefix+"module";external.span=module.tree->span;
         external.kind=native?ExternalKind::Native:ExternalKind::Wasm;external.abi_version=native_abi_ver;external.wasm=std::move(binary);

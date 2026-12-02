@@ -2,8 +2,26 @@
 #include <algorithm>
 #include <cstdint>
 #include <sstream>
+#include <tuple>
 #include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace hua {
+#ifdef _WIN32
+std::size_t native_stack_available() noexcept {
+    unsigned char marker{};
+    MEMORY_BASIC_INFORMATION region{};
+    if (!VirtualQuery(&marker, &region, sizeof(region))) return 0;
+    const auto current = reinterpret_cast<std::uintptr_t>(&marker);
+    const auto bottom = reinterpret_cast<std::uintptr_t>(region.AllocationBase);
+    return current > bottom ? current - bottom : 0;
+}
+#endif
 Source::Source(std::string filename, std::string text) : filename_(std::move(filename)) {
     std::size_t start = text.starts_with("\xEF\xBB\xBF") ? 3 : 0;
     for (std::size_t i = start; i < text.size(); ++i) {
@@ -40,6 +58,19 @@ std::string render_source_trace(const SourceTrace& trace){
     for(const auto& site:trace.sites)out<<"note: "<<site.message<<" at "<<site.span.file_id<<':'<<site.span.line<<':'<<site.span.column<<'\n';
     if(trace.truncated)out<<"note: further source context omitted (limit 32)\n";
     return out.str();
+}
+void order_check_diagnostics(std::vector<Diagnostic>& errors) {
+    const auto key = [](const Diagnostic& error) {
+        const auto& span = error.span();
+        return std::tie(span.file_id, span.line, span.column, span.end_offset, error.code());
+    };
+    std::stable_sort(errors.begin(), errors.end(), [&](const Diagnostic& a, const Diagnostic& b) {
+        if (key(a) != key(b)) return key(a) < key(b);
+        return std::string_view(a.what()) < b.what();
+    });
+    errors.erase(std::unique(errors.begin(), errors.end(), [&](const Diagnostic& a, const Diagnostic& b) {
+        return key(a) == key(b) && std::string_view(a.what()) == b.what();
+    }), errors.end());
 }
 Diagnostic Diagnostic::located(const SourceSpan& span) const{
     auto out=*this;if(out.span_.file_id.empty())out.span_=span;return out;

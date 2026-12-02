@@ -218,12 +218,15 @@ private:
     // does not translate.
     struct RegisterCode;
     std::unordered_map<const Node*,std::shared_ptr<RegisterCode>> register_codes_;
+    std::vector<std::uint32_t> method_trace_;
     std::vector<RegisterValue> register_file_;
     std::vector<Value> value_file_; // registers holding non-scalar values, windowed like register_file_
     std::size_t register_user_base_{},register_max_{},value_max_{};
     RegisterCode* register_code(const Node& function);
     bool register_call(const Callable&,const std::vector<Value>&,const Instruction&,const FunctionLayout&,std::size_t user_calls);
-    std::int64_t run_registers(const RegisterCode&,RegisterValue* registers,Value* values,std::size_t depth,const SourceSpan& site,Value* result);
+    std::int64_t run_registers(const RegisterCode&, RegisterValue* registers, Value* values,
+                               std::size_t scalar_slots, std::size_t value_slots, std::size_t depth,
+                               const SourceSpan& site, Value* result);
     [[gnu::noinline]] void register_value_op(const RegisterCode&,std::size_t at,RegisterValue*,Value*,std::vector<ValueLocation>&);
     [[gnu::noinline]] void register_list_fallback(const RegisterCode&,std::size_t at,RegisterValue*,Value*);
     Value pop(const SourceSpan& span);

@@ -1101,18 +1101,26 @@ fn join(e mut Environment, other map[string]Info) {
         }
     }
     for name, value in e.values {
-        var old = unwrap_or(other[name],value)
-        if !has(other,name) && value.owner != "" && has(other,value.owner) {
-            let root = unwrap(other[value.owner])
-            old.writable = root.writable && !root.readonly_children
-            old.readonly_children = root.readonly_children
+        let found = other[name]
+        var old = value
+        if is_some(found) { old = unwrap(found) }
+        else if value.owner != "" {
+            let owner = other[value.owner]
+            if is_some(owner) {
+                let root = unwrap(owner)
+                old.writable = root.writable && !root.readonly_children
+                old.readonly_children = root.readonly_children
+            }
         }
-        var merged = value
-        if merged.type_name != old.type_name { merged.type_name = merged.declared }
-        merged.writable = merged.writable && old.writable
-        merged.readonly_children = merged.readonly_children || old.readonly_children
-        merged.projected = merged.projected || old.projected
-        e.values[name] = merged
+        if value.type_name != old.type_name || (value.writable && !old.writable) ||
+                (!value.readonly_children && old.readonly_children) || (!value.projected && old.projected) {
+            var merged = value
+            if merged.type_name != old.type_name { merged.type_name = merged.declared }
+            merged.writable = merged.writable && old.writable
+            merged.readonly_children = merged.readonly_children || old.readonly_children
+            merged.projected = merged.projected || old.projected
+            e.values[name] = merged
+        }
     }
 }
 fn narrow(m mut Model, e mut Environment, n ast.Node, truth bool) Result<void> {
@@ -1525,16 +1533,17 @@ fn statement(m mut Model, e mut Environment, id ast.NodeId) Result<void> {
     }
     if k == "If" {
         require(m,e,"bool",expression(m,e,n.children[0])?,get(e,n.children[0]))?
-        let before = clone(e.values)
+        var before = clone(e.values)
         narrow(m,e,get(e,n.children[0]),true)?
         statement(m,e,n.children[1])?
-        let yes = clone(e.values)
-        e.values = clone(before)
+        # The two branches own separate maps. Transfer the completed arm as a handle.
+        var yes = e.values
+        e.values = before
         narrow(m,e,get(e,n.children[0]),false)?
         if len(n.children) == 3 { statement(m,e,n.children[2])? }
         let yes_stop = stops(e,get(e,n.children[1]))
         let no_stop = len(n.children) == 3 && stops(e,get(e,n.children[2]))
-        if no_stop && !yes_stop { e.values = clone(yes) }
+        if no_stop && !yes_stop { e.values = yes }
         else if !yes_stop && !no_stop { join(e,yes) }
         return ok()
     }
@@ -1622,8 +1631,8 @@ fn pattern_key(e Environment, n ast.Node, type string) Result<string> {
 }
 fn matching(m mut Model, e mut Environment, n ast.Node) Result<void> {
     let actual = expression(m,e,n.children[0])?
-    let before = clone(e.values)
-    var merged = clone(before)
+    var before = e.values
+    var merged = map[string]Info{}
     var seen = map[string]bool{}
     var wildcard = false
     var exits = 0
@@ -1672,17 +1681,17 @@ fn matching(m mut Model, e mut Environment, n ast.Node) Result<void> {
         }
         statement(m,e,arm.children[2])?
         if !stops(e,get(e,arm.children[2])) {
-            if exits == 0 { merged = clone(e.values) }
-            else { let current = clone(e.values)
-                e.values = clone(merged)
+            if exits == 0 { merged = e.values }
+            else { let current = e.values
+                e.values = merged
                 join(e,current)
-                merged = clone(e.values) }
+                merged = e.values }
             exits += 1
         }
     }
     if !wildcard && !(variants > 0 && len(seen) == variants) && !(actual.type_name == "bool" && len(seen) == 2) { return err(fail(e,n,"E3011","non-exhaustive match")) }
-    if exits == 0 { e.values = clone(before) }
-    else { e.values = clone(merged) }
+    if exits == 0 { e.values = before }
+    else { e.values = merged }
     return ok()
 }
 pub fn analyze(entry string) Result<Model> {

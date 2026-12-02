@@ -21,7 +21,10 @@ TypeRelations interface_relations(const SemanticModel& model);
 class SemanticAnalyzer {
 public:
     SemanticModel analyze(const Node& program, std::shared_ptr<ExternalRegistry> external = {});
+    std::optional<SemanticModel> analyze_for_check(const Node& program, std::vector<Diagnostic>& errors,
+                                                   std::shared_ptr<ExternalRegistry> external = {});
 private:
+    SemanticModel analyze_impl(const Node&, std::shared_ptr<ExternalRegistry>, std::vector<Diagnostic>*);
     struct Origin {
         const Node* owner{};std::string path;bool readonly{},copied{};
         HUA_SEMA_MEMBER(origin)
@@ -56,7 +59,7 @@ private:
     Views fields(Info,unsigned depth=0) const;
     Views field_shape(Info,unsigned) const;
     mutable std::unordered_map<std::string,Views> field_shapes_;
-    void infer_field_capabilities(const Node&);
+    void infer_field_capabilities(std::vector<Diagnostic>*);
     void note_write(const Node&);
     void update_aliases(const Info&,const std::string&,Info,const Views&);
     Info instantiate(Info,const Node&) const;

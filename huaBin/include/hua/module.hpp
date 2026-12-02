@@ -8,6 +8,7 @@ namespace hua {
 class ModuleLoader {
 public:
     const Node& load(const std::filesystem::path& entry);
+    const Node* load_for_check(const std::filesystem::path& entry, std::vector<Diagnostic>& errors);
     void set_overlay(const std::filesystem::path& path, std::string text);
     const Source* source(const std::string& id) const;
     const std::filesystem::path* file_path(const std::string& id) const;
@@ -44,6 +45,7 @@ private:
     std::vector<Module*> ordered_, loading_;
     NodePtr linked_;
     std::size_t bytes_{};
+    std::vector<Diagnostic>* check_errors_{};
     std::shared_ptr<ExternalRegistry> external_;
     void load_manifest_graph(const SourceSpan& site);
     void load_package_manifest(const std::string& expected_name, const std::filesystem::path& dir,

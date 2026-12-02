@@ -1,7 +1,7 @@
 from process_guard import run as run_process, guarded_main
 """A11/C04: independent semantics, four execution paths, failure publication."""
 from pathlib import Path
-import subprocess,json,re,shutil,struct,sys,time,importlib.util,io
+import subprocess,json,re,shutil,struct,sys,time,importlib.util,io,os
 from contextlib import redirect_stderr
 from unittest.mock import patch
 hua,probe,oracle,repo,build=map(Path,sys.argv[1:])
@@ -30,7 +30,7 @@ def run(entry,path,parse=False):
     for exe,action,target in [(hua,'interpret',repo/'selfhost'/f'{entry}.hua'),(hua,'run',repo/'selfhost'/f'{entry}.hua'),(hua,'run',artifacts[entry]),(probe,'run',repo/'selfhost'/f'{entry}.hua')]:
         p=invoke([exe,action,target,'--execution-profile','compiler','--report-budget','--',*args])
         report=json.loads(p.stdout);metrics=json.loads(p.stderr)
-        assert metrics['profile']=='compiler' and metrics['per_executor_step_limit']==100000000000 and metrics['call_depth_limit']==128 and metrics['collection_interval']==65536
+        assert metrics['profile']=='compiler' and metrics['per_executor_step_limit']==100000000000 and metrics['call_depth_limit']==(1024 if os.name=='nt' else 128) and metrics['collection_interval']==65536
         assert 0<metrics['steps']<=100000000000 and 0<metrics['peak_calls']<=128
         reports.append(report)
     assert all(x==reports[0] for x in reports),(entry,path,reports)

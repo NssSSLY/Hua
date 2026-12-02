@@ -6,6 +6,9 @@
 #include <utility>
 #include <vector>
 namespace hua {
+#ifdef _WIN32
+std::size_t native_stack_available() noexcept;
+#endif
 struct SourceSpan {
     std::string file_id;
     std::size_t start_offset{}, end_offset{}, line{1}, column{1};
@@ -45,4 +48,6 @@ private:
     SourceSpan span_;
     SourceTrace trace_;
 };
+inline constexpr std::size_t check_diagnostic_limit = 32;
+void order_check_diagnostics(std::vector<Diagnostic>&);
 }

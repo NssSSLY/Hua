@@ -409,6 +409,8 @@ std::vector<Value> unpack_multi(const Value& value, std::size_t count, const Sou
 Value make_map(const std::string& type, const SourceSpan& span);
 MapKey map_key(const MapValue& map, const Value& key, const SourceSpan& span);
 // Single lookup entry for reads (m[k], has, delete, maps.get_or/pop).
+// A disengaged result leaves key conversion and lookup to the generic map path.
+std::optional<bool> try_flat_map_int(const MapValue&, const Value& key, std::int64_t& out) noexcept;
 MapEntries::iterator map_find(const MapValue& map, const Value& key, const SourceSpan& span);
 void map_put(MapValue& map, const Value& key, Value value, const SourceSpan& span, bool contextual = false);
 Value index_value(const Value& base, const Value& index, const SourceSpan& span);

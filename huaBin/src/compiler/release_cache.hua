@@ -48,12 +48,11 @@ fn encode_key(values []string) Result<string> { return ok(hash_text(json.encode(
 
 pub fn root() Result<string> {
     let configured = unwrap_or(os.getenv("HUA_RELEASE_CACHE"),nil)
-    if configured == "off" { return err("disabled") }
-    let local = unwrap_or(os.getenv("LOCALAPPDATA"),nil)
-    var directory = ""
-    if is_some(configured) { directory = unwrap(configured) }
-    else if is_some(local) { directory = path.join([unwrap(local),"Hua","cache","release-v1"])? }
-    if directory == "" { return err("unavailable") }
+    let directory = unwrap_or(configured,"")
+    if directory == "" || directory == "off" { return err("disabled") }
+    if unwrap_or(os.getenv("HUA_TRUST_RELEASE_CACHE"),"") != "1" {
+        return err("release cache requires explicit trust")
+    }
     return ok(path.join([os.cwd()?,directory])?)
 }
 

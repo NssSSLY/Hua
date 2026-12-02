@@ -3,9 +3,9 @@
 ## 2026-12-02 综合评估后的 P0–P3 优先顺序（基于 `main@8d21ef9`）
 
 Step 0–3 已合入 `main@8d21ef9`。根据[现状评估与下一步方向](knowledge/bootstrap-performance/designs/2026-12-02-status-and-next-directions.md)及[设计事项总表](../docs/设计决策与未决事项.md#design-backlog)，建议按以下顺序由用户选择执行：
-1. **P0（`HUA-D040`）**：修复方法级 JIT 预算耗尽时的块级计步/位置偏移并补块中超限与超限前 `print` 差分用例；加固 `.huac` Tier 1（用户随机密钥 HMAC + 缓存目录属主/权限检查 + 编译器构建版本入键）。
-2. **P1（`HUA-D028` / `HUA-D041`）**：对 16 模块 `C3` 做函数级热点剖析并扩大寄存器 VM/JIT 对真实代码的覆盖（字符串、结构体字段写、`Result`/`?`、方法调用，`C3` ≥3 轮交错复核）；提高默认调用深度上限（当前 `128`）并保证栈安全；补齐 `map[int]int`（`2.71×`）与 Buffer 写入（`3.17×`）至 `≤ 1.2×` 并排查 hello `.huab` 命中缓存变慢。
-3. **P2（`HUA-D042` / `HUA-D012` / `HUA-D022` / `HUA-D006` / `HUA-D007` / `HUA-D018`）**：Linux x86_64 移植与全套件验证；TCP/HTTP 服务端（配合 Task/IOCP）；多错误诊断聚合、`Result` 便利语法与 `match` guard。
+1. **P0（HUA-D040）已验收**。计步、整数边界与循环回退已核对，旧 .huac 入口保持移除，发布缓存默认旁路。[验证记录](knowledge/bootstrap-performance/runs/2026-12-02-d040-follow-up-p1.md)
+2. **P1（HUA-D041 已验收 / HUA-D028 阶段收口并同步 `huaBin/`）**。深调用上限 `1024`（三路径验收）、`map[int]int`（`1.168×`）与 Buffer 写+拆分（`1.010×`）已达标；C04/AST/types 降步与 `MapEntries::copy_values` 已同步至 `huaBin/` 并达成 `C2 == C3` 不动点（`c1275b1d...`），无净收益的 `fork_values` 已撤回。后续若继续压缩自举 7.6× 墙钟差距，需转向 VM 执行层/JIT 覆盖真实热点代码（结构体字段、字符串、`Result`/`?`、方法调用）。[验收记录](knowledge/bootstrap-performance/runs/2026-12-02-p1-integrated.md)
+3. **P2**。D007 检查与编辑器多错误聚合首片已验收。待办为 D042 Linux x86_64、D012/D022 TCP/HTTP 服务端、D006 Result 便利语法和 D018 match guard。D007 余项为函数体内多点恢复与自举前端聚合。[首片验收](knowledge/bootstrap-performance/runs/2026-12-02-p2-d007-diagnostics.md)
 4. **P3（`HUA-D043` / `HUA-D032` / `HUA-D014`）**：基于 `.pclntab` 的调试器与性能剖析入口、远程包注册与锁文件、VM 嵌入 C API。
 
 ## 2026-12-01 性能续项

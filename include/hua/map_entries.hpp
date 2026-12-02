@@ -209,9 +209,9 @@ public:
             flat_mode_ = 2; flat_live_ = o.flat_live_; flat_str_.resize(o.flat_str_.size());
             try {
                 for (std::size_t i = 0; i < o.flat_str_.size(); ++i) {
-                    flat_str_[i] = o.flat_str_[i];
-                    if (o.flat_str_[i].state && o.flat_str_[i].heap)
-                        flat_str_[i].heap = new std::string(*o.flat_str_[i].heap);
+                    auto slot = o.flat_str_[i];
+                    if (slot.state && slot.heap) slot.heap = new std::string(*slot.heap);
+                    flat_str_[i] = slot;
                 }
             } catch (...) { release_flat_str(); flat_mode_ = 0; throw; }
             return;
@@ -235,6 +235,28 @@ public:
         std::swap(live_,o.live_);std::swap(dead_,o.dead_);std::swap(used_,o.used_);std::swap(sorted_,o.sorted_);std::swap(max_,o.max_);
     }
 
+    template<class Transform>
+    MapEntries copy_values(Transform transform) const {
+        // Flat tables only contain immutable keys and int values.
+        if (flat_mode_) return MapEntries(*this);
+        ensure_sorted();
+        MapEntries out;
+        out.order_.reserve(live_);
+        for (const auto* node : order_) {
+            if (!node) continue;
+            out.pool_.push_back(Node{value_type{node->kv.first, transform(node->kv.second)}, node->hash});
+            out.order_.push_back(&out.pool_.back());
+        }
+        out.live_ = out.order_.size();
+        if (out.live_) {
+            std::size_t capacity = 8;
+            while (out.live_ * 2 > capacity) capacity *= 2;
+            out.rebuild(capacity);
+            out.max_ = out.order_.back();
+        }
+        return out;
+    }
+
     bool is_flat_scalar() const noexcept { return flat_mode_ != 0; }
     std::size_t size()const{return flat_mode_?flat_live_:live_;}
     bool empty()const{return size()==0;}
@@ -242,6 +264,16 @@ public:
     void reserve(std::size_t n){
         if(flat_mode_)materialize();
         if(n>live_){order_.reserve(n+order_.size()-live_);std::size_t c=index_.empty()?8:index_.size();while(n*2>c)c*=2;if(c>index_.size())rebuild(c);}
+    }
+
+    // The JIT can estimate capacity for counted loops with distinct integer keys.
+    void reserve_int_values(std::size_t n) {
+        if (flat_mode_ != 1 && (flat_mode_ != 0 || live_ != 0 || !order_.empty())) return;
+        if (n * 4 <= flat_int_.size() * 3) return;
+        std::size_t capacity = std::max<std::size_t>(16, flat_int_.size());
+        while (n * 4 > capacity * 3) capacity *= 2;
+        rehash_flat_int(capacity);
+        flat_mode_ = 1;
     }
 
     // Compact flat int64 -> int64 fast paths (zero Value/MapKey boxing).

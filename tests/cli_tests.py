@@ -2,6 +2,7 @@
 from pathlib import Path
 import subprocess
 import sys
+import re
 import tempfile
 
 exe, root = Path(sys.argv[1]), Path(sys.argv[2])
@@ -58,6 +59,36 @@ with tempfile.TemporaryDirectory(prefix="hua-cli-", dir=root / "tests" / "build"
     path.write_text("print(\"must not run\")\nlet x=1\nx=2\n", encoding="utf-8")
     result = run(["run", path], 1, stderr="error[E3003]")
     assert not result.stdout
+    path.write_text('fn main() { print(42) }\n', encoding="utf-8")
+    archive = path.with_suffix(".huab")
+    run(["build", path, "-o", archive], 0)
+    prior = archive.read_bytes()
+    path.write_text(
+        'fn first() { print(missing_first) }\n'
+        'fn second() { print(missing_second) }\n'
+        'fn third() { print(missing_third) }\n'
+        'fn main() { print("must not run") }\n', encoding="utf-8")
+    result = run(["check", path], 1)
+    names = re.findall(r"error\[E3001\]: undefined name .(missing_\w+).", result.stderr)
+    assert names == ["missing_first", "missing_second", "missing_third"], result.stderr
+    assert result.stdout == "", result.stdout
+    assert run(["check", path], 1).stderr == result.stderr
+    assert run(["run", path], 1).stdout == ""
+    run(["build", path, "-o", archive], 1)
+    assert archive.read_bytes() == prior
+
+    helper = Path(temp) / "helper.hua"
+    helper.write_text('fn one() {\n    let a = \n}\nfn two() {\n    let b = \n}\n', encoding="utf-8")
+    path.write_text('import helper as helper\nfn main() {}\n', encoding="utf-8")
+    result = run(["check", path], 1, stderr="helper.hua")
+    assert result.stderr.count("error[E2001]") == 2, result.stderr
+    assert result.stderr.count("note: imported from") == 2, result.stderr
+
+    path.write_text("".join(f"fn bad_{i}() {{ print(undefined_{i}) }}\n" for i in range(40)),
+                    encoding="utf-8")
+    result = run(["check", path], 1)
+    lines = [int(line) for line in re.findall(r" --> .*:(\d+):\d+", result.stderr)]
+    assert len(lines) == 32 and lines == sorted(set(lines)), result.stderr
     path.write_bytes(b" " * (16 * 1024 * 1024 + 1))
     run(["check", path], 1, stderr="exceeds 16 MiB")
 print(f"{checks} CLI contract checks passed")

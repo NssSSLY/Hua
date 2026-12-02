@@ -48,7 +48,16 @@ Value maps_standard(const StandardFunction& f,const std::vector<Value>& args,con
         if(name=="values")return slice(values,m.data->item_type);
         return make_multi({slice(keys,m.data->key_type),slice(values,m.data->item_type)});
     }
-    if(name=="get_or"){auto found=map_find(m,args[1],s);if(found!=entries.end())return read_entry(m,found->second);return enforce_type(args[2],m.data->item_type,s);}
+    if(name=="get_or"){
+        I plain;
+        if (const auto fast = try_flat_map_int(m,args[1],plain)) {
+            if (*fast) return Value(plain);
+        } else {
+            auto found = map_find(m,args[1],s);
+            if (found != entries.end()) return read_entry(m,found->second);
+        }
+        return enforce_type(args[2],m.data->item_type,s);
+    }
     if(name=="pop"){
         writable(m,s);auto found=map_find(m,args[1],s);if(found==entries.end())return {};
         auto value=std::move(found->second);entries.erase(found);return value;
@@ -57,6 +66,13 @@ Value maps_standard(const StandardFunction& f,const std::vector<Value>& args,con
         writable(m,s);const auto& source=map_arg(args[1],s);
         if(source.data->key_type!=m.data->key_type||source.data->item_type!=m.data->item_type)runtime_error(s,"merge requires identical map types","E4003");
         if(source.data==m.data)return Value(I{0});
+        if (entries.empty() && !source.data->entries.is_flat_scalar()) {
+            entries = source.data->entries.copy_values([&](const Value& value) {
+                work.tick();
+                return copy_value(source.writable ? value : read_only(value));
+            });
+            return Value(static_cast<I>(entries.size()));
+        }
         // Count first so an over-limit merge leaves dst unchanged.
         std::size_t added=0;
         for(const auto& [k,v]:source.data->entries){work.tick();if(!entries.contains(k))++added;}

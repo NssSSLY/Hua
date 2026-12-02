@@ -127,7 +127,7 @@ def main() -> None:
         )
         summary["steps"]["stage1_assemble_s"] = dt
 
-        rel_env = clean_env({"HUA_RELEASE_CACHE": str(cache_dir), "HUA_HOME": str(stage1)})
+        rel_env = clean_env({"HUA_RELEASE_CACHE": str(cache_dir), "HUA_TRUST_RELEASE_CACHE": "1", "HUA_HOME": str(stage1)})
         stage_hua = stage1 / "bin/hua.exe"
 
         # 2. G0 builds G1 from updated selfhost/native_main.hua
