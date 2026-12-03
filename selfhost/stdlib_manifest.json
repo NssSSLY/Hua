@@ -10932,8 +10932,14 @@
     {
       "module": "std.time",
       "short_name": "time",
-      "exported_types": [],
-      "selfhost_exported_types": [],
+      "exported_types": [
+        "Zone",
+        "Layout"
+      ],
+      "selfhost_exported_types": [
+        "Zone",
+        "Layout"
+      ],
       "functions": [
         {
           "name": "since_ns",
@@ -11208,6 +11214,234 @@
           "writable_result": false,
           "callback": false,
           "since": 15,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "utc",
+          "host_parameters": [],
+          "host_result": "std.time.Zone",
+          "selfhost_parameters": [],
+          "selfhost_result": "std.time.Zone",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 37,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "load_zone",
+          "host_parameters": [
+            "string"
+          ],
+          "host_result": "Result<std.time.Zone,string>",
+          "selfhost_parameters": [
+            "string"
+          ],
+          "selfhost_result": "Result<std.time.Zone,string>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 37,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "local_zone",
+          "host_parameters": [],
+          "host_result": "Result<std.time.Zone,string>",
+          "selfhost_parameters": [],
+          "selfhost_result": "Result<std.time.Zone,string>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 37,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "offset_seconds",
+          "host_parameters": [
+            "int",
+            "std.time.Zone"
+          ],
+          "host_result": "Result<int,string>",
+          "selfhost_parameters": [
+            "int",
+            "std.time.Zone"
+          ],
+          "selfhost_result": "Result<int,string>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 37,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "compile_layout",
+          "host_parameters": [
+            "string"
+          ],
+          "host_result": "Result<std.time.Layout,string>",
+          "selfhost_parameters": [
+            "string"
+          ],
+          "selfhost_result": "Result<std.time.Layout,string>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 37,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "format_in",
+          "host_parameters": [
+            "int",
+            "std.time.Layout",
+            "std.time.Zone"
+          ],
+          "host_result": "Result<string,string>",
+          "selfhost_parameters": [
+            "int",
+            "std.time.Layout",
+            "std.time.Zone"
+          ],
+          "selfhost_result": "Result<string,string>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 37,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "parse_in",
+          "host_parameters": [
+            "string",
+            "std.time.Layout",
+            "std.time.Zone"
+          ],
+          "host_result": "Result<int,string>",
+          "selfhost_parameters": [
+            "string",
+            "std.time.Layout",
+            "std.time.Zone"
+          ],
+          "selfhost_result": "Result<int,string>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 37,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "parse_candidates",
+          "host_parameters": [
+            "string",
+            "std.time.Layout",
+            "std.time.Zone"
+          ],
+          "host_result": "Result<[]int,string>",
+          "selfhost_parameters": [
+            "string",
+            "std.time.Layout",
+            "std.time.Zone"
+          ],
+          "selfhost_result": "Result<[]int,string>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 37,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "parse_iso8601",
+          "host_parameters": [
+            "string"
+          ],
+          "host_result": "Result<int,string>",
+          "selfhost_parameters": [
+            "string"
+          ],
+          "selfhost_result": "Result<int,string>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 37,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "format_rfc3339_in",
+          "host_parameters": [
+            "int",
+            "std.time.Zone"
+          ],
+          "host_result": "Result<string,string>",
+          "selfhost_parameters": [
+            "int",
+            "std.time.Zone"
+          ],
+          "selfhost_result": "Result<string,string>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 37,
           "backends": {
             "host": true,
             "selfhost_check": true,

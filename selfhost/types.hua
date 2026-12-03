@@ -97,6 +97,8 @@ fn typename_context(m mut Model, e Environment, id ast.NodeId, allow_void bool) 
         if resolved == "builtin:std.http#IncomingRequest" { return ok("std.http.IncomingRequest") }
         if resolved == "builtin:std.regex#Pattern" { return ok("std.regex.Pattern") }
         if resolved == "builtin:std.regex#Match" { return ok("std.regex.Match") }
+        if resolved == "builtin:std.time#Zone" { return ok("std.time.Zone") }
+        if resolved == "builtin:std.time#Layout" { return ok("std.time.Layout") }
         if resolved == "builtin:std.process#Child" { return ok("std.process.Child") }
         if resolved == "builtin:std.tcp#Listener" { return ok("std.tcp.Listener") }
         if resolved == "builtin:std.tcp#Connection" { return ok("std.tcp.Connection") }

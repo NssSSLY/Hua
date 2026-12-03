@@ -663,6 +663,7 @@ ModuleLoader::Module& ModuleLoader::standard(const std::string& name,const Sourc
         owned->globals.emplace("StreamResponse","std.http.StreamResponse");
         owned->globals.emplace("IncomingRequest","std.http.IncomingRequest");
     }
+    if(name=="std.time"){text+="pub struct Zone {}\npub struct Layout {}\n";owned->globals.emplace("Zone","std.time.Zone");owned->globals.emplace("Layout","std.time.Layout");}
     if(name=="std.regex"){text+="pub struct Pattern {}\npub struct Match {}\n";owned->globals.emplace("Pattern","std.regex.Pattern");owned->globals.emplace("Match","std.regex.Match");}
     if(name=="std.process"){text+="pub struct Child {}\n";owned->globals.emplace("Child","std.process.Child");}
     if(name=="std.tcp"){
@@ -701,7 +702,7 @@ NodePtr ModuleLoader::link(Module& module) {
         if(name.empty())return std::string{};
         for(auto i=local_types.rbegin();i!=local_types.rend();++i)if(i->contains(name))return name;
         if(auto linked=imported(name,span,true);!linked.empty())return linked;
-        static const std::unordered_set<std::string> primitives={"int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Result","Json","Bytes","Buffer","Task","NativeHandle","std.error.Value","std.stream.Reader","std.stream.Writer","std.http.Response","std.http.StreamResponse","std.http.IncomingRequest","std.regex.Pattern","std.regex.Match","std.process.Child","std.tcp.Listener","std.tcp.Connection","std.tcp.Acceptor"};
+        static const std::unordered_set<std::string> primitives={"int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Result","Json","Bytes","Buffer","Task","NativeHandle","std.error.Value","std.stream.Reader","std.stream.Writer","std.http.Response","std.http.StreamResponse","std.http.IncomingRequest","std.regex.Pattern","std.regex.Match","std.time.Zone","std.time.Layout","std.process.Child","std.tcp.Listener","std.tcp.Connection","std.tcp.Acceptor"};
         if(primitives.contains(name))return name;
         if(auto found=module.globals.find(name);found!=module.globals.end())return found->second;
         return module.prefix+name;

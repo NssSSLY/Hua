@@ -1,35 +1,14 @@
 #include "hua/stdlib.hpp"
+#include "civil_time.hpp"
+#include "timezone.hpp"
 #include <cstdio>
 namespace hua {
 namespace {
-using I=std::int64_t;using U=std::uint64_t;
-constexpr I day_ms=86400000;
-// Proleptic Gregorian calendar, years 0001..9999 (RFC 3339), Unix time without
-// leap seconds. Howard Hinnant's days_from_civil / civil_from_days.
-I days_from_civil(I y,I m,I d){
-    y-=m<=2;const I era=(y>=0?y:y-399)/400;const I yoe=y-era*400;
-    const I doy=(153*(m>2?m-3:m+9)+2)/5+d-1;const I doe=yoe*365+yoe/4-yoe/100+doy;
-    return era*146097+doe-719468;
-}
-struct Civil{I year,month,day;};
-Civil civil_from_days(I z){
-    z+=719468;const I era=(z>=0?z:z-146096)/146097;const I doe=z-era*146097;
-    const I yoe=(doe-doe/1460+doe/36524-doe/146096)/365;const I doy=doe-(365*yoe+yoe/4-yoe/100);
-    const I mp=(5*doy+2)/153;const I d=doy-(153*mp+2)/5+1;const I m=mp<10?mp+3:mp-9;
-    return {yoe+era*400+(m<=2),m,d};
-}
-const I min_ms=days_from_civil(1,1,1)*day_ms,max_ms=days_from_civil(10000,1,1)*day_ms-1;
-bool leap(I y){return (y%4==0&&y%100!=0)||y%400==0;}
-I month_days(I y,I m){static constexpr I table[]{31,28,31,30,31,30,31,31,30,31,30,31};return m==2&&leap(y)?29:table[m-1];}
-I floor_div(I a,I b){I q=a/b;if((a%b!=0)&&((a<0)!=(b<0)))--q;return q;}
+using namespace civil_time;
+using U=std::uint64_t;
 I integer(const Value& v,const SourceSpan& s){auto p=hua::get_if<I>(&v.data);if(!p)runtime_error(s,"expected int","E4003");return *p;}
 const std::string& text(const Value& v,const SourceSpan& s){auto p=hua::string_data(&v.data);if(!p)runtime_error(s,"expected string","E4003");return *p;}
 void in_range(I ms,const SourceSpan& s){if(ms<min_ms||ms>max_ms)runtime_error(s,"time outside years 0001..9999","E4003");}
-struct Parts{I year,month,day,hour,minute,second,millis;};
-Parts parts(I ms){
-    auto days=floor_div(ms,day_ms);auto rest=ms-days*day_ms;auto c=civil_from_days(days);
-    return {c.year,c.month,c.day,rest/3600000,rest/60000%60,rest/1000%60,rest%1000};
-}
 std::string rfc3339(I ms,const char* zone){
     auto p=parts(ms);char buffer[40];
     int n=p.millis?std::snprintf(buffer,sizeof buffer,"%04lld-%02lld-%02lldT%02lld:%02lld:%02lld.%03lld%s",(long long)p.year,(long long)p.month,(long long)p.day,(long long)p.hour,(long long)p.minute,(long long)p.second,(long long)p.millis,zone)
@@ -127,12 +106,15 @@ Value parse_duration(const std::string& original){
 }
 }
 
+Value parse_rfc3339_timestamp(const std::string& text){return parse_rfc3339(text);}
+
 std::string format_rfc3339_utc(std::int64_t ms){return rfc3339(ms,"Z");}
 
 // std.time additions (since 15): one-call operations dispatched before the
 // generic argument checks, so they validate argument kinds themselves.
 Value invoke_time_standard(const StandardFunction& f,const std::vector<Value>& args,const SourceSpan& s){
     if(args.size()!=f.parameters.size())runtime_error(s,"standard function argument count mismatch","E4003");
+    if (f.since == 37) return invoke_zoned_time(f,args,s);
     const auto& name=f.name;
     if(name=="since_ns")return Value(monotonic_now_ns(s)-integer(args[0],s));
     if(name=="format_duration")return Value(format_duration(integer(args[0],s)));
@@ -149,7 +131,9 @@ Value invoke_time_standard(const StandardFunction& f,const std::vector<Value>& a
     auto ms=integer(args[0],s);
     if(name=="format_rfc3339_offset"){
         auto offset=integer(args[1],s);if(offset<-1439||offset>1439)runtime_error(s,"offset must be -1439..1439 minutes","E4003");
-        auto local=ms+offset*60000;in_range(local,s);
+        const auto shift=offset*60000;
+        if(ms<min_ms-shift||ms>max_ms-shift)runtime_error(s,"time outside years 0001..9999","E4003");
+        auto local=ms+shift;
         char zone[8];auto a=offset<0?-offset:offset;std::snprintf(zone,sizeof zone,"%c%02lld:%02lld",offset<0?'-':'+',(long long)(a/60),(long long)(a%60));
         return Value(rfc3339(local,zone));
     }

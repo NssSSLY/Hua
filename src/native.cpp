@@ -219,6 +219,8 @@ struct Emitter {
         if(t=="std.http.IncomingRequest")return "hn::HttpIncomingTag";
         if(t=="std.regex.Pattern")return "hn::RegexTag";
         if(t=="std.regex.Match")return "hn::RegexMatchTag";
+        if(t=="std.time.Zone")return "hn::TimeZoneTag";
+        if(t=="std.time.Layout")return "hn::TimeLayoutTag";
         if(t=="std.process.Child")return "hn::ProcessChildTag";
         if(t=="std.tcp.Listener")return "hn::TcpListenerTag";
         if(t=="std.tcp.Connection")return "hn::TcpConnectionTag";

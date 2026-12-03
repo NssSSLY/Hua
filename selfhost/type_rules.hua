@@ -133,7 +133,7 @@ pub fn lexical_target(target string) bool {
 # Restrict this profile to data whose elements can be snapshotted recursively.
 pub fn task_payload(t string, depth int, shapes map[string][]string, active map[string]bool) bool {
     if depth > 64 { return false }
-    if category(t) != "" || t == "bool" || t == "string" || t == "Bytes" { return true }
+    if category(t) != "" || t == "bool" || t == "string" || t == "Bytes" || t == "std.time.Zone" || t == "std.time.Layout" { return true }
     if strings.starts_with(t,"[") { return task_payload(element(t),depth+1,shapes,active) }
     if strings.starts_with(t,"List<") {
         let ts = arguments(t,"List")

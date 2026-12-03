@@ -1,5 +1,13 @@
 # 当前状态
 
+## 2026-12-04 设计与实现审查
+
+[1.4 与 1.5 提案](knowledge/bootstrap-performance/designs/2026-12-04-cli-toml-ini.md)待冻结。[审查](knowledge/bootstrap-performance/runs/2026-12-04-cross-module-review.md)含 Windows 实测与源码发现，修复待选。[检查点](checkpoints/2026-12-04-design-review.md)。
+
+## 2026-12-03 步骤 1.3 `std.time`（HUAB 37）
+
+新增两个不可变类型和 10 个入口。Windows CTest 4/4，598 个时区在 8 个时刻的偏移与 Python 对照全部一致。独立 Windows 候选 SDK 五路径通过。 Linux 验收按用户要求暂停。[验收记录](knowledge/bootstrap-performance/runs/2026-12-03-step1-3-time.md) · [检查点](checkpoints/2026-12-03-step1-3-time.md)
+
 ## 2026-12-03 步骤 1.2 `std.regex` PikeVM 与 `Match` 深化验收（`HUA-D044`，`since 36 / HUAB 36`，`huaBin/` 已同步）
 
 - **引擎升级与 12 项新增函数**（`std.regex` 6 → 18 项，新增不可变值类型 `std.regex.Match`）：严格线性时间 PikeVM，支持 `(?<name>...)`/`(?P<name>...)` 命名捕获、`(?:...)`、标志位 `i`/`m`/`s` 与内联标志、非贪婪量词 `*?`/`+?`/`??`/`{m,n}?`、`\b`/`\B`；新增 `compile_with`、`escape`、`group_names`、`captures`/`captures_all`、`match_group`/`match_name`/`match_span`/`match_len`、`replace`/`replace_expand`/`replace_all_expand`（保留原 `replace_all` 字面替换向后兼容）。

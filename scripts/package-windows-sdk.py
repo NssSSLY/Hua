@@ -198,6 +198,7 @@ def assemble(build, destination, toolchain=None):
         copy(build / "wasmtime.dll", "bin/wasmtime.dll", "host_dependency")
         copy(build / "wasmtime-LICENSE.txt", "licenses/Wasmtime.txt", "license")
         copy(ROOT / "LICENSE", "licenses/Hua.txt", "license")
+        copy(ROOT / "src/timezone-data.NOTICE", "licenses/timezone-data.txt", "license")
         copy(ROOT / "scripts/hua-build.ps1", "bin/hua-build.ps1", "launcher")
         copy(ROOT / "std/alg_integer.hua", "src/std/alg_integer.hua", "stdlib_source")
         copy(ROOT / "std/sse.hua", "src/std/sse.hua", "stdlib_source")

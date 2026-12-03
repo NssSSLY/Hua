@@ -1,5 +1,9 @@
 # Hua自举性能项目记忆索引
 
+- 2026-12-04 [CLI、TOML 与 INI 提案](designs/2026-12-04-cli-toml-ini.md) · [跨模块实现审查](runs/2026-12-04-cross-module-review.md)。
+
+- 2026-12-03 [步骤 1.3 时间格式与时区](runs/2026-12-03-step1-3-time.md)。
+
 - 2026-12-03 [P3 生态、调试剖析、包锁、C 嵌入 API 与两项 Linux 基准修复](runs/2026-12-03-p3.md)：完成 `TCP_NODELAY` 与 `MethodJit` 子调用加速（`fib(32)` `7.86×`）、`HUA_ENABLE_WASMTIME=OFF` 零 Wasmtime 构建（`HUA-D013`）、`--profile-cpu` 与 `hua debug` DAP（`HUA-D043`）、Linux 便携 SDK 打包脚本（`HUA-D042`）、`hua pkg lock/check` 依赖锁（`HUA-D032`）与纯 C11 `embed.h` 嵌入 API（`HUA-D014`），8/8 核心 CTest 与 `huaBin/` 103 项同步全过。
 
 - 2026-12-03 [P2 诊断、match、Result、TCP/HTTP 与 Linux 验证](runs/2026-12-03-p2.md)。

@@ -89,6 +89,8 @@ fn cpp_type(e Emitter, n lower.Node, t string) Result<string> {
     if t=="std.http.IncomingRequest" { return ok("hn::Opaque<hn::HttpIncomingTag>") }
     if t=="std.regex.Pattern" { return ok("hn::Opaque<hn::RegexTag>") }
     if t=="std.regex.Match" { return ok("hn::Opaque<hn::RegexMatchTag>") }
+    if t=="std.time.Zone" { return ok("hn::Opaque<hn::TimeZoneTag>") }
+    if t=="std.time.Layout" { return ok("hn::Opaque<hn::TimeLayoutTag>") }
     if t=="std.process.Child" { return ok("hn::Opaque<hn::ProcessChildTag>") }
     if t=="std.tcp.Listener" { return ok("hn::Opaque<hn::TcpListenerTag>") }
     if t=="std.tcp.Connection" { return ok("hn::Opaque<hn::TcpConnectionTag>") }
@@ -430,7 +432,7 @@ fn bridged(name string) bool {
     if module=="strings" { return alg.contains(["rune_count","lower_ascii","upper_ascii","join","replace","count","repeat","split_n","fields","lines","trim_start","trim_end","pad_left","pad_right","replace_n","parse_int","parse_float","format_float","format","center","codepoints","chars","from_codepoints","slice_runes","template","format_int_grouped","format_float_grouped","upper","lower","casefold","equal_fold","cut","cut_last","strip_prefix","strip_suffix","rsplit","rsplit_n","splitlines","trim_chars","trim_start_chars","trim_end_chars","is_blank","is_ascii","is_ascii_digit","is_ascii_alpha","is_ascii_alnum","reverse_runes"],func) }
     if module=="tcp" { return alg.contains(["accept","close","close_listener","connect","listen","local_port","reader","writer","accept_shared","share_listener"],func) }
     if module=="test" { return alg.contains(["assert","equal","not_equal","fail"],func) }
-    if module=="time" { return alg.contains(["since_ns","format_duration","parse_duration","utc_parts","utc_from_parts","weekday","day_of_year","is_leap_year","days_in_month","format_rfc3339","format_rfc3339_offset","parse_rfc3339","monotonic_ns","unix_ms"],func) }
+    if module=="time" { return alg.contains(["since_ns","format_duration","parse_duration","utc_parts","utc_from_parts","weekday","day_of_year","is_leap_year","days_in_month","format_rfc3339","format_rfc3339_offset","parse_rfc3339","utc","load_zone","local_zone","offset_seconds","compile_layout","format_in","parse_in","parse_candidates","parse_iso8601","format_rfc3339_in","monotonic_ns","unix_ms"],func) }
     if module=="url" { return alg.contains(["parse","encode","decode","build_query"],func) }
     return false
 }

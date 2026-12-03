@@ -91,6 +91,7 @@ fn code(mut out Buffer, value bc.Code, sites []bc.Site, ids map[string]int) Resu
 }
 fn type_format(t string) int {
     if t=="" { return 6 }
+    if strings.contains(t,"std.time.Zone") || strings.contains(t,"std.time.Layout") { return 37 }
     if strings.contains(t,"std.regex.Match") { return 36 }
     if strings.contains(t,"std.tcp.") || strings.contains(t,"std.http.IncomingRequest") { return 34 }
     if strings.contains(t,"std.regex.") || strings.contains(t,"std.process.Child") { return 32 }
@@ -207,6 +208,7 @@ fn load_format(text string) int {
     if strings.starts_with(text,"$core$$std$test$") { return 18 }
     if strings.starts_with(text,"$core$$std$time$") {
         let name=rules.cut(text,16,len(text))
+        if alg.contains(["utc","load_zone","local_zone","offset_seconds","compile_layout","format_in","parse_in","parse_candidates","parse_iso8601","format_rfc3339_in"],name) { return 37 }
         if alg.contains(["since_ns","format_duration","parse_duration","utc_parts","utc_from_parts","weekday","day_of_year","is_leap_year","days_in_month","format_rfc3339","format_rfc3339_offset","parse_rfc3339"],name) { return 15 }
         return 6
     }
