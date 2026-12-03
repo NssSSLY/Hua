@@ -191,6 +191,7 @@ fn load_format(text string) int {
     if strings.starts_with(text,"$core$$std$stream$") { return 31 }
     if strings.starts_with(text,"$core$$std$strings$") {
         let name=rules.cut(text,19,len(text))
+        if alg.contains(["cut","cut_last","strip_prefix","strip_suffix","rsplit","rsplit_n","splitlines","trim_chars","trim_start_chars","trim_end_chars","is_blank","is_ascii","is_ascii_digit","is_ascii_alpha","is_ascii_alnum","reverse_runes"],name) { return 35 }
         if alg.contains(["upper","lower","casefold","equal_fold"],name) { return 26 }
         if alg.contains(["template","format_int_grouped","format_float_grouped"],name) { return 25 }
         if alg.contains(["center","codepoints","chars","from_codepoints","slice_runes"],name) { return 23 }

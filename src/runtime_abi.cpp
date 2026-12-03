@@ -1,4 +1,5 @@
 #include "hua/runtime_abi.hpp"
+#include "hua/stdlib.hpp"
 #include "hua/value.hpp"
 #include <algorithm>
 #include <charconv>
@@ -202,8 +203,11 @@ void hua_rt_print_str(void* output, const char* ptr, std::uint64_t len) noexcept
 }
 
 std::int64_t hua_rt_monotonic_ns() noexcept {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
+    try {
+        return hua::monotonic_now_ns({});
+    } catch (...) {
+        return 0;
+    }
 }
 
 } // extern "C"

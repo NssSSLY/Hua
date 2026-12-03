@@ -4,6 +4,7 @@
 // Each call is one host pass with the result sized once; limits follow std.strings.
 #include "hua/stdlib.hpp"
 #include "hua/detail/text_format.hpp"
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
@@ -342,6 +343,163 @@ Value invoke_text_standard(const StandardFunction& f, const std::vector<Value>& 
         };
         if (!text_format::expand_placeholders(a, out, problem, s, resolve)) return err(problem);
         limit_text(out.size(), s, "template");
+        return ok(Value(std::move(out)));
+    }
+    if (n == "cut" || n == "cut_last") {
+        const auto& sep = text(1);
+        if (sep.empty()) {
+            return n == "cut"
+                ? make_multi({Value(std::string{}), Value(a), Value(true)})
+                : make_multi({Value(a), Value(std::string{}), Value(true)});
+        }
+        const auto at = n == "cut" ? a.find(sep) : a.rfind(sep);
+        if (at == std::string::npos) return make_multi({Value(a), Value(std::string{}), Value(false)});
+        return make_multi({Value(a.substr(0, at)), Value(a.substr(at + sep.size())), Value(true)});
+    }
+    if (n == "strip_prefix") {
+        const auto& p = text(1);
+        return a.starts_with(p) ? Value(a.substr(p.size())) : Value{};
+    }
+    if (n == "strip_suffix") {
+        const auto& p = text(1);
+        return a.ends_with(p) ? Value(a.substr(0, a.size() - p.size())) : Value{};
+    }
+    if (n == "rsplit" || n == "rsplit_n") {
+        const auto& sep = text(1);
+        std::size_t cuts = std::numeric_limits<std::size_t>::max();
+        if (n == "rsplit_n") {
+            const auto limit = integer(args[2], s);
+            if (limit <= 0) return string_list({}, s);
+            cuts = static_cast<std::size_t>(limit - 1);
+        }
+        std::vector<std::string> out;
+        if (sep.empty()) {
+            if (auto invalid = text_utf8_error(a); !invalid.empty()) runtime_error(s, invalid, "E4003");
+            if (a.empty()) return string_list(std::move(out), s);
+            std::size_t end = a.size();
+            while (end > 0 && out.size() < cuts) {
+                std::size_t start = end - 1;
+                while (start > 0 && continuation(a[start])) --start;
+                out.push_back(a.substr(start, end - start));
+                if (out.size() > max_items) runtime_error(s, "split item limit exceeded", "E4099");
+                end = start;
+            }
+            if (end > 0) {
+                out.push_back(a.substr(0, end));
+                if (out.size() > max_items) runtime_error(s, "split item limit exceeded", "E4099");
+            }
+            std::reverse(out.begin(), out.end());
+            return string_list(std::move(out), s);
+        }
+        std::size_t end = a.size();
+        while (out.size() < cuts && end >= sep.size()) {
+            const auto found = a.rfind(sep, end - sep.size());
+            if (found == std::string::npos) break;
+            out.push_back(a.substr(found + sep.size(), end - (found + sep.size())));
+            if (out.size() > max_items) runtime_error(s, "split item limit exceeded", "E4099");
+            end = found;
+        }
+        out.push_back(a.substr(0, end));
+        if (out.size() > max_items) runtime_error(s, "split item limit exceeded", "E4099");
+        std::reverse(out.begin(), out.end());
+        return string_list(std::move(out), s);
+    }
+    if (n == "splitlines") {
+        const bool keep_ends = hua::get<bool>(args[1].data);
+        std::vector<std::string> out;
+        std::size_t at = 0;
+        while (at < a.size()) {
+            std::size_t i = at;
+            while (i < a.size() && a[i] != '\n' && a[i] != '\r') ++i;
+            if (i < a.size()) {
+                const std::size_t sep_len = (a[i] == '\r' && i + 1 < a.size() && a[i + 1] == '\n') ? 2 : 1;
+                out.push_back(a.substr(at, keep_ends ? (i + sep_len - at) : (i - at)));
+                at = i + sep_len;
+            } else {
+                out.push_back(a.substr(at));
+                at = a.size();
+            }
+            if (out.size() > max_items) runtime_error(s, "split item limit exceeded", "E4099");
+        }
+        return string_list(std::move(out), s);
+    }
+    if (n == "trim_chars" || n == "trim_start_chars" || n == "trim_end_chars") {
+        const auto& cutset = text(1);
+        if (auto invalid = text_utf8_error(a); !invalid.empty()) runtime_error(s, invalid, "E4003");
+        if (auto invalid = text_utf8_error(cutset); !invalid.empty()) runtime_error(s, invalid, "E4003");
+        if (a.empty() || cutset.empty()) return Value(a);
+        auto decode = [](const std::string& text, std::size_t at, std::size_t end) -> std::uint32_t {
+            const auto lead = static_cast<unsigned char>(text[at]);
+            std::uint32_t cp = end - at == 1 ? lead : end - at == 2 ? lead & 0x1F : end - at == 3 ? lead & 0x0F : lead & 0x07;
+            for (std::size_t i = at + 1; i < end; ++i) cp = (cp << 6) | (static_cast<unsigned char>(text[i]) & 0x3F);
+            return cp;
+        };
+        bool ascii_cut[128]{};
+        std::vector<std::uint32_t> wide_cut;
+        for (std::size_t at = 0; at < cutset.size();) {
+            const auto end = scalar_end(cutset, at);
+            const auto cp = decode(cutset, at, end);
+            if (cp < 128) ascii_cut[cp] = true;
+            else wide_cut.push_back(cp);
+            at = end;
+        }
+        std::sort(wide_cut.begin(), wide_cut.end());
+        wide_cut.erase(std::unique(wide_cut.begin(), wide_cut.end()), wide_cut.end());
+        auto matches = [&](std::uint32_t cp) -> bool {
+            return cp < 128 ? ascii_cut[cp] : std::binary_search(wide_cut.begin(), wide_cut.end(), cp);
+        };
+        std::size_t start = 0, end = a.size();
+        if (n != "trim_end_chars") {
+            while (start < end) {
+                const auto next = scalar_end(a, start);
+                if (!matches(decode(a, start, next))) break;
+                start = next;
+            }
+        }
+        if (n != "trim_start_chars") {
+            while (end > start) {
+                std::size_t prev = end - 1;
+                while (prev > start && continuation(a[prev])) --prev;
+                if (!matches(decode(a, prev, end))) break;
+                end = prev;
+            }
+        }
+        return Value(a.substr(start, end - start));
+    }
+    if (n == "is_blank") {
+        for (char c : a) if (!space(c)) return Value(false);
+        return Value(true);
+    }
+    if (n == "is_ascii") {
+        for (unsigned char c : a) if (c >= 0x80) return Value(false);
+        return Value(true);
+    }
+    if (n == "is_ascii_digit") {
+        if (a.empty()) return Value(false);
+        for (unsigned char c : a) if (c < '0' || c > '9') return Value(false);
+        return Value(true);
+    }
+    if (n == "is_ascii_alpha") {
+        if (a.empty()) return Value(false);
+        for (unsigned char c : a) if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))) return Value(false);
+        return Value(true);
+    }
+    if (n == "is_ascii_alnum") {
+        if (a.empty()) return Value(false);
+        for (unsigned char c : a) if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))) return Value(false);
+        return Value(true);
+    }
+    if (n == "reverse_runes") {
+        if (auto invalid = text_utf8_error(a); !invalid.empty()) return err(invalid);
+        std::string out;
+        out.reserve(a.size());
+        std::size_t end = a.size();
+        while (end > 0) {
+            std::size_t start = end - 1;
+            while (start > 0 && continuation(a[start])) --start;
+            out.append(a, start, end - start);
+            end = start;
+        }
         return ok(Value(std::move(out)));
     }
     runtime_error(s, "unknown standard function", "E4003");

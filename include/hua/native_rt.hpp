@@ -612,6 +612,7 @@ struct HttpResponseTag{static constexpr const char* name="std.http.Response";};
 struct HttpStreamTag{static constexpr const char* name="std.http.StreamResponse";};
 struct HttpIncomingTag{static constexpr const char* name="std.http.IncomingRequest";};
 struct RegexTag{static constexpr const char* name="std.regex.Pattern";};
+struct RegexMatchTag{static constexpr const char* name="std.regex.Match";};
 struct ProcessChildTag{static constexpr const char* name="std.process.Child";};
 struct TcpListenerTag{static constexpr const char* name="std.tcp.Listener";};
 struct TcpConnectionTag{static constexpr const char* name="std.tcp.Connection";};

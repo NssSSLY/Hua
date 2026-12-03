@@ -55,8 +55,10 @@ struct HttpResponseValue { std::shared_ptr<const HttpResponseData> data; };
 struct HttpStreamValue { std::shared_ptr<HttpStreamData> data; };
 struct HttpIncomingValue { std::shared_ptr<const HttpIncomingData> data; };
 struct RegexData;
+struct RegexMatchData;
 struct ProcessChildData;
 struct RegexValue { std::shared_ptr<const RegexData> data; };
+struct RegexMatchValue { std::shared_ptr<const RegexMatchData> data; };
 struct ProcessChildValue { std::shared_ptr<ProcessChildData> data; };
 struct TcpListenerData;
 struct TcpConnectionData;
@@ -185,7 +187,7 @@ public:
     const T& operator*()const{return get();}
 };
 struct Value {
-    using Data = Tagged<std::monostate, bool, std::int64_t, double, std::string, Cow<SliceValue>, StructValue, Callable, MapValue, MultiValue, Cow<ResultValue>, JsonValue, BytesValue, BufferValue, ListValue, NumericValue, TaskValue, ErrorValue, VoidValue, FileValue, IOFailureValue, PlainRecord, RngValue, DequeValue, StringValue, NativeHandleValue, ReaderValue, WriterValue, HttpResponseValue, HttpStreamValue, RegexValue, ProcessChildValue, TcpListenerValue, TcpConnectionValue, HttpIncomingValue, TcpAcceptorValue>;
+    using Data = Tagged<std::monostate, bool, std::int64_t, double, std::string, Cow<SliceValue>, StructValue, Callable, MapValue, MultiValue, Cow<ResultValue>, JsonValue, BytesValue, BufferValue, ListValue, NumericValue, TaskValue, ErrorValue, VoidValue, FileValue, IOFailureValue, PlainRecord, RngValue, DequeValue, StringValue, NativeHandleValue, ReaderValue, WriterValue, HttpResponseValue, HttpStreamValue, RegexValue, ProcessChildValue, TcpListenerValue, TcpConnectionValue, HttpIncomingValue, TcpAcceptorValue, RegexMatchValue>;
     Data data;
     Value() = default;
     explicit Value(const char* text):Value(std::string(text)){}

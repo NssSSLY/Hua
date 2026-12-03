@@ -495,6 +495,22 @@ pub fn signature(target string) Signature? {
         if name == "lower" { return Signature{parameters:["string"],result:"string",mutates:false,writable:false} }
         if name == "casefold" { return Signature{parameters:["string"],result:"string",mutates:false,writable:false} }
         if name == "equal_fold" { return Signature{parameters:["string","string"],result:"bool",mutates:false,writable:false} }
+        if name == "cut" { return Signature{parameters:["string","string"],result:"multi<string,string,bool>",mutates:false,writable:false} }
+        if name == "cut_last" { return Signature{parameters:["string","string"],result:"multi<string,string,bool>",mutates:false,writable:false} }
+        if name == "strip_prefix" { return Signature{parameters:["string","string"],result:"string?",mutates:false,writable:false} }
+        if name == "strip_suffix" { return Signature{parameters:["string","string"],result:"string?",mutates:false,writable:false} }
+        if name == "rsplit" { return Signature{parameters:["string","string"],result:"[]string",mutates:false,writable:false} }
+        if name == "rsplit_n" { return Signature{parameters:["string","string","int"],result:"[]string",mutates:false,writable:false} }
+        if name == "splitlines" { return Signature{parameters:["string","bool"],result:"[]string",mutates:false,writable:false} }
+        if name == "trim_chars" { return Signature{parameters:["string","string"],result:"string",mutates:false,writable:false} }
+        if name == "trim_start_chars" { return Signature{parameters:["string","string"],result:"string",mutates:false,writable:false} }
+        if name == "trim_end_chars" { return Signature{parameters:["string","string"],result:"string",mutates:false,writable:false} }
+        if name == "is_blank" { return Signature{parameters:["string"],result:"bool",mutates:false,writable:false} }
+        if name == "is_ascii" { return Signature{parameters:["string"],result:"bool",mutates:false,writable:false} }
+        if name == "is_ascii_digit" { return Signature{parameters:["string"],result:"bool",mutates:false,writable:false} }
+        if name == "is_ascii_alpha" { return Signature{parameters:["string"],result:"bool",mutates:false,writable:false} }
+        if name == "is_ascii_alnum" { return Signature{parameters:["string"],result:"bool",mutates:false,writable:false} }
+        if name == "reverse_runes" { return Signature{parameters:["string"],result:"Result<string,string>",mutates:false,writable:false} }
         return nil
     }
     if module == "builtin:std.task" {

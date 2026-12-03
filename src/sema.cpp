@@ -76,7 +76,7 @@ void SemanticAnalyzer::define(const std::string& name,Symbol symbol,const Source
 void SemanticAnalyzer::validate_type(const Node& n,bool allow_void) {
     if(n.kind==N::TypeName&&n.text=="void"&&!allow_void)error(n,"void is only a no-value function/Result/Task success type","E3004");
     if(n.kind==N::ArrayType){auto count=fixed_extent(n.text);if(!count||*count>1000000)error(n,"fixed array size must be an integer literal in 0..1000000","E3004");}
-    static const std::unordered_set<std::string> types={"int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Result","std.error.Value","std.random.Rng","std.file.File","std.file.IOFailure","std.stream.Reader","std.stream.Writer","std.http.Response","std.http.StreamResponse","std.http.IncomingRequest","std.regex.Pattern","std.process.Child","std.tcp.Listener","std.tcp.Connection","std.tcp.Acceptor","Json","Bytes","Buffer","Task","NativeHandle"};
+    static const std::unordered_set<std::string> types={"int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Result","std.error.Value","std.random.Rng","std.file.File","std.file.IOFailure","std.stream.Reader","std.stream.Writer","std.http.Response","std.http.StreamResponse","std.http.IncomingRequest","std.regex.Pattern","std.regex.Match","std.process.Child","std.tcp.Listener","std.tcp.Connection","std.tcp.Acceptor","Json","Bytes","Buffer","Task","NativeHandle"};
     if(n.kind==N::TypeName&&n.text.empty())return;
     if(n.kind==N::TypeName && !types.contains(n.text) && !model_.structures.contains(n.text)) {
         if(n.text.find('.')==std::string::npos)error(n,"unknown type `"+n.text+"`","E3004");
@@ -685,7 +685,7 @@ SemanticAnalyzer::Info SemanticAnalyzer::expression(const Node& n) {
     }
     case N::StructLiteral: {
         if(n.text=="std.error.Value")error(n,"standard Error must be constructed through std.error","E3004");
-        if(n.text=="std.file.File"||n.text=="std.file.IOFailure"||n.text=="std.stream.Reader"||n.text=="std.stream.Writer"||n.text=="std.http.Response"||n.text=="std.http.StreamResponse"||n.text=="std.http.IncomingRequest"||n.text=="std.regex.Pattern"||n.text=="std.process.Child"||n.text=="std.tcp.Listener"||n.text=="std.tcp.Connection"||n.text=="std.tcp.Acceptor")error(n,"opaque standard resource/response must be constructed through its standard module","E3004");
+        if(n.text=="std.file.File"||n.text=="std.file.IOFailure"||n.text=="std.stream.Reader"||n.text=="std.stream.Writer"||n.text=="std.http.Response"||n.text=="std.http.StreamResponse"||n.text=="std.http.IncomingRequest"||n.text=="std.regex.Pattern"||n.text=="std.regex.Match"||n.text=="std.process.Child"||n.text=="std.tcp.Listener"||n.text=="std.tcp.Connection"||n.text=="std.tcp.Acceptor")error(n,"opaque standard resource/response must be constructed through its standard module","E3004");
         if(n.text=="std.random.Rng")error(n,"opaque Rng must be constructed through std.random","E3004");
         auto found=model_.structures.find(n.text);if(found==model_.structures.end())error(n,"unknown struct `"+n.text+"`","E3004");
         if(found->second->text.find(" interface")!=std::string::npos)error(n,"interface cannot be constructed directly","E3004");

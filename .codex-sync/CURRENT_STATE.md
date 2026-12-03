@@ -1,5 +1,11 @@
 # 当前状态
 
+## 2026-12-03 步骤 1.1 `std.strings` 深化验收（`HUA-D044`，`since 35 / HUAB 35`，`huaBin/` 已同步）
+
+- **16 项新增函数**（`std.strings` 44 → 60 项）：`cut`/`cut_last`、`strip_prefix`/`strip_suffix`、`rsplit`/`rsplit_n`、`splitlines`、`trim_chars`/`trim_start_chars`/`trim_end_chars`、`is_blank`/`is_ascii`/`is_ascii_digit`/`is_ascii_alpha`/`is_ascii_alnum`、`reverse_runes`。
+- **附带修复 P3 遗留缺陷**：`src/runtime_abi.cpp` 的 `hua_rt_monotonic_ns()` 改为复用 `hua::monotonic_now_ns({})` 共享进程相对原点，修复子调用 `MethodJit` 下 `release_main.hua` `elapsed_ms()` 误判 600 秒构建预算耗尽的问题。
+- **验收与 `huaBin/` 同步**：`tests/strings_step1_1_tests.py` 五路径（AST、Register VM、Host HUAB 35、Selfhost HUAB 35、Native `--release`）全过；重建原生 `hua-generator.exe`（`0e9151be...`）与 `hua-archive.exe`（`a1b296d3...`），达成 `seed == native C2`（`58f2b4ff...`），同步 12 文件至 `huaBin/`（103 项清单哈希校验通过），`register_vm` 与 `stdlib_contract` CTest 2/2 通过。[验收记录](knowledge/bootstrap-performance/runs/2026-12-03-step1-1-strings.md)
+
 ## 2026-12-03 P3 全套落地与双端验收（`main@687320b` 已推送，`huaBin/` 已同步）
 
 基于 `main@b0ea13b` 完成 Linux 实测两项修复与 P3 全部 5 项模块，已提交推送至 `origin/main@687320b` 并完成 Windows + Ubuntu Linux x86_64 双端实测验收：

@@ -7811,10 +7811,12 @@
       "module": "std.regex",
       "short_name": "regex",
       "exported_types": [
-        "Pattern"
+        "Pattern",
+        "Match"
       ],
       "selfhost_exported_types": [
-        "Pattern"
+        "Pattern",
+        "Match"
       ],
       "functions": [
         {
@@ -7958,6 +7960,296 @@
           "writable_result": false,
           "callback": false,
           "since": 32,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "compile_with",
+          "host_parameters": [
+            "string",
+            "string"
+          ],
+          "host_result": "Result<std.regex.Pattern,std.error.Value>",
+          "selfhost_parameters": [
+            "string",
+            "string"
+          ],
+          "selfhost_result": "Result<std.regex.Pattern,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 36,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "escape",
+          "host_parameters": [
+            "string"
+          ],
+          "host_result": "string",
+          "selfhost_parameters": [
+            "string"
+          ],
+          "selfhost_result": "string",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 36,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "group_names",
+          "host_parameters": [
+            "std.regex.Pattern"
+          ],
+          "host_result": "[]string",
+          "selfhost_parameters": [
+            "std.regex.Pattern"
+          ],
+          "selfhost_result": "[]string",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 36,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "captures",
+          "host_parameters": [
+            "std.regex.Pattern",
+            "string"
+          ],
+          "host_result": "std.regex.Match?",
+          "selfhost_parameters": [
+            "std.regex.Pattern",
+            "string"
+          ],
+          "selfhost_result": "std.regex.Match?",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 36,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "captures_all",
+          "host_parameters": [
+            "std.regex.Pattern",
+            "string",
+            "int"
+          ],
+          "host_result": "[]std.regex.Match",
+          "selfhost_parameters": [
+            "std.regex.Pattern",
+            "string",
+            "int"
+          ],
+          "selfhost_result": "[]std.regex.Match",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 36,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "match_group",
+          "host_parameters": [
+            "std.regex.Match",
+            "int"
+          ],
+          "host_result": "string?",
+          "selfhost_parameters": [
+            "std.regex.Match",
+            "int"
+          ],
+          "selfhost_result": "string?",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 36,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "match_name",
+          "host_parameters": [
+            "std.regex.Match",
+            "string"
+          ],
+          "host_result": "string?",
+          "selfhost_parameters": [
+            "std.regex.Match",
+            "string"
+          ],
+          "selfhost_result": "string?",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 36,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "match_span",
+          "host_parameters": [
+            "std.regex.Match",
+            "int"
+          ],
+          "host_result": "multi<int,int,bool>",
+          "selfhost_parameters": [
+            "std.regex.Match",
+            "int"
+          ],
+          "selfhost_result": "multi<int,int,bool>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 36,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "match_len",
+          "host_parameters": [
+            "std.regex.Match"
+          ],
+          "host_result": "int",
+          "selfhost_parameters": [
+            "std.regex.Match"
+          ],
+          "selfhost_result": "int",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 36,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "replace",
+          "host_parameters": [
+            "std.regex.Pattern",
+            "string",
+            "string"
+          ],
+          "host_result": "string",
+          "selfhost_parameters": [
+            "std.regex.Pattern",
+            "string",
+            "string"
+          ],
+          "selfhost_result": "string",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 36,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "replace_expand",
+          "host_parameters": [
+            "std.regex.Pattern",
+            "string",
+            "string"
+          ],
+          "host_result": "string",
+          "selfhost_parameters": [
+            "std.regex.Pattern",
+            "string",
+            "string"
+          ],
+          "selfhost_result": "string",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 36,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "replace_all_expand",
+          "host_parameters": [
+            "std.regex.Pattern",
+            "string",
+            "string"
+          ],
+          "host_result": "string",
+          "selfhost_parameters": [
+            "std.regex.Pattern",
+            "string",
+            "string"
+          ],
+          "selfhost_result": "string",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 36,
           "backends": {
             "host": true,
             "selfhost_check": true,
@@ -9696,6 +9988,380 @@
           "writable_result": false,
           "callback": false,
           "since": 26,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "cut",
+          "host_parameters": [
+            "string",
+            "string"
+          ],
+          "host_result": "multi<string,string,bool>",
+          "selfhost_parameters": [
+            "string",
+            "string"
+          ],
+          "selfhost_result": "multi<string,string,bool>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 35,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "cut_last",
+          "host_parameters": [
+            "string",
+            "string"
+          ],
+          "host_result": "multi<string,string,bool>",
+          "selfhost_parameters": [
+            "string",
+            "string"
+          ],
+          "selfhost_result": "multi<string,string,bool>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 35,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "strip_prefix",
+          "host_parameters": [
+            "string",
+            "string"
+          ],
+          "host_result": "string?",
+          "selfhost_parameters": [
+            "string",
+            "string"
+          ],
+          "selfhost_result": "string?",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 35,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "strip_suffix",
+          "host_parameters": [
+            "string",
+            "string"
+          ],
+          "host_result": "string?",
+          "selfhost_parameters": [
+            "string",
+            "string"
+          ],
+          "selfhost_result": "string?",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 35,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "rsplit",
+          "host_parameters": [
+            "string",
+            "string"
+          ],
+          "host_result": "[]string",
+          "selfhost_parameters": [
+            "string",
+            "string"
+          ],
+          "selfhost_result": "[]string",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 35,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "rsplit_n",
+          "host_parameters": [
+            "string",
+            "string",
+            "int"
+          ],
+          "host_result": "[]string",
+          "selfhost_parameters": [
+            "string",
+            "string",
+            "int"
+          ],
+          "selfhost_result": "[]string",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 35,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "splitlines",
+          "host_parameters": [
+            "string",
+            "bool"
+          ],
+          "host_result": "[]string",
+          "selfhost_parameters": [
+            "string",
+            "bool"
+          ],
+          "selfhost_result": "[]string",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 35,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "trim_chars",
+          "host_parameters": [
+            "string",
+            "string"
+          ],
+          "host_result": "string",
+          "selfhost_parameters": [
+            "string",
+            "string"
+          ],
+          "selfhost_result": "string",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 35,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "trim_start_chars",
+          "host_parameters": [
+            "string",
+            "string"
+          ],
+          "host_result": "string",
+          "selfhost_parameters": [
+            "string",
+            "string"
+          ],
+          "selfhost_result": "string",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 35,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "trim_end_chars",
+          "host_parameters": [
+            "string",
+            "string"
+          ],
+          "host_result": "string",
+          "selfhost_parameters": [
+            "string",
+            "string"
+          ],
+          "selfhost_result": "string",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 35,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "is_blank",
+          "host_parameters": [
+            "string"
+          ],
+          "host_result": "bool",
+          "selfhost_parameters": [
+            "string"
+          ],
+          "selfhost_result": "bool",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 35,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "is_ascii",
+          "host_parameters": [
+            "string"
+          ],
+          "host_result": "bool",
+          "selfhost_parameters": [
+            "string"
+          ],
+          "selfhost_result": "bool",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 35,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "is_ascii_digit",
+          "host_parameters": [
+            "string"
+          ],
+          "host_result": "bool",
+          "selfhost_parameters": [
+            "string"
+          ],
+          "selfhost_result": "bool",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 35,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "is_ascii_alpha",
+          "host_parameters": [
+            "string"
+          ],
+          "host_result": "bool",
+          "selfhost_parameters": [
+            "string"
+          ],
+          "selfhost_result": "bool",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 35,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "is_ascii_alnum",
+          "host_parameters": [
+            "string"
+          ],
+          "host_result": "bool",
+          "selfhost_parameters": [
+            "string"
+          ],
+          "selfhost_result": "bool",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 35,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "reverse_runes",
+          "host_parameters": [
+            "string"
+          ],
+          "host_result": "Result<string,string>",
+          "selfhost_parameters": [
+            "string"
+          ],
+          "selfhost_result": "Result<string,string>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 35,
           "backends": {
             "host": true,
             "selfhost_check": true,
