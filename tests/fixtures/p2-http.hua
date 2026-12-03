@@ -1,0 +1,41 @@
+import std.http as http
+import std.bytes as bytes
+import std.stream as stream
+import std.buffer as buffer
+import std.error as e
+import std.strings as strings
+
+fn request(wire string, max_body int) Result<http.IncomingRequest,e.Value> {
+    return http.read_request(stream.from_bytes(bytes.from_text(wire)),16384,max_body,1000)
+}
+fn main() {
+    let body = strings.repeat("ab",9000)
+    let incoming = unwrap(request("POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: "+str(len(body))+"\r\n\r\n"+body,20000))
+    print(http.request_method(incoming),http.request_target(incoming),unwrap(http.request_header(incoming,"HOST")))
+    print(bytes.len(http.request_body(incoming)))
+    let chunked = unwrap(request("POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n1\r\nc\r\n0\r\nX-Info: good\r\n\r\n",3))
+    print(unwrap(bytes.to_text(http.request_body(chunked))))
+    print(is_none(http.request_header(chunked,"X-Info")))
+    print(is_err(request("GET / HTTP/1.1\r\n\r\n",0)))
+    print(is_err(request("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n",10)))
+    print(is_err(request("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nabc",10)))
+    print(is_err(request("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc",2)))
+    var output = buffer.new()
+    let writer = stream.to_buffer(output)
+    let headers = map[string]string{"Content-Type":"text/plain"}
+    unwrap(http.respond(writer,200,headers,bytes.from_text("response")))
+    let encoded = unwrap(buffer.text(output))
+    print(strings.contains(encoded,"Content-Length: 8\r\n"))
+    print(strings.ends_with(encoded,"\r\n\r\nresponse"))
+    print(is_err(http.respond(stream.to_buffer(output),204,headers,bytes.from_text("invalid"))))
+    let pipelined = stream.from_bytes(bytes.from_text("GET /one HTTP/1.1\r\nHost: x\r\n\r\nGET /two HTTP/1.1\r\nHost: x\r\n\r\n"))
+    let first = unwrap(http.read_request(pipelined,8192,0,1000))
+    let second = unwrap(http.read_request(pipelined,8192,0,1000))
+    print(http.request_target(first),http.request_target(second))
+    var replies = buffer.new()
+    let keep_writer = stream.to_buffer(replies)
+    unwrap(http.respond_keep_alive(keep_writer,200,headers,bytes.from_text("first")))
+    unwrap(http.respond(keep_writer,200,headers,bytes.from_text("second")))
+    let reply_text = unwrap(buffer.text(replies))
+    print(strings.contains(reply_text,"Connection: keep-alive\r\n"),strings.contains(reply_text,"firstHTTP/1.1 200"))
+}

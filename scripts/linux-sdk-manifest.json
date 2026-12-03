@@ -1,0 +1,13 @@
+{
+  "schema": "hua.sdk.v1",
+  "source_modules": {
+    "std.alg_integer": "src/std/alg_integer.hua",
+    "std.sse": "src/std/sse.hua",
+    "std.csv": "src/std/csv.hua"
+  },
+  "files": {
+    "src/std/alg_integer.hua": { "role": "stdlib_source" },
+    "src/std/sse.hua": { "role": "stdlib_source" },
+    "src/std/csv.hua": { "role": "stdlib_source" }
+  }
+}

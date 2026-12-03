@@ -37,7 +37,7 @@ result = run(["check", root / "tests/spec/101_invalid_binding.hua"], 1,
              stderr="101_invalid_binding.hua:1:5")
 assert not result.stdout and "let = 1" in result.stderr and "^" in result.stderr
 assert "error[E2001]" in result.stderr
-with tempfile.TemporaryDirectory(prefix="hua-cli-", dir=root / "tests" / "build") as temp:
+with tempfile.TemporaryDirectory(prefix="hua-cli-", dir=exe.resolve().parent) as temp:
     path = Path(temp) / "中文路径 测试.hua"
     path.write_bytes(b"\xef\xbb\xbffn main() {\r\n    print(\"Hua\")\r\n}\r\n")
     run(["check", path], 0, "OK\n")
@@ -77,6 +77,24 @@ with tempfile.TemporaryDirectory(prefix="hua-cli-", dir=root / "tests" / "build"
     run(["build", path, "-o", archive], 1)
     assert archive.read_bytes() == prior
 
+    path.write_text(
+        'fn main() {\n'
+        '    let broken int = "text"\n'
+        '    print(broken)\n'
+        '    if true {\n'
+        '        let inner bool = 1\n'
+        '        print(inner)\n'
+        '        print(missing_inner)\n'
+        '    }\n'
+        '    print(missing_outer)\n'
+        '}\n', encoding="utf-8")
+    result = run(["check", path], 1)
+    locations = [int(line) for line in re.findall(r" --> .*:(\d+):\d+", result.stderr)]
+    assert locations == [2, 5, 7, 9], result.stderr
+    assert result.stderr.count("error[E3004]") == 2, result.stderr
+    assert result.stderr.count("error[E3001]") == 2, result.stderr
+    assert run(["check", path], 1).stderr == result.stderr
+
     helper = Path(temp) / "helper.hua"
     helper.write_text('fn one() {\n    let a = \n}\nfn two() {\n    let b = \n}\n', encoding="utf-8")
     path.write_text('import helper as helper\nfn main() {}\n', encoding="utf-8")
@@ -89,6 +107,34 @@ with tempfile.TemporaryDirectory(prefix="hua-cli-", dir=root / "tests" / "build"
     result = run(["check", path], 1)
     lines = [int(line) for line in re.findall(r" --> .*:(\d+):\d+", result.stderr)]
     assert len(lines) == 32 and lines == sorted(set(lines)), result.stderr
+    path.write_text(
+        'import std.result as result\n'
+        'var calls = 0\n'
+        'fn recover(e int) int { calls += 1\n return e + 10 }\n'
+        'fn describe(e int) string { calls += 1\n return str(e) }\n'
+        'fn unit() Result<void,int> { return ok() }\n'
+        'fn main() {\n'
+        '    let good Result<int,int> = ok(2)\n'
+        '    let bad Result<int,int> = err(3)\n'
+        '    print(unwrap(result.map_err(good,describe)),calls)\n'
+        '    print(unwrap_err(result.map_err(bad,describe)),calls)\n'
+        '    print(result.unwrap_or_else(good,recover),calls)\n'
+        '    print(result.unwrap_or_else(bad,recover),calls)\n'
+        '    result.ignore(unit())\n'
+        '    print(is_ok(result.map_err(unit(),describe)),calls)\n'
+        '    let discarded = unit()\n'
+        '    unit()\n'
+        '}\n', encoding="utf-8")
+    result = run(["check", path], 0, stdout="OK\n")
+    assert result.stderr.count("warning[W3001]") == 2, result.stderr
+    assert "unused local Result binding" in result.stderr, result.stderr
+    assert "unused Result value" in result.stderr, result.stderr
+    expected = "2 0\n3 1\n2 1\n13 2\ntrue 2\n"
+    assert run(["interpret", path], 0, stdout=expected).stderr == ""
+    assert run(["run", path], 0, stdout=expected).stderr == ""
+    run(["build", path, "-o", archive], 0)
+    assert run(["run", archive], 0, stdout=expected).stderr == ""
+
     path.write_bytes(b" " * (16 * 1024 * 1024 + 1))
     run(["check", path], 1, stderr="exceeds 16 MiB")
 print(f"{checks} CLI contract checks passed")

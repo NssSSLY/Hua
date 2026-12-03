@@ -86,8 +86,12 @@ fn cpp_type(e Emitter, n lower.Node, t string) Result<string> {
     if t=="std.stream.Writer" { return ok("hn::Opaque<hn::WriterTag>") }
     if t=="std.http.Response" { return ok("hn::Opaque<hn::HttpResponseTag>") }
     if t=="std.http.StreamResponse" { return ok("hn::Opaque<hn::HttpStreamTag>") }
+    if t=="std.http.IncomingRequest" { return ok("hn::Opaque<hn::HttpIncomingTag>") }
     if t=="std.regex.Pattern" { return ok("hn::Opaque<hn::RegexTag>") }
     if t=="std.process.Child" { return ok("hn::Opaque<hn::ProcessChildTag>") }
+    if t=="std.tcp.Listener" { return ok("hn::Opaque<hn::TcpListenerTag>") }
+    if t=="std.tcp.Connection" { return ok("hn::Opaque<hn::TcpConnectionTag>") }
+    if t=="std.tcp.Acceptor" { return ok("hn::Opaque<hn::TcpAcceptorTag>") }
     if t=="std.random.Rng" { return ok("hn::Opaque<hn::RngTag>") }
     let tuple=rules.arguments(t,"multi")
     if len(tuple)>0 {
@@ -408,7 +412,7 @@ fn bridged(name string) bool {
     if module=="fs" { return alg.contains(["stat","rename","replace","temp_file","walk","copy_file","copy_dir","remove_all","canonical","read_text","write_text","append_text","exists","remove","mkdir_all","list_dir","read_bytes","write_bytes","append_bytes"],func) }
     if module=="gc" { return alg.contains(["collect","live","allocated","collected"],func) }
     if module=="heap" { return alg.contains(["heapify","push","pop","peek","smallest","largest"],func) }
-    if module=="http" { return alg.contains(["get","post","request","status","header","headers","body","text","open_stream","stream_status","stream_header","stream_headers","stream_body","stream_close"],func) }
+    if module=="http" { return alg.contains(["get","post","request","status","header","headers","body","text","open_stream","stream_status","stream_header","stream_headers","stream_body","stream_close","read_request","request_method","request_target","request_header","request_body","respond","respond_keep_alive"],func) }
     if module=="io" { return alg.contains(["write_err","read_line","read_all","write"],func) }
     if module=="json" { return alg.contains(["decode","encode","kind","get","at","len","keys","as_string","as_int","as_float","as_bool","is_null","null","from","array","object","set","remove","append","set_at","encode_pretty","decode_lines","encode_lines"],func) }
     if module=="log" { return alg.contains(["debug","info","warn","error","with_fields","set_level"],func) }
@@ -423,6 +427,7 @@ fn bridged(name string) bool {
     if module=="simd" { return alg.contains(["backend","add","sub","mul"],func) }
     if module=="stream" { return alg.contains(["from_bytes","from_file","to_buffer","to_file","limit","read","read_exact","read_all","write","write_all","flush","close_reader","close_writer","copy"],func) }
     if module=="strings" { return alg.contains(["rune_count","lower_ascii","upper_ascii","join","replace","count","repeat","split_n","fields","lines","trim_start","trim_end","pad_left","pad_right","replace_n","parse_int","parse_float","format_float","format","center","codepoints","chars","from_codepoints","slice_runes","template","format_int_grouped","format_float_grouped","upper","lower","casefold","equal_fold"],func) }
+    if module=="tcp" { return alg.contains(["accept","close","close_listener","connect","listen","local_port","reader","writer","accept_shared","share_listener"],func) }
     if module=="test" { return alg.contains(["assert","equal","not_equal","fail"],func) }
     if module=="time" { return alg.contains(["since_ns","format_duration","parse_duration","utc_parts","utc_from_parts","weekday","day_of_year","is_leap_year","days_in_month","format_rfc3339","format_rfc3339_offset","parse_rfc3339","monotonic_ns","unix_ms"],func) }
     if module=="url" { return alg.contains(["parse","encode","decode","build_query"],func) }
@@ -441,6 +446,7 @@ fn typed_builtin(e Emitter, n lower.Node, name string, args []string) string {
     }
     if name=="ok" { return "hn::ok("+joined+")" }
     if name=="clone" { return "hn::clone_checked("+joined+","+site+")" }
+    if name=="$std$result$ignore" { return "hn::result_ignore("+joined+")" }
     if name=="$std$strings$split" { return "hn::split("+joined+","+site+")" }
     if strings.starts_with(name,"$std$strings$") {
         let operation=rules.cut(name,13,len(name))
@@ -498,6 +504,9 @@ fn callback_helper(name string) string {
         return "hn::heap_"+rules.cut(name,10,len(name))
     }
     if name=="$std$maps$update" { return "hn::map_update" }
+    if name=="$std$result$map_err" || name=="$std$result$unwrap_or_else" {
+        return "hn::result_"+rules.cut(name,12,len(name))
+    }
     return ""
 }
 fn callback_arity(name string) int {
@@ -1147,14 +1156,18 @@ fn match_statement(e Emitter, n lower.Node) Result<string> {
     var enumeration=false
     if has(e.records,owner) { enumeration=node(e.core,unwrap(e.records[owner])).role=="enum-layout" }
     var code="{auto subject="+expression(e,subject)?+";\n"
+    var guarded=false
+    for i in 1..len(n.children) { if len(node(e.core,n.children[i]).children)==4 { guarded=true } }
+    let finish="match_end_"+str(n.id)
     var has_wildcard=false
     for i in 1..len(n.children) {
         let arm=node(e.core,n.children[i])
         let pattern=node(e.core,arm.children[0])
         let bindings=node(e.core,arm.children[1])
         let any=pattern.kind=="Name" && pattern.text=="_"
-        if any { has_wildcard=true }
-        if i>1 { code+="else " }
+        let condition=len(arm.children)==4
+        if any && !condition { has_wildcard=true }
+        if i>1 && !guarded { code+="else " }
         var label=""
         if !any {
             if enumeration {
@@ -1175,9 +1188,15 @@ fn match_statement(e Emitter, n lower.Node) Result<string> {
             if !has(e.fields,key) { return err(fail(binding,"unsupported native match payload "+key)) }
             code+="const auto "+variable(e,binding)?+"=capture_value(subject.fields.get()."+field_name(e,unwrap(e.fields[key]))+");\n"
         }
-        code+=block_contents(e,node(e.core,arm.children[2]))?+"}\n"
+        if condition { code+="if("+expression(e,node(e.core,arm.children[3]))?+"){\n" }
+        code+=block_contents(e,node(e.core,arm.children[2]))?
+        if guarded { code+="goto "+finish+";\n" }
+        if condition { code+="}\n" }
+        code+="}\n"
     }
-    if !has_wildcard && len(n.children)>1 && (enumeration || n.type_name=="bool") {
+    if guarded {
+        code+="hn::fail("+location(e,n)+",\"invalid match discriminant\",\"E4001\");\n"+finish+":;\n"
+    } else if !has_wildcard && len(n.children)>1 && (enumeration || n.type_name=="bool") {
         code+="else{hn::fail("+location(e,n)+",\"invalid match discriminant\",\"E4001\");}\n"
     }
     return ok(code+"}\n")

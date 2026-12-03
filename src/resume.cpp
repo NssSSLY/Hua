@@ -157,7 +157,8 @@ struct BlockPool {
     struct Job {std::shared_ptr<BlockingState> state;std::function<Value()> function;};
     std::array<Job,64> queue;std::size_t head{},size{},admitted{};
     std::vector<std::jthread> threads;
-    BlockPool(){threads.reserve(8);try{for(unsigned i=0;i<8;++i)threads.emplace_back([this]{
+    BlockPool(){threads.reserve(queue.size());}
+    void start_worker(){threads.emplace_back([this]{
         for(;;){Job job;{
             std::unique_lock lock(mutex);changed.wait(lock,[&]{return stopping||size;});if(!size&&stopping)return;
             job=std::move(queue[head]);head=(head+1)%queue.size();--size;
@@ -166,10 +167,13 @@ struct BlockPool {
         job.function={};{std::lock_guard lock(mutex);--admitted;}
         job.state->done.signal();
         }
-    });}catch(...){std::lock_guard lock(mutex);stopping=true;changed.notify_all();throw;}}
+    });}
     ~BlockPool(){{std::lock_guard lock(mutex);stopping=true;}changed.notify_all();}
     void submit(Job job){
-        std::lock_guard lock(mutex);if(admitted>=64)runtime_error({},"blocking operation limit exceeded (64)","E4099");
+        std::lock_guard lock(mutex);if(admitted>=queue.size())runtime_error({},"blocking operation limit exceeded (64)","E4099");
+        // Every admitted operation can make progress even when earlier jobs
+        // are waiting on idle connections. Reuse workers up to the peak load.
+        if(admitted==threads.size())start_worker();
         queue[(head+size)%queue.size()]=std::move(job);++size;++admitted;changed.notify_one();
     }
 };

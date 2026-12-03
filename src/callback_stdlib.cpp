@@ -204,6 +204,31 @@ Routine<Value> invoke_callback_standard(const StandardFunction& f,std::vector<Va
     if(args.size()!=f.parameters.size())runtime_error(s,"standard function argument count mismatch","E4003");
     // A callback diagnostic propagates unchanged; its trace already names the
     // standard call site as "called from".
+    if (f.module == "result") {
+        const auto* input = cget_if<ResultValue>(&args[0].data);
+        if (!input || input->success_type.empty() || input->error_type.empty())
+            runtime_error(s, "expected a typed Result<T,E>", "E4003");
+        const auto& callable = callable_arg(args[1], s);
+        const auto shape = callback_shape(callable, 1, s);
+        if (shape.result == "void" || shape.result.starts_with("multi<"))
+            runtime_error(s, "callback requires one value result", "E4003");
+        if (f.name == "map_err") {
+            auto converted = *input;
+            converted.error_type = shape.result;
+            converted.contextual = false;
+            converted.writable = false;
+            if (!input->ok) {
+                auto value = co_await host.invoke(callable, {result_payload(args[0], false, s)}, s);
+                converted.payload = result_box(enforce_type(std::move(value), shape.result, s));
+            }
+            co_return Value(std::move(converted));
+        }
+        if (input->success_type == "void" || !compatible(input->success_type, shape.result))
+            runtime_error(s, "recovery callback must return the Result success type", "E4003");
+        if (input->ok) co_return read_only(result_payload(args[0], true, s));
+        auto value = co_await host.invoke(callable, {result_payload(args[0], false, s)}, s);
+        co_return read_only(enforce_type(std::move(value), input->success_type, s));
+    }
     Work work{s,context};
     if(f.module=="alg")co_return co_await alg_callback(f,std::move(args),s,host,work);
     if(f.module=="list"||f.module=="heap"){

@@ -54,7 +54,9 @@ pub struct Model { graph modules.Graph
     const_nodes map[string]ConstValue
     capabilities map[string]flow.Fact
     work int
-    capability_passes int }
+    capability_passes int
+    collecting_diagnostics bool
+    diagnostics List<string> }
 struct Environment { unit modules.Unit
     values map[string]Info
     result string
@@ -92,8 +94,12 @@ fn typename_context(m mut Model, e Environment, id ast.NodeId, allow_void bool) 
         if resolved == "builtin:std.stream#Writer" { return ok("std.stream.Writer") }
         if resolved == "builtin:std.http#Response" { return ok("std.http.Response") }
         if resolved == "builtin:std.http#StreamResponse" { return ok("std.http.StreamResponse") }
+        if resolved == "builtin:std.http#IncomingRequest" { return ok("std.http.IncomingRequest") }
         if resolved == "builtin:std.regex#Pattern" { return ok("std.regex.Pattern") }
         if resolved == "builtin:std.process#Child" { return ok("std.process.Child") }
+        if resolved == "builtin:std.tcp#Listener" { return ok("std.tcp.Listener") }
+        if resolved == "builtin:std.tcp#Connection" { return ok("std.tcp.Connection") }
+        if resolved == "builtin:std.tcp#Acceptor" { return ok("std.tcp.Acceptor") }
         if resolved == "builtin:std.random#Rng" { return ok("std.random.Rng") }
         if strings.starts_with(resolved,"builtin:type:") {
             if text == "List" || text == "Deque" || text == "map" || text == "Task" { return err(fail(e,n,"E3004","container requires type arguments")) }
@@ -438,6 +444,20 @@ fn standard(m mut Model, e Environment, n ast.Node, name string, arguments []Inf
         if method=="timeout" { s.result="Result<"+task[0]+",string>" }
         s.parameters=parameters
     }
+    if module == "builtin:std.result" {
+        let parts = rules.arguments(arguments[0].type_name,"Result")
+        if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+            return err(fail(e,get(e,n.children[1]),"E3004","expected a typed Result<T,E>"))
+        }
+        if method == "ignore" { return ok(info("void",false)) }
+        let site = get(e,n.children[2])
+        let callback = check_callback(m,e,site,arguments[1],1,[parts[1]])?
+        if method == "map_err" { return ok(info("Result<"+parts[0]+","+callback.result+">",false)) }
+        if parts[0] == "void" || !rules.compatible(parts[0],callback.result) {
+            return err(fail(e,site,"E3004","recovery callback must return the Result success type"))
+        }
+        return ok(info(parts[0],false))
+    }
     if module == "builtin:std.alg" {
         let element = rules.element(arguments[0].type_name)
         if element == "" { return err(fail(e,n,"E3004","algorithm requires typed array or slice")) }
@@ -688,7 +708,7 @@ fn core(m mut Model, e Environment, n ast.Node, name string, args []Info) Result
         return ok(info(method,false))
     }
     if method == "clone" {
-        if strings.contains(t,"std.file.File") || strings.contains(t,"NativeHandle") || strings.contains(t,"std.stream.Reader") || strings.contains(t,"std.stream.Writer") || strings.contains(t,"std.http.StreamResponse") || strings.contains(t,"std.process.Child") { return err(fail(e,n,"E3008","File, NativeHandle, Stream, HttpStreamResponse, or ProcessChild cannot be cloned")) }
+        if strings.contains(t,"std.file.File") || strings.contains(t,"NativeHandle") || strings.contains(t,"std.stream.Reader") || strings.contains(t,"std.stream.Writer") || strings.contains(t,"std.http.StreamResponse") || strings.contains(t,"std.process.Child") || strings.contains(t,"std.tcp.") { return err(fail(e,n,"E3008","File, NativeHandle, Stream, HttpStreamResponse, or ProcessChild cannot be cloned")) }
         return ok(info(t,true))
     }
     if method == "ok" || method == "err" {
@@ -862,7 +882,9 @@ fn expression_body(m mut Model, e mut Environment, n ast.Node) Result<Info> {
         if has(m.variants,name) { return ok(info("variant:"+name,false)) }
         if strings.starts_with(name,"builtin:core:") || is_some(signatures.signature(name)) { return ok(info(name,false)) }
         if !has(e.values,name) { return err(fail(e,n,"E8201","value type not established")) }
-        return ok(unwrap(e.values[name]))
+        let value = unwrap(e.values[name])
+        if value.type_name == "$invalid-check-binding" { return err("$diagnostic-dependent") }
+        return ok(value)
     }
     if k == "Call" {
         let callee = expression(m,e,n.children[0])?
@@ -1469,7 +1491,9 @@ fn statement(m mut Model, e mut Environment, id ast.NodeId) Result<void> {
         return ok()
     }
     if k == "Import" || k == "Struct" || k == "Enum" || k == "Interface" || k == "Break" || k == "Continue" { return ok() }
-    if k == "Block" || k == "Program" { for child in n.children { statement(m,e,child)? }
+    if k == "Block" || k == "Program" {
+        if m.collecting_diagnostics { return check_body(m,e,n) }
+        for child in n.children { statement(m,e,child)? }
         return ok() }
     if k == "Let" || k == "Var" || k == "Const" {
         let value = get(e,n.children[len(n.children)-1])
@@ -1643,10 +1667,11 @@ fn matching(m mut Model, e mut Environment, n ast.Node) Result<void> {
         let pattern = get(e,arm.children[0])
         let bindings = get(e,arm.children[1])
         let text = ast.payload_text(pattern.payload)
+        let guarded = len(arm.children) == 4
         e.values = clone(before)
         if wildcard { return err(fail(e,arm,"E3011","unreachable arm after wildcard")) }
         if ast.kind(pattern.payload) == "Name" && text == "_" {
-            wildcard = true
+            wildcard = !guarded
             if len(bindings.children) != 0 { return err(fail(e,arm,"E3011","wildcard payload bindings")) }
         } else if variants > 0 {
             var name = target(m,e,pattern)
@@ -1655,7 +1680,7 @@ fn matching(m mut Model, e mut Environment, n ast.Node) Result<void> {
             let f = unwrap(m.variants[name])
             if f.result != actual.type_name { return err(fail(e,pattern,"E3011","variant belongs to another enum")) }
             if has(seen,name) { return err(fail(e,arm,"E3011","duplicate variant")) }
-            seen[name] = true
+            if !guarded { seen[name] = true }
             if len(f.parameters) != len(bindings.children) { return err(fail(e,arm,"E3011","payload binding count mismatch")) }
             for j in 0..len(bindings.children) { let p = get(e,bindings.children[j])
                 let name = declaration(m,e,p)
@@ -1668,7 +1693,7 @@ fn matching(m mut Model, e mut Environment, n ast.Node) Result<void> {
             require(m,e,actual.type_name,value,pattern)?
             let name = pattern_key(e,pattern,value.type_name)?
             if has(seen,name) { return err(fail(e,arm,"E3011","duplicate literal")) }
-            seen[name] = true
+            if !guarded { seen[name] = true }
         }
         if strings.ends_with(actual.type_name,"?") && ast.kind(get(e,n.children[0]).payload) == "Name" {
             let name = target(m,e,get(e,n.children[0]))
@@ -1678,6 +1703,15 @@ fn matching(m mut Model, e mut Environment, n ast.Node) Result<void> {
                 if wildcard { value.type_name = rules.optional(value.declared) }
                 e.values[name] = value
             }
+        }
+        if guarded {
+            let condition = get(e,arm.children[3])
+            require(m,e,"bool",expression(m,e,condition.id)?,condition)?
+            var tested = clone(e.values)
+            e.values = clone(before)
+            join(e,tested)
+            before = clone(e.values)
+            e.values = tested
         }
         statement(m,e,arm.children[2])?
         if !stops(e,get(e,arm.children[2])) {
@@ -1694,13 +1728,54 @@ fn matching(m mut Model, e mut Environment, n ast.Node) Result<void> {
     else { e.values = merged }
     return ok()
 }
+fn check_body(m mut Model, e mut Environment, body ast.Node) Result<void> {
+    for child in body.children {
+        if list.len(m.diagnostics) >= 32 { break }
+        var before = clone(e.values)
+        let checked = statement(m,e,child)
+        if is_ok(checked) { continue }
+        let detail = unwrap_err(checked)
+        if detail != "$diagnostic-dependent" { list.append(m.diagnostics,detail)? }
+        if strings.starts_with(detail,"E8202@") || strings.starts_with(detail,"E8203@") { return err(detail) }
+        e.values = before
+        let n = get(e,child)
+        let k = ast.kind(n.payload)
+        if k == "Let" || k == "Var" || k == "Const" {
+            let name = declaration(m,e,n)
+            if name != "" { e.values[name] = info("$invalid-check-binding",false) }
+        } else if k == "MultiBinding" {
+            for binding in get(e,n.children[0]).children {
+                let name = declaration(m,e,get(e,binding))
+                if name != "" { e.values[name] = info("$invalid-check-binding",false) }
+            }
+        }
+    }
+    return ok()
+}
 pub fn analyze(entry string) Result<Model> {
-    let graph = modules.analyze_compiler(entry)?
+    let empty []string=[]
+    var errors=list.from_slice(empty)
+    return analyze_impl(entry,false,errors)
+}
+pub fn check_diagnostics(entry string) Result<[]string> {
+    let empty []string=[]
+    let baseline=analyze(entry)
+    if is_ok(baseline) { return ok(empty) }
+    var errors=list.from_slice(empty)
+    let checked=analyze_impl(entry,true,errors)
+    if is_err(checked) && list.len(errors)==0 { list.append(errors,unwrap_err(checked))? }
+    return ok(list.snapshot(errors))
+}
+fn analyze_impl(entry string, checking bool, errors mut List<string>) Result<Model> {
+    var resolved Result<modules.Graph> = err("uninitialized module check")
+    if checking { resolved = modules.check_compiler(entry,errors) }
+    else { resolved = modules.analyze_compiler(entry) }
+    let graph = resolved?
     var units = map[string]modules.Unit{}
     for u in list.snapshot(graph.units) { units[u.id] = u }
     let pending []TaskFieldCheck=[]
     let symbols=list.snapshot(graph.symbols)
-    var m = Model{graph:graph,refs:map[string]string{},declarations:map[string]string{},symbols:map[string]Info{},fields:map[string]string{},task_fields:map[string][]string{},task_field_checks:list.from_slice(pending),collecting_task_fields:true,functions:map[string]Function{},variants:map[string]Function{},mutating:map[string]bool{},self_targets:map[string]string{},interfaces:map[string]bool{},abstracts:map[string]bool{},relations:map[string]map[string]bool{},facts:map[string]Info{},constants:map[string]ConstValue{},const_nodes:map[string]ConstValue{},capabilities:map[string]flow.Fact{},work:0,capability_passes:0}
+    var m = Model{graph:graph,refs:map[string]string{},declarations:map[string]string{},symbols:map[string]Info{},fields:map[string]string{},task_fields:map[string][]string{},task_field_checks:list.from_slice(pending),collecting_task_fields:true,functions:map[string]Function{},variants:map[string]Function{},mutating:map[string]bool{},self_targets:map[string]string{},interfaces:map[string]bool{},abstracts:map[string]bool{},relations:map[string]map[string]bool{},facts:map[string]Info{},constants:map[string]ConstValue{},const_nodes:map[string]ConstValue{},capabilities:map[string]flow.Fact{},work:0,capability_passes:0,collecting_diagnostics:false,diagnostics:errors}
     for ref in list.snapshot(graph.references) { m.refs[key(ref.module,ref.node)] = ref.target }
     for symbol in symbols { m.declarations[key(symbol.module,symbol.node)] = symbol.target }
     for symbol in symbols {
@@ -1804,6 +1879,7 @@ pub fn analyze(entry string) Result<Model> {
     for name, value in m.symbols {
         if !has(m.functions,name) && !has(m.variants,name) { globals[name] = value }
     }
+    m.collecting_diagnostics = checking
     for name in list.snapshot(graph.order) {
         let u = unwrap(units[name])
         if u.external {
@@ -1837,10 +1913,22 @@ pub fn analyze(entry string) Result<Model> {
             for p in f.parameters { let value = info(p.type_name,p.writable)
                 e.values[p.target] = value
                 m.symbols[p.target] = value }
-            statement(m,e,n.children[1])?
-            if f.result != "void" && !strings.ends_with(f.result,"?") && !returns(e,get(e,n.children[1])) { return err(fail(e,n,"E3006","typed function may reach end")) }
+            if checking {
+                let count = list.len(errors)
+                check_body(m,e,get(e,n.children[1]))?
+                if list.len(errors) >= 32 { return err(list.get(errors,0)?) }
+                if list.len(errors) != count { continue }
+            } else {
+                statement(m,e,n.children[1])?
+            }
+            if f.result != "void" && !strings.ends_with(f.result,"?") && !returns(e,get(e,n.children[1])) {
+                let detail = fail(e,n,"E3006","typed function may reach end")
+                if !checking { return err(detail) }
+                list.append(errors,detail)?
+            }
         }
     }
+    if checking && list.len(errors) > 0 { return err(list.get(errors,0)?) }
     if capabilities.error!="" { return err(capabilities.error) }
     return ok(m)
 }

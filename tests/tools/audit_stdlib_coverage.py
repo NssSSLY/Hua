@@ -321,8 +321,12 @@ def native_cpp_supports_type(t: str) -> bool:
         "std.stream.Writer",
         "std.http.Response",
         "std.http.StreamResponse",
+        "std.http.IncomingRequest",
         "std.regex.Pattern",
         "std.process.Child",
+        "std.tcp.Listener",
+        "std.tcp.Connection",
+        "std.tcp.Acceptor",
         "std.random.Rng",
     }:
         return True

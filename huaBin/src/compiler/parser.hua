@@ -4,6 +4,7 @@ import ast_pool as ast
 import std.list as list
 import std.bytes as bytes
 import std.alg as alg
+import std.strings as strings
 
 pub struct Limits {
     source_bytes int
@@ -36,6 +37,8 @@ struct State {
     extended bool
     header bool
     pending_gt int
+    checking bool
+    diagnostics List<string>
 }
 pub fn defaults() Limits { return Limits{source_bytes:8192,tokens:512,nodes:1024,nesting:16,work:8192} }
 fn valid(l Limits) bool {
@@ -296,6 +299,37 @@ fn expression(s mut State, minimum int, multiline bool) Result<ast.NodeId> {
     s.depth -= 1
     return ok(left)
 }
+fn check_statement(s mut State, children mut List<ast.NodeId>) Result<void> {
+    let depth = s.depth
+    let blocks = s.blocks
+    let functions = s.functions
+    let loops = s.loops
+    let header = s.header
+    let pending = s.pending_gt
+    let start = s.pos
+    let parsed = statement(s)
+    if is_ok(parsed) { list.append(children,unwrap(parsed))?
+        return ok() }
+    let detail = unwrap_err(parsed)
+    let count = list.len(s.diagnostics)
+    if count < 32 && (count == 0 || unwrap(list.get(s.diagnostics,count-1)) != detail) {
+        list.append(s.diagnostics,detail)?
+    }
+    if list.len(s.diagnostics) >= 32 || !strings.starts_with(detail,"E2") { return err(detail) }
+    s.depth = depth
+    s.blocks = blocks
+    s.functions = functions
+    s.loops = loops
+    s.header = header
+    s.pending_gt = pending
+    # Keep the matching close brace for block(), while stray top-level braces
+    # are consumed to ensure the diagnostic pass always makes progress.
+    if s.pos > start && s.data[s.pos-1].kind == "newline" { return lines(s) }
+    if s.pos == start && (s.data[s.pos].kind != "}" || blocks == 0) { take(s)? }
+    while s.data[s.pos].kind != "newline" && s.data[s.pos].kind != "end" &&
+          (s.data[s.pos].kind != "}" || blocks == 0) { take(s)? }
+    return lines(s)
+}
 fn block(s mut State) Result<ast.NodeId> {
     enter(s)?
     let open = expect(s,"{")?
@@ -303,7 +337,10 @@ fn block(s mut State) Result<ast.NodeId> {
     lines(s)?
     var empty []ast.NodeId = []
     var children = list.from_slice(empty)
-    while s.data[s.pos].kind != "}" && s.data[s.pos].kind != "end" { list.append(children,statement(s)?)? }
+    while s.data[s.pos].kind != "}" && s.data[s.pos].kind != "end" {
+        if s.checking { check_statement(s,children)? }
+        else { list.append(children,statement(s)?)? }
+    }
     let close = expect(s,"}")?
     s.blocks -= 1
     s.depth -= 1
@@ -475,6 +512,18 @@ fn statement(s mut State) Result<ast.NodeId> {
     return ok(result)
 }
 fn parse_impl(source string, name string, limits Limits, extended bool) Result<Tree> {
+    let empty []string=[]
+    var diagnostics=list.from_slice(empty)
+    return parse_steps(source,name,limits,extended,false,diagnostics)
+}
+pub fn check_diagnostics(source string, name string) Result<[]string> {
+    let empty []string=[]
+    var diagnostics=list.from_slice(empty)
+    let checked=parse_steps(source,name,compiler_limits(),true,true,diagnostics)
+    if is_err(checked) && list.len(diagnostics)==0 { list.append(diagnostics,unwrap_err(checked))? }
+    return ok(list.snapshot(diagnostics))
+}
+fn parse_steps(source string, name string, limits Limits, extended bool, checking bool, diagnostics mut List<string>) Result<Tree> {
     if name == "" { return err("E8203@1:1 invalid source identity") }
     
     let size = bytes.len(bytes.from_text(source))
@@ -484,12 +533,16 @@ fn parse_impl(source string, name string, limits Limits, extended bool) Result<T
     let id = ast.register_source(pool,name,source)?
     # State helpers may split tokens; keep their mutable data contract explicit.
     var data = clone(tokens)
-    var s = State{pool:pool,source:id,data:data,pos:0,last_end:0,depth:0,blocks:0,functions:0,loops:0,steps:0,limits:limits,extended:extended,header:false,pending_gt:0}
+    var s = State{pool:pool,source:id,data:data,pos:0,last_end:0,depth:0,blocks:0,functions:0,loops:0,steps:0,limits:limits,extended:extended,header:false,pending_gt:0,checking:checking,diagnostics:diagnostics}
     let first = s.data[s.pos]
     lines(s)?
     var empty []ast.NodeId = []
     var children = list.from_slice(empty)
-    while s.data[s.pos].kind != "end" { list.append(children,statement(s)?)? }
+    while s.data[s.pos].kind != "end" {
+        if checking { check_statement(s,children)? }
+        else { list.append(children,statement(s)?)? }
+    }
+    if checking && list.len(diagnostics)>0 { return err(list.get(diagnostics,0)?) }
     let root = node(s,ast.Payload.Program(),first.start,s.data[s.pos].end,list.snapshot(children))?
     ast.verify(s.pool)?
     var profile = "C02-P1"
@@ -904,6 +957,15 @@ fn match_statement(s mut State) Result<ast.NodeId> {
         }
         # C++ BindingList intentionally has the original next-token span, not the consumed payload span.
         let binding_list = node(s,ast.Payload.BindingList(),start.start,start.end,list.snapshot(bindings))?
+        var condition = binding_list
+        let guarded = s.data[s.pos].kind == "if"
+        if guarded {
+            take(s)?
+            let saved_header = s.header
+            s.header = true
+            condition = expression(s,1,false)?
+            s.header = saved_header
+        }
         expect(s,"=>")?
         var body = binding_list
         if s.data[s.pos].kind == "{" { body = block(s)? }
@@ -913,7 +975,9 @@ fn match_statement(s mut State) Result<ast.NodeId> {
             let statement = node(s,ast.Payload.ExpressionStatement(),point.start,point.end,[expr])?
             body = node(s,ast.Payload.Block(),point.start,point.end,[statement])?
         }
-        list.append(arms,node(s,ast.Payload.MatchArm(),first.start,s.last_end,[pattern,binding_list,body])?)?
+        var parts = [pattern,binding_list,body]
+        if guarded { parts = [pattern,binding_list,body,condition] }
+        list.append(arms,node(s,ast.Payload.MatchArm(),first.start,s.last_end,parts)?)?
         if s.data[s.pos].kind == "," { take(s)? } else { finish_statement(s)? }
         lines(s)?
     }

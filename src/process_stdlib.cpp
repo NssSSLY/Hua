@@ -10,6 +10,8 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#include <system_error>
+#include <utility>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -22,6 +24,10 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/wait.h>
+#ifdef __linux__
+#include <pthread.h>
+#include <spawn.h>
+#endif
 #include <unistd.h>
 extern char** environ;
 #endif
@@ -344,6 +350,145 @@ public:
         return std::nullopt;
     }
 };
+#elif defined(__linux__)
+class PipeFd {
+public:
+    explicit PipeFd(int fd = -1) : fd_(fd) {}
+    ~PipeFd() { close_fd(fd_); }
+    PipeFd(const PipeFd&) = delete;
+    PipeFd& operator=(const PipeFd&) = delete;
+    PipeFd(PipeFd&& other) noexcept : fd_(std::exchange(other.fd_,-1)) {}
+    int get() const { return fd_; }
+    void close() { close_fd(fd_); }
+private:
+    int fd_;
+};
+struct Pipe {
+    PipeFd reader, writer;
+};
+Pipe make_pipe() {
+    int pair[2];
+    if (pipe2(pair,O_CLOEXEC) != 0) throw std::system_error(errno,std::generic_category(),"pipe2");
+    return {PipeFd(pair[0]), PipeFd(pair[1])};
+}
+void nonblocking_pipe(int fd) {
+    const int current = fcntl(fd,F_GETFL);
+    if (current < 0 || fcntl(fd,F_SETFL,current|O_NONBLOCK) < 0)
+        throw std::system_error(errno,std::generic_category(),"configure parent pipe");
+}
+StreamError pipe_error(int error, const char* operation) {
+    return {"process", "io", operation, "errno", error};
+}
+bool cancelled(const RuntimeContext* context) {
+    return context && !context->cleanup && context->cancellation && context->cancellation->stopped();
+}
+int wait_pipe(int fd, short events, const RuntimeContext* context) {
+    while (!cancelled(context)) {
+        pollfd item{fd, events, 0};
+        const int status = poll(&item, 1, 25);
+        if (status > 0) return 0;
+        if (status < 0 && errno != EINTR) return errno;
+    }
+    return ECANCELED;
+}
+// A broken child pipe cannot terminate the host. Change the signal mask only
+// for this write and preserve a SIGPIPE that was already pending.
+ssize_t write_pipe(int fd, std::span<const char> bytes, int& error) {
+    sigset_t pipe_signal{}, previous{}, pending_signal{};
+    sigemptyset(&pipe_signal);
+    sigaddset(&pipe_signal,SIGPIPE);
+    error = pthread_sigmask(SIG_BLOCK,&pipe_signal,&previous);
+    if (error) return -1;
+    if (sigpending(&pending_signal) != 0) {
+        error = errno;
+        pthread_sigmask(SIG_SETMASK,&previous,nullptr);
+        return -1;
+    }
+    const bool already_pending = sigismember(&pending_signal,SIGPIPE);
+    const auto written = ::write(fd,bytes.data(),bytes.size());
+    error = written < 0 ? errno : 0;
+    if (error == EPIPE && !already_pending) {
+        const timespec immediate{0,0};
+        while (sigtimedwait(&pipe_signal,nullptr,&immediate) < 0 && errno == EINTR) {}
+    }
+    pthread_sigmask(SIG_SETMASK,&previous,nullptr);
+    return written;
+}
+class PipeReaderBackend final : public StreamReaderBackend {
+    std::mutex mutex_;
+    PipeFd pipe_;
+public:
+    explicit PipeReaderBackend(PipeFd pipe) : pipe_(std::move(pipe)) {}
+    StreamReadResult read(std::size_t max_bytes, RuntimeContext* context) override {
+        std::lock_guard lock(mutex_);
+        if (pipe_.get() < 0) return {std::nullopt, pipe_error(EBADF,"pipe reader is closed")};
+        std::string buffer(std::min<std::size_t>(max_bytes,65536),'\0');
+        while (!cancelled(context)) {
+            const auto size = ::read(pipe_.get(),buffer.data(),buffer.size());
+            if (size > 0) { buffer.resize(static_cast<std::size_t>(size)); return {std::move(buffer), std::nullopt}; }
+            if (size == 0) return {};
+            const int error = errno;
+            if (error == EINTR) continue;
+            if (error != EAGAIN && error != EWOULDBLOCK) return {std::nullopt, pipe_error(error,"pipe read failed")};
+            if (const auto wait = wait_pipe(pipe_.get(),POLLIN,context); wait != 0)
+                return {std::nullopt, pipe_error(wait,"pipe read wait failed")};
+        }
+        return {std::nullopt, pipe_error(ECANCELED,"pipe read canceled")};
+    }
+    std::optional<StreamError> close() override {
+        std::lock_guard lock(mutex_);
+        pipe_.close();
+        return {};
+    }
+};
+class PipeWriterBackend final : public StreamWriterBackend {
+    std::mutex mutex_;
+    PipeFd pipe_;
+public:
+    explicit PipeWriterBackend(PipeFd pipe) : pipe_(std::move(pipe)) {}
+    StreamWriteResult write(std::span<const char> bytes, RuntimeContext* context) override {
+        std::lock_guard lock(mutex_);
+        if (pipe_.get() < 0) return {0, pipe_error(EBADF,"pipe writer is closed")};
+        while (!cancelled(context)) {
+            int error{};
+            const auto size = write_pipe(pipe_.get(),bytes.first(std::min<std::size_t>(bytes.size(),65536)),error);
+            if (size >= 0) return {static_cast<std::size_t>(size), std::nullopt};
+            if (error == EINTR) continue;
+            if (error != EAGAIN && error != EWOULDBLOCK) return {0, pipe_error(error,"pipe write failed")};
+            if (const auto wait = wait_pipe(pipe_.get(),POLLOUT,context); wait != 0)
+                return {0, pipe_error(wait,"pipe write wait failed")};
+        }
+        return {0, pipe_error(ECANCELED,"pipe write canceled")};
+    }
+    std::optional<StreamError> flush(RuntimeContext*) override { return {}; }
+    std::optional<StreamError> close() override {
+        std::lock_guard lock(mutex_);
+        pipe_.close();
+        return {};
+    }
+};
+
+void checked_spawn(int error, const char* operation) {
+    if (error) throw std::system_error(error,std::generic_category(),operation);
+}
+class SpawnSpec {
+public:
+    SpawnSpec() {
+        checked_spawn(posix_spawn_file_actions_init(&files),"spawn file actions");
+        if (const int error = posix_spawnattr_init(&attributes)) {
+            posix_spawn_file_actions_destroy(&files);
+            checked_spawn(error,"spawn attributes");
+        }
+    }
+    ~SpawnSpec() {
+        posix_spawnattr_destroy(&attributes);
+        posix_spawn_file_actions_destroy(&files);
+    }
+    SpawnSpec(const SpawnSpec&) = delete;
+    SpawnSpec& operator=(const SpawnSpec&) = delete;
+    posix_spawn_file_actions_t files{};
+    posix_spawnattr_t attributes{};
+};
 #endif
 }
 
@@ -352,6 +497,8 @@ struct ProcessChildData {
 #ifdef _WIN32
     HANDLE process{};
     HANDLE job{};
+#elif defined(__linux__)
+    pid_t process{-1};
 #endif
     bool exited{};
     I exit_code{-1};
@@ -366,20 +513,34 @@ struct ProcessChildData {
         } else if (process) {
             TerminateProcess(process, 1);
         }
+#elif defined(__linux__)
+        if (process > 0) ::kill(-process,SIGKILL);
 #endif
     }
     void cleanup_handles_locked() {
 #ifdef _WIN32
         if (process) { CloseHandle(process); process = nullptr; }
         if (job) { CloseHandle(job); job = nullptr; }
+#elif defined(__linux__)
+        if (process > 0) {
+            int status{};
+            while (waitpid(process,&status,0) < 0 && errno == EINTR) {}
+            process = -1;
+        }
 #endif
     }
     ~ProcessChildData() {
+#ifdef __linux__
+        // Terminate the child before waiting for the pipe adapters to close.
+        if (!exited) kill_locked();
+#endif
         if (stdin_writer) (void)stdin_writer->close();
         if (stdout_reader) (void)stdout_reader->close();
         if (stderr_reader) (void)stderr_reader->close();
         std::lock_guard<std::mutex> lock(mutex);
+#ifndef __linux__
         if (!exited) kill_locked();
+#endif
         cleanup_handles_locked();
     }
 };
@@ -486,6 +647,47 @@ Value invoke_process_standard(const StandardFunction& f, const std::vector<Value
         child->stderr_reader = std::make_shared<StreamReaderData>(std::make_shared<PipeReaderBackend>(err_read.value));
         err_read.value = nullptr;
         return ok_proc(Value(ProcessChildValue{std::move(child)}), "std.process.Child");
+#elif defined(__linux__)
+        try {
+            auto in = make_pipe(), out = make_pipe(), err = make_pipe();
+            nonblocking_pipe(in.writer.get());
+            nonblocking_pipe(out.reader.get());
+            nonblocking_pipe(err.reader.get());
+            SpawnSpec spec;
+            checked_spawn(posix_spawn_file_actions_adddup2(&spec.files,in.reader.get(),STDIN_FILENO),"spawn stdin");
+            checked_spawn(posix_spawn_file_actions_adddup2(&spec.files,out.writer.get(),STDOUT_FILENO),"spawn stdout");
+            checked_spawn(posix_spawn_file_actions_adddup2(&spec.files,err.writer.get(),STDERR_FILENO),"spawn stderr");
+            if (!cwd.empty()) checked_spawn(posix_spawn_file_actions_addchdir_np(&spec.files,cwd.c_str()),"spawn cwd");
+            checked_spawn(posix_spawnattr_setpgroup(&spec.attributes,0),"spawn process group");
+            checked_spawn(posix_spawnattr_setflags(&spec.attributes,POSIX_SPAWN_SETPGROUP),"spawn flags");
+            std::map<std::string,std::string> merged;
+            for (auto** item = environ; item && *item; ++item) {
+                std::string entry(*item);
+                const auto equals = entry.find('=');
+                if (equals != std::string::npos) merged.emplace(entry.substr(0,equals),entry.substr(equals+1));
+            }
+            for (const auto& [key,value] : env) merged.insert_or_assign(key,value);
+            std::vector<std::string> entries;
+            for (const auto& [key,value] : merged) entries.push_back(key+"="+value);
+            std::vector<char*> envp, native_argv;
+            for (auto& item : entries) envp.push_back(item.data());
+            envp.push_back(nullptr);
+            for (auto& item : argv) native_argv.push_back(item.data());
+            native_argv.push_back(nullptr);
+            auto child = std::make_shared<ProcessChildData>();
+            checked_spawn(posix_spawnp(&child->process,native_argv.front(),&spec.files,&spec.attributes,
+                                       native_argv.data(),envp.data()),"start process");
+            in.reader.close();
+            out.writer.close();
+            err.writer.close();
+            child->stdin_writer = std::make_shared<StreamWriterData>(std::make_shared<PipeWriterBackend>(std::move(in.writer)));
+            child->stdout_reader = std::make_shared<StreamReaderData>(std::make_shared<PipeReaderBackend>(std::move(out.reader)));
+            child->stderr_reader = std::make_shared<StreamReaderData>(std::make_shared<PipeReaderBackend>(std::move(err.reader)));
+            return ok_proc(Value(ProcessChildValue{std::move(child)}), "std.process.Child");
+        } catch (const std::system_error& error) {
+            return stream_error_result({"process","start",error.what(),"errno",error.code().value()},
+                                       "std.process.Child","std.process.start");
+        }
 #else
         return stream_error_result({"process", "unsupported", "process.spawn is not yet implemented on this platform", "", {}}, "std.process.Child", "std.process.start");
 #endif
@@ -511,6 +713,9 @@ Value invoke_process_standard(const StandardFunction& f, const std::vector<Value
         std::lock_guard<std::mutex> lock(c->data->mutex);
         if (!c->data->exited) {
             c->data->kill_locked();
+#ifdef __linux__
+            c->data->cleanup_handles_locked();
+#endif
             c->data->exited = true;
             c->data->exit_code = -1;
         }
@@ -561,6 +766,35 @@ Value invoke_process_standard(const StandardFunction& f, const std::vector<Value
             if (w != WAIT_TIMEOUT) {
                 return stream_error_result({"process", "io", "WaitForSingleObject failed", "win32", static_cast<I>(GetLastError())}, "int", "std.process.wait");
             }
+        }
+#elif defined(__linux__)
+        const auto limit = std::chrono::milliseconds(std::min<I>(*timeout_ms,86400000));
+        const auto deadline = *timeout_ms == 0 ? Clock::time_point::max() : Clock::now() + limit;
+        while (true) {
+            {
+                std::lock_guard lock(c->data->mutex);
+                if (c->data->exited) return ok_proc(Value(c->data->exit_code),"int");
+                int status{};
+                const auto pid = waitpid(c->data->process,&status,WNOHANG);
+                if (pid == c->data->process) {
+                    c->data->process = -1;
+                    c->data->exited = true;
+                    c->data->exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 128+WTERMSIG(status);
+                    return ok_proc(Value(c->data->exit_code),"int");
+                }
+                if (pid < 0 && errno != EINTR)
+                    return stream_error_result({"process","io","waitpid failed","errno",errno},"int","std.process.wait");
+                const bool stopped = cancelled(context);
+                if (stopped || Clock::now() >= deadline) {
+                    c->data->kill_locked();
+                    c->data->cleanup_handles_locked();
+                    c->data->exited = true;
+                    return stream_error_result({"process",stopped?"canceled":"timeout",
+                                                 stopped?"process wait canceled":"process timed out","",{}},
+                                                "int","std.process.wait");
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
 #else
         return stream_error_result({"process", "unsupported", "process.wait is not yet implemented on this platform", "", {}}, "int", "std.process.wait");

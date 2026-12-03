@@ -1211,8 +1211,8 @@ fn statement(s mut State, p mut opool.Pool, e mut Environment, ops []NodeOp, idx
         return ok() }
     if k==30 {
         expression(s,p,e,ops,n.children[0],"!")?
-        let before=snapshot(e.values)
-        let before_versions=clone(e.versions)
+        var before=snapshot(e.values)
+        var before_versions=clone(e.versions)
         var merged=snapshot(before)
         var merged_versions=clone(before_versions)
         for i in 1..len(n.children) {
@@ -1220,6 +1220,17 @@ fn statement(s mut State, p mut opool.Pool, e mut Environment, ops []NodeOp, idx
             e.alias_cache=map[string][]string{}
             e.versions=clone(before_versions)
             let arm=ops[n.children[i]]
+            if len(arm.children)==4 {
+                expression(s,p,e,ops,arm.children[3],"!")?
+                var passed=snapshot(e.values)
+                var passed_versions=clone(e.versions)
+                join(p,e,before,before_versions)
+                before=snapshot(e.values)
+                before_versions=clone(e.versions)
+                e.values=passed
+                e.versions=passed_versions
+                e.alias_cache=map[string][]string{}
+            }
             statement(s,p,e,ops,arm.children[2])?
             join(p,e,merged,merged_versions)
             merged=snapshot(e.values)

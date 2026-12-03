@@ -56,10 +56,22 @@ void BytecodeCompiler::statement(const Node& n) {
         auto body=[&](std::size_t i){const auto& arm=*n.children[i];const auto& pattern=*arm.children[0];bool any=any_arm(i);
             emit(Op::EnterScope,arm);++depth_;
             if(!any&&enumeration)for(std::size_t j=0;j<arm.children[1]->children.size();++j){const auto& p=*arm.children[1]->children[j];if(p.text=="_")continue;emit(Op::Load,p,name);emit(Op::Member,p,"$"+show(model_->constants.at(&pattern))+"#"+std::to_string(j)+"#"+model_->types.at(&p));auto op=emit(Op::Bind,p,p.text);code_->instructions[op].type=model_->types.at(&p);code_->instructions[op].contextual={false};}
+            const auto guarded = arm.children.size() == 4;
+            std::size_t rejected{};
+            if (guarded) {
+                expression(*arm.children[3]);
+                rejected = emit(Op::JumpFalse, *arm.children[3]);
+            }
             block(*arm.children[2],false);emit(Op::LeaveScope,arm);--depth_;done.push_back(emit(Op::Jump,arm));
+            if (guarded) {
+                patch(rejected, code_->instructions.size());
+                emit(Op::LeaveScope, arm);
+            }
         };
         auto count=n.children.size()-1;if(count&&any_arm(count))--count;
-        if(enumeration&&count>=8){
+        const bool guarded = std::any_of(n.children.begin() + 1, n.children.end(),
+                                         [](const auto& arm) { return arm->children.size() == 4; });
+        if(enumeration&&count>=8&&!guarded){
             // Evaluate once. Keep the first two source arms cheap, then partition
             // disjoint string tags. Bodies retain source order and lexical scopes.
             auto tag=name+"$case";emit(Op::Load,n,name);emit(Op::Member,n,"$case");auto op=emit(Op::Bind,n,tag);code_->instructions[op].type="string";code_->instructions[op].contextual={false};

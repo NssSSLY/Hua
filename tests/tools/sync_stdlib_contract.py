@@ -38,6 +38,7 @@ CORE_NATIVE_BRIDGED = [
 ]
 
 STD_NATIVE_INLINE = {
+    ("result", "ignore"),
     ("strings", "split"),
     ("strings", "format_int"),
     ("strings", "len_bytes"),

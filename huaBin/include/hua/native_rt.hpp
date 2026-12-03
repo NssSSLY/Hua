@@ -610,8 +610,12 @@ struct ReaderTag{static constexpr const char* name="std.stream.Reader";};
 struct WriterTag{static constexpr const char* name="std.stream.Writer";};
 struct HttpResponseTag{static constexpr const char* name="std.http.Response";};
 struct HttpStreamTag{static constexpr const char* name="std.http.StreamResponse";};
+struct HttpIncomingTag{static constexpr const char* name="std.http.IncomingRequest";};
 struct RegexTag{static constexpr const char* name="std.regex.Pattern";};
 struct ProcessChildTag{static constexpr const char* name="std.process.Child";};
+struct TcpListenerTag{static constexpr const char* name="std.tcp.Listener";};
+struct TcpConnectionTag{static constexpr const char* name="std.tcp.Connection";};
+struct TcpAcceptorTag{static constexpr const char* name="std.tcp.Acceptor";};
 struct RngTag{static constexpr const char* name="std.random.Rng";};
 template<class T> struct OpaqueDeque { Value v; };
 template<class T> inline constexpr bool tracks_native_edges<OpaqueDeque<T>> = false;
@@ -1281,6 +1285,18 @@ template<class T,class E> E unwrap_err(Result<T,E> r,const SourceSpan& s){
     if(r.ok)[[unlikely]]{call_builtin("unwrap_err",s,{to_value(r)},{false},"");fail(s,"unwrap_err failed","E4009");}
     return std::move(r.error);}
 template<class T,class E,class D> T unwrap_or(Result<T,E> r,D fallback){return r.ok?std::move(r.value):T(std::move(fallback));}
+template<class T, class E> void result_ignore(const Result<T,E>&) {}
+template<class T, class E, class F>
+auto result_map_err(Result<T,E> result, F transform, const SourceSpan&) {
+    using Error = std::decay_t<decltype(transform(result.error))>;
+    if (result.ok) return Result<T,Error>{true, std::move(result.value), Error{}};
+    return Result<T,Error>{false, T{}, transform(result.error), std::move(result.trace)};
+}
+template<class T, class E, class F>
+T result_unwrap_or_else(Result<T,E> result, F recover, const SourceSpan&) {
+    if (result.ok) return std::move(result.value);
+    return T(recover(result.error));
+}
 template<class T,class D> T unwrap_or(Opt<T> v,D fallback){return v?std::move(*v):T(std::move(fallback));}
 
 template<class View>
@@ -1703,9 +1719,11 @@ inline Str task_input(const Str& value) { return Str(value.text()); }
 inline Unit task_input(Unit value) { return value; }
 inline Opaque<BytesTag> task_input(const Opaque<BytesTag>& value) { return value; }
 template<class Tag> Opaque<Tag> task_input(const Opaque<Tag>& value) {
+    if constexpr (std::is_same_v<Tag,TcpAcceptorTag>) return value;
     if constexpr (std::is_same_v<Tag, FileTag> || std::is_same_v<Tag, NativeHandleTag> ||
                   std::is_same_v<Tag, ReaderTag> || std::is_same_v<Tag, WriterTag> ||
-                  std::is_same_v<Tag, HttpStreamTag> || std::is_same_v<Tag, ProcessChildTag>) {
+                  std::is_same_v<Tag, HttpStreamTag> || std::is_same_v<Tag, ProcessChildTag> ||
+                  std::is_same_v<Tag, TcpListenerTag> || std::is_same_v<Tag, TcpConnectionTag>) {
         hua::runtime_error({}, "live resource handle cannot cross Task boundary", "E4104");
     }
     return {hua::copy_value(value.v, true, 0, true)};

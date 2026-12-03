@@ -32,6 +32,13 @@ CASES.extend([
 {"name":"numeric-void-result","source":'enum E{Small(u8),Real(float),Unit(Result<void>)}\nfn unit() Result<void>{return ok()}\nfn main(){print(E.Small(255),E.Real(2),E.Unit(unit()))}\n',"output":"E.Small(255) E.Real(2) E.Unit(ok())\n"},
 {"name":"interface-payload","source":'interface Named{fn name() string}\nstruct Person{}\nfn Person.name() string{return "person"}\nenum E{Object(Named),Empty}\nfn main(){let e=E.Object(Person{})\nprint(e)\nmatch e{Object(x)=>print(x.name())\nEmpty=>print("empty")}}\n',"output":"E.Object(Person{})\nperson\n"}
 ])
+GUARD_CASES = [
+    {'name': 'match-guard-order', 'source': 'enum Choice { Pick(int), Other }\nvar calls = 0\nfn accepts(x int) bool {\n    calls += 1\n    return x == 2\n}\nfn choose(choice Choice) int {\n    match choice {\n        Pick(x) if accepts(x) => { return x + 10 }\n        _ if accepts(0) => { return -1 }\n        Pick(x) => { return x + 30 }\n        Other => { return 99 }\n    }\n}\nfn main() {\n    print(choose(Choice.Pick(2)), calls)\n    print(choose(Choice.Pick(3)), calls)\n    print(choose(Choice.Other()), calls)\n}\n', 'output': '12 1\n33 3\n99 4\n'},
+    {'name': 'match-guard-not-exhaustive', 'source': 'fn main(){match true{true if true=>print(1)\nfalse=>print(2)}}\n', 'static_error': 'E3011'},
+    {'name': 'match-guard-type', 'source': 'fn main(){match true{_ if 1=>print(1)\n_=>print(2)}}\n', 'static_error': 'E3004'},
+    {'name': 'match-guard-shadowed', 'source': 'fn main(){match true{true=>print(1)\ntrue if false=>print(2)\nfalse=>print(3)}}\n', 'static_error': 'E3011'},
+]
+
 class Audit:
     def __init__(self,root,out,exe,baseline,resume):
         self.root,self.out,self.resume=root,out,resume
@@ -206,7 +213,8 @@ def main():
     if args.resume and (out/"results.json").exists():shutil.copy2(out/"results.json",out/("results-before-resume-"+str(time.time_ns())+".json"))
     audit=Audit(root,out,args.exe.resolve(),args.baseline.resolve() if args.baseline else None,args.resume)
     try:
-        for case in CASES:audit.case(case)
+        for case in CASES + ([] if args.baseline else GUARD_CASES):
+            audit.case(case)
         seed=next((out/"cases").glob("record-copy-*/new-"+audit.identities["new"][:8]+".huab"))
         archive_checks(audit,seed,next(c["output"] for c in CASES if c["name"]=="record-copy"))
         assert all(sha(path)==audit.identities[key] for key,path in audit.executables.items())

@@ -1,5 +1,6 @@
 #pragma once
 #include "hua/stdlib.hpp"
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -8,6 +9,7 @@
 #include <span>
 #include <string>
 namespace hua {
+using StreamDeadline = std::chrono::steady_clock::time_point;
 struct StreamError {
     std::string domain{"io"};
     std::string code{"io"};
@@ -27,6 +29,9 @@ class StreamReaderBackend {
 public:
     virtual ~StreamReaderBackend() = default;
     virtual StreamReadResult read(std::size_t max_bytes, RuntimeContext* context) = 0;
+    virtual StreamReadResult read_until(std::size_t max_bytes, RuntimeContext* context, StreamDeadline) {
+        return read(max_bytes, context);
+    }
     virtual std::optional<StreamError> close() = 0;
 };
 class StreamWriterBackend {
@@ -43,7 +48,12 @@ struct StreamReaderData {
     explicit StreamReaderData(std::shared_ptr<StreamReaderBackend> b) : backend(std::move(b)) {}
     ~StreamReaderData();
     StreamReadResult read(std::size_t max_bytes, RuntimeContext* context);
+    StreamReadResult read_until(std::size_t max_bytes, RuntimeContext* context, StreamDeadline deadline);
     std::optional<StreamError> close();
+    void put_back(std::string_view bytes);
+private:
+    std::string replay_;
+    std::size_t replay_offset_{};
 };
 struct StreamWriterData {
     std::mutex mutex;

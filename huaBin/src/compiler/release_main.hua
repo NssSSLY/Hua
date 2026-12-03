@@ -405,7 +405,7 @@ fn build(args []string) Result<BuildReceipt> {
         else { list.append(link_arguments,semantics)? }
         list.append(link_arguments,frontend)?
         if !compact {
-            for arg in ["-lpthread","-lbcrypt"] { list.append(link_arguments,arg)? }
+            for arg in ["-lpthread","-lbcrypt","-lws2_32"] { list.append(link_arguments,arg)? }
         }
         for arg in ["-o","program.exe"] { list.append(link_arguments,arg)? }
         run_tool("link",clang_args(clang_command,list.snapshot(link_arguments))?,started,sdk,job,tool_path)?

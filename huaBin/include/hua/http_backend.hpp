@@ -62,6 +62,7 @@ public:
 HttpBackend& default_http_backend();
 Value invoke_url_standard(const StandardFunction& function, const std::vector<Value>& arguments,
                           const SourceSpan& span);
+Value invoke_http_server_standard(const StandardFunction&, const std::vector<Value>&, const SourceSpan&, RuntimeContext*);
 Value invoke_http_standard(const StandardFunction& function, const std::vector<Value>& arguments,
                            const SourceSpan& span, RuntimeContext* context);
 } // namespace hua

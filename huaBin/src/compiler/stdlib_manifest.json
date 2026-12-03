@@ -3838,11 +3838,13 @@
       "short_name": "http",
       "exported_types": [
         "Response",
-        "StreamResponse"
+        "StreamResponse",
+        "IncomingRequest"
       ],
       "selfhost_exported_types": [
         "Response",
-        "StreamResponse"
+        "StreamResponse",
+        "IncomingRequest"
       ],
       "functions": [
         {
@@ -4176,6 +4178,180 @@
           "writable_result": false,
           "callback": false,
           "since": 31,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "read_request",
+          "host_parameters": [
+            "std.stream.Reader",
+            "int",
+            "int",
+            "int"
+          ],
+          "host_result": "Result<std.http.IncomingRequest,std.error.Value>",
+          "selfhost_parameters": [
+            "std.stream.Reader",
+            "int",
+            "int",
+            "int"
+          ],
+          "selfhost_result": "Result<std.http.IncomingRequest,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "request_method",
+          "host_parameters": [
+            "std.http.IncomingRequest"
+          ],
+          "host_result": "string",
+          "selfhost_parameters": [
+            "std.http.IncomingRequest"
+          ],
+          "selfhost_result": "string",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "request_target",
+          "host_parameters": [
+            "std.http.IncomingRequest"
+          ],
+          "host_result": "string",
+          "selfhost_parameters": [
+            "std.http.IncomingRequest"
+          ],
+          "selfhost_result": "string",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "request_header",
+          "host_parameters": [
+            "std.http.IncomingRequest",
+            "string"
+          ],
+          "host_result": "string?",
+          "selfhost_parameters": [
+            "std.http.IncomingRequest",
+            "string"
+          ],
+          "selfhost_result": "string?",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "request_body",
+          "host_parameters": [
+            "std.http.IncomingRequest"
+          ],
+          "host_result": "Bytes",
+          "selfhost_parameters": [
+            "std.http.IncomingRequest"
+          ],
+          "selfhost_result": "Bytes",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "respond",
+          "host_parameters": [
+            "std.stream.Writer",
+            "int",
+            "map<string,string>",
+            "Bytes"
+          ],
+          "host_result": "Result<void,std.error.Value>",
+          "selfhost_parameters": [
+            "std.stream.Writer",
+            "int",
+            "map<string,string>",
+            "Bytes"
+          ],
+          "selfhost_result": "Result<void,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "respond_keep_alive",
+          "host_parameters": [
+            "std.stream.Writer",
+            "int",
+            "map<string,string>",
+            "Bytes"
+          ],
+          "host_result": "Result<void,std.error.Value>",
+          "selfhost_parameters": [
+            "std.stream.Writer",
+            "int",
+            "map<string,string>",
+            "Bytes"
+          ],
+          "selfhost_result": "Result<void,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
           "backends": {
             "host": true,
             "selfhost_check": true,
@@ -7792,6 +7968,84 @@
       ]
     },
     {
+      "module": "std.result",
+      "short_name": "result",
+      "exported_types": [],
+      "selfhost_exported_types": [],
+      "functions": [
+        {
+          "name": "ignore",
+          "host_parameters": [
+            ""
+          ],
+          "host_result": "void",
+          "selfhost_parameters": [
+            ""
+          ],
+          "selfhost_result": "void",
+          "polymorphic_rule": "result_poly",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "inline"
+          }
+        },
+        {
+          "name": "map_err",
+          "host_parameters": [
+            "",
+            ""
+          ],
+          "host_result": "",
+          "selfhost_parameters": [
+            "",
+            ""
+          ],
+          "selfhost_result": "",
+          "polymorphic_rule": "callback",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": true,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "inline"
+          }
+        },
+        {
+          "name": "unwrap_or_else",
+          "host_parameters": [
+            "",
+            ""
+          ],
+          "host_result": "",
+          "selfhost_parameters": [
+            "",
+            ""
+          ],
+          "selfhost_result": "",
+          "polymorphic_rule": "callback",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": true,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "inline"
+          }
+        }
+      ]
+    },
+    {
       "module": "std.sets",
       "short_name": "sets",
       "exported_types": [],
@@ -9651,6 +9905,258 @@
             "selfhost_check": true,
             "selfhost_huab": true,
             "native_release": "inline"
+          }
+        }
+      ]
+    },
+    {
+      "module": "std.tcp",
+      "short_name": "tcp",
+      "exported_types": [
+        "Acceptor",
+        "Connection",
+        "Listener"
+      ],
+      "selfhost_exported_types": [
+        "Acceptor",
+        "Connection",
+        "Listener"
+      ],
+      "functions": [
+        {
+          "name": "accept",
+          "host_parameters": [
+            "std.tcp.Listener",
+            "int",
+            "int"
+          ],
+          "host_result": "Result<std.tcp.Connection,std.error.Value>",
+          "selfhost_parameters": [
+            "std.tcp.Listener",
+            "int",
+            "int"
+          ],
+          "selfhost_result": "Result<std.tcp.Connection,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "close",
+          "host_parameters": [
+            "std.tcp.Connection"
+          ],
+          "host_result": "Result<void,std.error.Value>",
+          "selfhost_parameters": [
+            "std.tcp.Connection"
+          ],
+          "selfhost_result": "Result<void,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "close_listener",
+          "host_parameters": [
+            "std.tcp.Listener"
+          ],
+          "host_result": "Result<void,std.error.Value>",
+          "selfhost_parameters": [
+            "std.tcp.Listener"
+          ],
+          "selfhost_result": "Result<void,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "connect",
+          "host_parameters": [
+            "string",
+            "int",
+            "int"
+          ],
+          "host_result": "Result<std.tcp.Connection,std.error.Value>",
+          "selfhost_parameters": [
+            "string",
+            "int",
+            "int"
+          ],
+          "selfhost_result": "Result<std.tcp.Connection,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "listen",
+          "host_parameters": [
+            "string",
+            "int",
+            "int"
+          ],
+          "host_result": "Result<std.tcp.Listener,std.error.Value>",
+          "selfhost_parameters": [
+            "string",
+            "int",
+            "int"
+          ],
+          "selfhost_result": "Result<std.tcp.Listener,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "local_port",
+          "host_parameters": [
+            "std.tcp.Listener"
+          ],
+          "host_result": "Result<int,std.error.Value>",
+          "selfhost_parameters": [
+            "std.tcp.Listener"
+          ],
+          "selfhost_result": "Result<int,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "reader",
+          "host_parameters": [
+            "std.tcp.Connection"
+          ],
+          "host_result": "Result<std.stream.Reader,std.error.Value>",
+          "selfhost_parameters": [
+            "std.tcp.Connection"
+          ],
+          "selfhost_result": "Result<std.stream.Reader,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "writer",
+          "host_parameters": [
+            "std.tcp.Connection"
+          ],
+          "host_result": "Result<std.stream.Writer,std.error.Value>",
+          "selfhost_parameters": [
+            "std.tcp.Connection"
+          ],
+          "selfhost_result": "Result<std.stream.Writer,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "accept_shared",
+          "host_parameters": [
+            "std.tcp.Acceptor",
+            "int",
+            "int"
+          ],
+          "host_result": "Result<std.tcp.Connection,std.error.Value>",
+          "selfhost_parameters": [
+            "std.tcp.Acceptor",
+            "int",
+            "int"
+          ],
+          "selfhost_result": "Result<std.tcp.Connection,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "share_listener",
+          "host_parameters": [
+            "std.tcp.Listener"
+          ],
+          "host_result": "Result<std.tcp.Acceptor,std.error.Value>",
+          "selfhost_parameters": [
+            "std.tcp.Listener"
+          ],
+          "selfhost_result": "Result<std.tcp.Acceptor,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 34,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
           }
         }
       ]

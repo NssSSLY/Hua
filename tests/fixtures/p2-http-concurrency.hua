@@ -1,0 +1,52 @@
+import std.tcp as tcp
+import std.http as http
+import std.stream as stream
+import std.bytes as bytes
+import std.strings as strings
+import std.test as test
+import std.error as e
+import std.time as time
+
+async fn handle(acceptor tcp.Acceptor) int {
+    let connection = unwrap(tcp.accept_shared(acceptor,3000,3000))
+    let request = unwrap(http.read_request(unwrap(tcp.reader(connection)),8192,8,3000))
+    let writer = unwrap(tcp.writer(connection))
+    unwrap(http.respond(writer,200,map[string]string{},bytes.from_text(http.request_target(request))))
+    unwrap(tcp.close(connection))
+    return bytes.len(http.request_body(request))
+}
+async fn wait_for_close(acceptor tcp.Acceptor) string {
+    let accepted = tcp.accept_shared(acceptor,3000,3000)
+    return e.code(unwrap_err(accepted))
+}
+fn main() {
+    let owner = unwrap(tcp.listen("127.0.0.1",0,8))
+    let port = unwrap(tcp.local_port(owner))
+    let acceptor = unwrap(tcp.share_listener(owner))
+    let first = handle(acceptor)
+    let second = handle(acceptor)
+    let slow = unwrap(tcp.connect("127.0.0.1",port,1500))
+    let slow_writer = unwrap(tcp.writer(slow))
+    unwrap(stream.write_all(slow_writer,bytes.from_text("POST /slow HTTP/1.1\r\nHost: loopback\r\nContent-Length: 3\r\n\r\nx")))
+    let fast = unwrap(tcp.connect("127.0.0.1",port,1500))
+    unwrap(stream.write_all(unwrap(tcp.writer(fast)),bytes.from_text("GET /fast HTTP/1.1\r\nHost: loopback\r\n\r\n")))
+    let response = unwrap(bytes.to_text(unwrap(stream.read_all(unwrap(tcp.reader(fast)),4096))))
+    test.assert(strings.ends_with(response,"\r\n\r\n/fast"),"fast request waited behind the incomplete request")
+    unwrap(stream.write_all(slow_writer,bytes.from_text("yz")))
+    let slow_response = unwrap(bytes.to_text(unwrap(stream.read_all(unwrap(tcp.reader(slow)),4096))))
+    test.assert(strings.ends_with(slow_response,"\r\n\r\n/slow"),"slow request lost its body")
+    test.equal((await first)+(await second),3)
+    let idle = unwrap(tcp.connect("127.0.0.1",port,3000))
+    let waiting = unwrap(tcp.accept(owner,3000,3000))
+    let started = time.monotonic_ns()
+    let timed = http.read_request(unwrap(tcp.reader(waiting)),8192,8,60)
+    test.equal(e.domain(unwrap_err(timed)),"http")
+    test.equal(e.code(unwrap_err(timed)),"timeout")
+    test.assert(time.monotonic_ns()-started < 1500000000,"HTTP deadline exceeded")
+    unwrap(tcp.close(idle))
+    unwrap(tcp.close(waiting))
+    let pending = wait_for_close(acceptor)
+    unwrap(tcp.close_listener(owner))
+    test.equal(await pending,"closed")
+    print("HTTP server loopback passed")
+}

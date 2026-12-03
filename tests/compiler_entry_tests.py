@@ -62,7 +62,8 @@ try:
             source=folder/'输入 测试.hua';source.write_text('fn main(){print("compiled")\nprint(7//2)}\n',encoding='utf-8')
             target=folder/'输出 测试.huab'
             prefix=[action,compiler,'--execution-profile','compiler','--']
-            call(prefix+['--help'],output='Usage: compiler_main.hua -- build entry.hua -o output.huab\n')
+            call(prefix+['--help'],output=('Usage: compiler_main.hua -- build entry.hua -o output.huab\n'
+                         '       compiler_main.hua -- check entry.hua\n'))
             call(prefix,2,'','hua.cli.usage')
             call(prefix+['build',source,'-o',target.with_suffix('.json')],2,'','hua.cli.usage')
             call(prefix+['build',source,'-o',target],output='Built '+str(target)+'\n')
@@ -82,6 +83,20 @@ try:
             call(prefix+['build',source,'-o',folder/'absent'/'out.huab'],1,'','compiler stage: publication')
             require(not (folder/'absent'/'out.huab').exists(),'publication failure published output')
             require(not list(folder.glob('hua-huab-*')),'publication left temporary files')
+            if index == 2:
+                source.write_text('fn main() {\n let broken int = "x"\n print(broken)\n let related bool = 1\n}\n',
+                                  encoding='utf-8')
+                checked = call(prefix+['check',source],1,'','E3004@')
+                require(checked.stderr.count('E3004@') == 2 and 'value type not established' not in checked.stderr,
+                        commands[-1])
+                source.write_text('fn main() {\n print(unknown_one)\n print(unknown_two)\n}\n',
+                                  encoding='utf-8')
+                checked = call(prefix+['check',source],1,'','E3001@')
+                require(checked.stderr.count('E3001@') == 2, commands[-1])
+                source.write_text('fn main() {\n let first =\n let second =\n}\n',encoding='utf-8')
+                checked = call(prefix+['check',source],1,'','E2001@')
+                require(checked.stderr.count('E2001@') == 2, commands[-1])
+                require(target.read_bytes() == before, 'self-host check changed previous output')
     finally:
         for copied in copies:copied.with_suffix('.hidden').rename(copied)
 except TestProcessTimeout:

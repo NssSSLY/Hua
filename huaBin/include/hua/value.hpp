@@ -48,14 +48,21 @@ struct StreamReaderData;
 struct StreamWriterData;
 struct HttpResponseData;
 struct HttpStreamData;
+struct HttpIncomingData;
 struct ReaderValue { std::shared_ptr<StreamReaderData> data; };
 struct WriterValue { std::shared_ptr<StreamWriterData> data; };
 struct HttpResponseValue { std::shared_ptr<const HttpResponseData> data; };
 struct HttpStreamValue { std::shared_ptr<HttpStreamData> data; };
+struct HttpIncomingValue { std::shared_ptr<const HttpIncomingData> data; };
 struct RegexData;
 struct ProcessChildData;
 struct RegexValue { std::shared_ptr<const RegexData> data; };
 struct ProcessChildValue { std::shared_ptr<ProcessChildData> data; };
+struct TcpListenerData;
+struct TcpConnectionData;
+struct TcpListenerValue { std::shared_ptr<TcpListenerData> data; };
+struct TcpConnectionValue { std::shared_ptr<TcpConnectionData> data; };
+struct TcpAcceptorValue { std::shared_ptr<TcpListenerData> data; };
 struct ListData;
 struct DequeData;
 struct NumericValue { std::string type;std::variant<std::int64_t,std::uint64_t,double> number; };
@@ -178,7 +185,7 @@ public:
     const T& operator*()const{return get();}
 };
 struct Value {
-    using Data = Tagged<std::monostate, bool, std::int64_t, double, std::string, Cow<SliceValue>, StructValue, Callable, MapValue, MultiValue, Cow<ResultValue>, JsonValue, BytesValue, BufferValue, ListValue, NumericValue, TaskValue, ErrorValue, VoidValue, FileValue, IOFailureValue, PlainRecord, RngValue, DequeValue, StringValue, NativeHandleValue, ReaderValue, WriterValue, HttpResponseValue, HttpStreamValue, RegexValue, ProcessChildValue>;
+    using Data = Tagged<std::monostate, bool, std::int64_t, double, std::string, Cow<SliceValue>, StructValue, Callable, MapValue, MultiValue, Cow<ResultValue>, JsonValue, BytesValue, BufferValue, ListValue, NumericValue, TaskValue, ErrorValue, VoidValue, FileValue, IOFailureValue, PlainRecord, RngValue, DequeValue, StringValue, NativeHandleValue, ReaderValue, WriterValue, HttpResponseValue, HttpStreamValue, RegexValue, ProcessChildValue, TcpListenerValue, TcpConnectionValue, HttpIncomingValue, TcpAcceptorValue>;
     Data data;
     Value() = default;
     explicit Value(const char* text):Value(std::string(text)){}

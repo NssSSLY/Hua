@@ -293,7 +293,14 @@ NodePtr Parser::match_statement(){
         if(at(K::Identifier)){auto token=take();pattern=make(N::Name,token,token.text);while(accept(K::Dot))pattern->text+="."+expect(K::Identifier,"expected qualified variant").text;}
         else {auto token=take();if(token.kind==K::Integer)pattern=make(N::Integer,token,token.text);else if(token.kind==K::String)pattern=make(N::String,token,token.text);else if(token.kind==K::True||token.kind==K::False)pattern=make(N::Boolean,token,token.text);else if(token.kind==K::Nil)pattern=make(N::Nil,token);else fail(token,"match requires a literal, variant or _","E2002");}
         arm->add(std::move(pattern));auto bindings=make(N::BindingList,peek());if(accept(K::LParen)){if(!at(K::RParen))do{auto token=expect(K::Identifier,"expected payload binding");bindings->add(make(N::Parameter,token,token.text));}while(accept(K::Comma));expect(K::RParen,"expected ) after payload bindings");}arm->add(std::move(bindings));
-        expect(K::Arrow,"expected => after match pattern");if(at(K::LBrace))arm->add(block());else {auto body=make(N::Block,peek()),statement=make(N::ExpressionStatement,peek());statement->add(expression());body->add(std::move(statement));arm->add(std::move(body));}finish(*arm);node->add(std::move(arm));if(!accept(K::Comma))statement_end();newlines();
+        NodePtr condition;
+        if (accept(K::If)) {
+            Restore header(in_header_, true);
+            condition = expression();
+        }
+        expect(K::Arrow,"expected => after match pattern");if(at(K::LBrace))arm->add(block());else {auto body=make(N::Block,peek()),statement=make(N::ExpressionStatement,peek());statement->add(expression());body->add(std::move(statement));arm->add(std::move(body));}
+        if (condition) arm->add(std::move(condition));
+        finish(*arm);node->add(std::move(arm));if(!accept(K::Comma))statement_end();newlines();
     }
     expect(K::RBrace,"expected } after match");finish(*node);return node;
 }

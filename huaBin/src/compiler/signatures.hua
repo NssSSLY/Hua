@@ -214,6 +214,13 @@ pub fn signature(target string) Signature? {
         if name == "stream_headers" { return Signature{parameters:["std.http.StreamResponse"],result:"map<string,string>",mutates:false,writable:false} }
         if name == "stream_body" { return Signature{parameters:["std.http.StreamResponse"],result:"std.stream.Reader",mutates:false,writable:false} }
         if name == "stream_close" { return Signature{parameters:["std.http.StreamResponse"],result:"Result<void,std.error.Value>",mutates:false,writable:false} }
+        if name == "read_request" { return Signature{parameters:["std.stream.Reader","int","int","int"],result:"Result<std.http.IncomingRequest,std.error.Value>",mutates:false,writable:false} }
+        if name == "request_method" { return Signature{parameters:["std.http.IncomingRequest"],result:"string",mutates:false,writable:false} }
+        if name == "request_target" { return Signature{parameters:["std.http.IncomingRequest"],result:"string",mutates:false,writable:false} }
+        if name == "request_header" { return Signature{parameters:["std.http.IncomingRequest","string"],result:"string?",mutates:false,writable:false} }
+        if name == "request_body" { return Signature{parameters:["std.http.IncomingRequest"],result:"Bytes",mutates:false,writable:false} }
+        if name == "respond" { return Signature{parameters:["std.stream.Writer","int","map<string,string>","Bytes"],result:"Result<void,std.error.Value>",mutates:false,writable:false} }
+        if name == "respond_keep_alive" { return Signature{parameters:["std.stream.Writer","int","map<string,string>","Bytes"],result:"Result<void,std.error.Value>",mutates:false,writable:false} }
         return nil
     }
     if module == "builtin:std.io" {
@@ -403,6 +410,12 @@ pub fn signature(target string) Signature? {
         if name == "split" { return Signature{parameters:["std.regex.Pattern","string","int"],result:"[]string",mutates:false,writable:false} }
         return nil
     }
+    if module == "builtin:std.result" {
+        if name == "ignore" { return Signature{parameters:[""],result:"void",mutates:false,writable:false} }
+        if name == "map_err" { return Signature{parameters:["",""],result:"",mutates:false,writable:false} }
+        if name == "unwrap_or_else" { return Signature{parameters:["",""],result:"",mutates:false,writable:false} }
+        return nil
+    }
     if module == "builtin:std.sets" {
         if name == "from_slice" { return Signature{parameters:[""],result:"",mutates:false,writable:true} }
         if name == "union" { return Signature{parameters:["",""],result:"",mutates:false,writable:true} }
@@ -494,6 +507,19 @@ pub fn signature(target string) Signature? {
         if name == "timeout" { return Signature{parameters:["","int"],result:"",mutates:false,writable:true} }
         if name == "all" { return Signature{parameters:["",""],result:"",mutates:false,writable:true} }
         if name == "race" { return Signature{parameters:["",""],result:"",mutates:false,writable:true} }
+        return nil
+    }
+    if module == "builtin:std.tcp" {
+        if name == "accept" { return Signature{parameters:["std.tcp.Listener","int","int"],result:"Result<std.tcp.Connection,std.error.Value>",mutates:false,writable:false} }
+        if name == "close" { return Signature{parameters:["std.tcp.Connection"],result:"Result<void,std.error.Value>",mutates:false,writable:false} }
+        if name == "close_listener" { return Signature{parameters:["std.tcp.Listener"],result:"Result<void,std.error.Value>",mutates:false,writable:false} }
+        if name == "connect" { return Signature{parameters:["string","int","int"],result:"Result<std.tcp.Connection,std.error.Value>",mutates:false,writable:false} }
+        if name == "listen" { return Signature{parameters:["string","int","int"],result:"Result<std.tcp.Listener,std.error.Value>",mutates:false,writable:false} }
+        if name == "local_port" { return Signature{parameters:["std.tcp.Listener"],result:"Result<int,std.error.Value>",mutates:false,writable:false} }
+        if name == "reader" { return Signature{parameters:["std.tcp.Connection"],result:"Result<std.stream.Reader,std.error.Value>",mutates:false,writable:false} }
+        if name == "writer" { return Signature{parameters:["std.tcp.Connection"],result:"Result<std.stream.Writer,std.error.Value>",mutates:false,writable:false} }
+        if name == "accept_shared" { return Signature{parameters:["std.tcp.Acceptor","int","int"],result:"Result<std.tcp.Connection,std.error.Value>",mutates:false,writable:false} }
+        if name == "share_listener" { return Signature{parameters:["std.tcp.Listener"],result:"Result<std.tcp.Acceptor,std.error.Value>",mutates:false,writable:false} }
         return nil
     }
     if module == "builtin:std.test" {

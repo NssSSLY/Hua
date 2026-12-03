@@ -27,6 +27,19 @@ void bounded(const std::string& text,const SourceSpan& s){if(text.size()>max_tex
 const std::vector<StandardFunction>& standard_functions() {
     static const auto functions=[] {
         std::vector<StandardFunction> entries={
+        {"tcp","accept_shared",{"std.tcp.Acceptor","int","int"},"Result<std.tcp.Connection,std.error.Value>",false,false,34},
+        {"tcp","share_listener",{"std.tcp.Listener"},"Result<std.tcp.Acceptor,std.error.Value>",false,false,34},
+        {"tcp","accept",{"std.tcp.Listener","int","int"},"Result<std.tcp.Connection,std.error.Value>",false,false,34},
+        {"tcp","close",{"std.tcp.Connection"},"Result<void,std.error.Value>",false,false,34},
+        {"tcp","close_listener",{"std.tcp.Listener"},"Result<void,std.error.Value>",false,false,34},
+        {"tcp","connect",{"string","int","int"},"Result<std.tcp.Connection,std.error.Value>",false,false,34},
+        {"tcp","listen",{"string","int","int"},"Result<std.tcp.Listener,std.error.Value>",false,false,34},
+        {"tcp","local_port",{"std.tcp.Listener"},"Result<int,std.error.Value>",false,false,34},
+        {"tcp","reader",{"std.tcp.Connection"},"Result<std.stream.Reader,std.error.Value>",false,false,34},
+        {"tcp","writer",{"std.tcp.Connection"},"Result<std.stream.Writer,std.error.Value>",false,false,34},
+        {"result","map_err",{"",""},"",false,false,34,true},
+        {"result","unwrap_or_else",{"",""},"",false,false,34,true},
+        {"result","ignore",{""},"void",false,false,34},
         {"file","open",{"string","string"},"Result<std.file.File,std.error.Value>",false,false,8},
         {"file","read",{"std.file.File","int"},"Result<Bytes?,std.file.IOFailure>",false,false,8},
         {"file","write",{"std.file.File","Bytes"},"Result<int,std.file.IOFailure>",false,false,8},
@@ -419,6 +432,13 @@ const std::vector<StandardFunction>& standard_functions() {
         {"url","encode",{"string"},"string",false,false,31},
         {"url","decode",{"string"},"Result<string,std.error.Value>",false,false,31},
         {"url","build_query",{"map<string,string>"},"string",false,false,31},
+        {"http","read_request",{"std.stream.Reader","int","int","int"},"Result<std.http.IncomingRequest,std.error.Value>",false,false,34},
+        {"http","request_method",{"std.http.IncomingRequest"},"string",false,false,34},
+        {"http","request_target",{"std.http.IncomingRequest"},"string",false,false,34},
+        {"http","request_header",{"std.http.IncomingRequest","string"},"string?",false,false,34},
+        {"http","request_body",{"std.http.IncomingRequest"},"Bytes",false,false,34},
+        {"http","respond",{"std.stream.Writer","int","map<string,string>","Bytes"},"Result<void,std.error.Value>",false,false,34},
+        {"http","respond_keep_alive",{"std.stream.Writer","int","map<string,string>","Bytes"},"Result<void,std.error.Value>",false,false,34},
         {"http","get",{"string","map<string,string>","int"},"Result<std.http.Response,std.error.Value>",false,false,31},
         {"http","post",{"string","map<string,string>","Bytes","int"},"Result<std.http.Response,std.error.Value>",false,false,31},
         {"http","request",{"string","string","map<string,string>","Bytes","map<string,Json>"},"Result<std.http.Response,std.error.Value>",false,false,31},
@@ -513,6 +533,10 @@ struct ArgumentVector {
 Value invoke_standard(const StandardFunction& f,const std::vector<Value>& input,const SourceSpan& s,std::ostream& output,RuntimeContext* context) {
     if(input.size()!=f.parameters.size())runtime_error(s,"standard function argument count mismatch","E4003");
     const auto mid=standard_module_id(f);
+    if (mid == module_code("result") && f.name == "ignore") {
+        if (!cget_if<ResultValue>(&input[0].data)) runtime_error(s, "expected Result<T,E>", "E4003");
+        return Value(VoidValue{});
+    }
     // maps/sets check their own map arguments without building signature strings.
     if(f.since>=10&&(mid==module_code("maps")||mid==module_code("sets")))return invoke_collection_standard(f,input,s,context);
     // std.random draws are one-word operations: check the few argument kinds directly.
@@ -551,6 +575,7 @@ Value invoke_standard(const StandardFunction& f,const std::vector<Value>& input,
     if(mid==module_code("stream"))return invoke_stream_standard(f,args,s,context);
     if(mid==module_code("url"))return invoke_url_standard(f,args,s);
     if(mid==module_code("http"))return invoke_http_standard(f,args,s,context);
+    if(mid==module_code("tcp"))return invoke_tcp_standard(f,args,s,context);
     if(mid==module_code("file"))return invoke_file_standard(f,args,s,context);
     if(mid==module_code("error"))return invoke_error_standard(f,args,s);
     if(mid==module_code("path")||(mid==module_code("fs")&&(f.since>=17||f.name=="stat"||f.name=="rename"||f.name=="replace"||f.name=="temp_file")))return invoke_filesystem_standard(f,args,s,context);

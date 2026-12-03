@@ -76,7 +76,9 @@ pub struct Graph { globals map[string]int
     work int
     build_inputs List<BuildInput>
     external_modules List<ExternalModule>
-    native_artifacts List<NativeArtifact> }
+    native_artifacts List<NativeArtifact>
+    checking bool
+    diagnostics List<string> }
 struct Environment { unit string
     pool ast.Pool
     imports []Edge
@@ -759,7 +761,15 @@ fn visit(g mut Graph, filename string, site ast.Node, parent string, sdk_id stri
     var parsed Result<parser.Tree> = err("uninitialized")
     if g.limits.compiler { parsed = parser.parse_compiler(parse_source,id) }
     else { parsed = parser.parse_extended(parse_source,id) }
-    if is_err(parsed) { return err(unwrap_err(parsed)+" ["+id+"]") }
+    if is_err(parsed) {
+        if g.checking && g.limits.compiler {
+            for detail in parser.check_diagnostics(parse_source,id)? {
+                if list.len(g.diagnostics)>=32 { break }
+                list.append(g.diagnostics,detail+" ["+id+"]")?
+            }
+        }
+        return err(unwrap_err(parsed)+" ["+id+"]")
+    }
     let unit = Unit{id:id,path:normalized,key:key,package:owner_pkg,external:is_native,abi_version:abi_ver,tree:unwrap(parsed)}
     g.total_bytes += unit.tree.source_bytes
     if g.total_bytes > g.limits.source_bytes_total { return err(error(parent,site,"E5005","module byte budget")) }
@@ -884,7 +894,10 @@ fn reference(g mut Graph, e Environment, n ast.Node, name string, type_name bool
     if target == "" {
         var code = "E3001"
         if type_name { code = "E3004" }
-        return err(error(u,n,code,"undefined name "+name))
+        let detail = error(u,n,code,"undefined name "+name)
+        if !g.checking { return err(detail) }
+        if list.len(g.diagnostics)<32 { list.append(g.diagnostics,detail)? }
+        return ok()
     }
     if list.len(g.references) >= g.limits.references { return err(error(u,n,"E5005","reference budget")) }
     list.append(g.references,Reference{module:u,node:n.id.index,name:name,target:target,type_name:type_name})?
@@ -1005,6 +1018,7 @@ fn walk(g mut Graph, e mut Environment, id ast.NodeId, top bool) Result<void> {
         let bindings = ast.get(e.pool,n.children[1])?
         for child in bindings.children { let p = ast.get(e.pool,child)?
             define(g,e,p,ast.payload_text(p.payload),"Pattern")? }
+        if len(n.children) == 4 { walk(g,e,n.children[3],false)? }
         walk(g,e,n.children[2],false)?
         list.pop(e.scopes)?
     }
@@ -1015,6 +1029,14 @@ fn walk(g mut Graph, e mut Environment, id ast.NodeId, top bool) Result<void> {
 pub fn analyze(entry string) Result<Graph> { return analyze_impl(entry,defaults()) }
 pub fn analyze_compiler(entry string) Result<Graph> { return analyze_impl(entry,compiler_limits()) }
 fn analyze_impl(entry string, limits Limits) Result<Graph> {
+    let empty []string=[]
+    var diagnostics=list.from_slice(empty)
+    return analyze_graph(entry,limits,false,diagnostics)
+}
+pub fn check_compiler(entry string, diagnostics mut List<string>) Result<Graph> {
+    return analyze_graph(entry,compiler_limits(),true,diagnostics)
+}
+fn analyze_graph(entry string, limits Limits, checking bool, diagnostics mut List<string>) Result<Graph> {
     let joined_entry = path.join([os.cwd()?,entry])?
     let canonical_entry = fs.canonical(joined_entry)
     var normalized = path.normalize(joined_entry)?
@@ -1029,7 +1051,7 @@ fn analyze_impl(entry string, limits Limits) Result<Graph> {
     let ext_mods []ExternalModule = []
     let nat_arts []NativeArtifact = []
     let empty_pkg = PackageInfo{name:"",version:"",root:root,deps:map[string]string{},native_libs:[]}
-    var g = Graph{globals:map[string]int{},limits:limits,root:root,has_manifest:false,root_package:empty_pkg,packages:map[string]PackageInfo{},units:list.from_slice(units),edges:list.from_slice(edges),symbols:list.from_slice(symbols),references:list.from_slice(references),order:list.from_slice(names),active:list.from_slice(names),total_bytes:0,work:0,build_inputs:list.from_slice(inputs),external_modules:list.from_slice(ext_mods),native_artifacts:list.from_slice(nat_arts)}
+    var g = Graph{globals:map[string]int{},limits:limits,root:root,has_manifest:false,root_package:empty_pkg,packages:map[string]PackageInfo{},units:list.from_slice(units),edges:list.from_slice(edges),symbols:list.from_slice(symbols),references:list.from_slice(references),order:list.from_slice(names),active:list.from_slice(names),total_bytes:0,work:0,build_inputs:list.from_slice(inputs),external_modules:list.from_slice(ext_mods),native_artifacts:list.from_slice(nat_arts),checking:checking,diagnostics:diagnostics}
     # A validated empty source supplies the entry error location before the actual parse.
     let entry_name = path.basename(normalized)?
     let seed = parser.parse_extended("",entry_name)?
@@ -1089,5 +1111,6 @@ fn analyze_impl(entry string, limits Limits) Result<Graph> {
             if ast.kind(n.payload) == "Function" { walk(g,e,child,true)? }
         }
     }
+    if checking && list.len(diagnostics)>0 { return err(list.get(diagnostics,0)?) }
     return ok(g)
 }

@@ -694,12 +694,19 @@ public:
 #endif
 } // namespace
 
+#ifdef HUA_HAVE_CURL
+HttpBackend& curl_http_backend();
+#endif
 HttpBackend& default_http_backend() {
 #ifdef _WIN32
     static WinHttpBackend backend;
+#elif defined(HUA_HAVE_CURL)
+    return curl_http_backend();
 #else
     static UnsupportedHttpBackend backend;
 #endif
+#ifndef HUA_HAVE_CURL
     return backend;
+#endif
 }
 } // namespace hua

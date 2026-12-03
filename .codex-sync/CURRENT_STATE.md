@@ -1,5 +1,10 @@
 # 当前状态
 
+## 2026-12-03 P2 收口（Windows + Ubuntu Linux x86_64 全套验收通过，`huaBin/` 已同步）
+
+- **Windows**：8 项 CTest（CLI、LSP、诊断、VM、枚举、TCP/HTTP 含 9 路空闲长连接与阻塞线程池扩容）全过；自举 `check` 实测嵌套多错误聚合；候选 SDK 达成 `g1 == g2` 与 `C2 == C3`（`f329c965...`，`6,909,908` 字节）并已同步至 `huaBin/`（99 项清单校验及 SDK 回归全过）。
+- **Ubuntu Linux x86_64**：修复 `tcp_socket.cpp` `ENOTCONN` 与 `http_curl.cpp` `CURLOPT_PROXY ""` 两处 Linux 平台差异后，全套验证 `PASS`（8 项 CTest、Linux SDK 安装、`--release` ELF 与失败保旧、libcurl HTTPS/SSE、POSIX 流式子进程及跨平台运行 Windows 生成的 HUAB）。[验收记录](knowledge/bootstrap-performance/runs/2026-12-03-p2.md) · [检查点](checkpoints/2026-12-03-p2.md)
+
 ## 2026-12-02 P2 D007 首片
 
 CLI 与 LSP 共享检查诊断聚合。Windows 6 项 CTest、SDK CLI 与 LSP 以及原生发布冒烟回归通过。已同步 `huaBin/`，97 项清单全部匹配。[验收](knowledge/bootstrap-performance/runs/2026-12-02-p2-d007-diagnostics.md) · [检查点](checkpoints/2026-12-02-p2-d007.md)

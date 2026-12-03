@@ -1,5 +1,7 @@
 # Hua自举性能项目记忆索引
 
+- 2026-12-03 [P2 诊断、match、Result、TCP/HTTP 与 Linux 验证](runs/2026-12-03-p2.md)。
+
 - 2026-12-02 [P2 D007 诊断聚合](runs/2026-12-02-p2-d007-diagnostics.md)。
 
 - 2026-12-02 [P1 收口与 `huaBin/` 同步](runs/2026-12-02-p1-integrated.md)：深调用 `1024`（`HUA-D041`）、`map[int]int` `1.168×` / Buffer `1.010×` 达标，`fork_values` 实测无净收益已撤回，`huaBin/` 达成 `C2 == C3` 不动点（`c1275b1d...`）并通过 66 项寄存器差分与 97 项清单校验。

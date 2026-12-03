@@ -1,0 +1,19 @@
+import std.tcp as tcp
+import std.stream as stream
+import std.bytes as bytes
+
+fn main() {
+    let listener = unwrap(tcp.listen("127.0.0.1",0,8))
+    let port = unwrap(tcp.local_port(listener))
+    let client = unwrap(tcp.connect("127.0.0.1",port,1000))
+    let server = unwrap(tcp.accept(listener,1000,1000))
+    let writer = unwrap(tcp.writer(client))
+    let reader = unwrap(tcp.reader(server))
+    unwrap(stream.write_all(writer,bytes.from_text("hua")))
+    unwrap(stream.close_writer(writer))
+    print(unwrap(bytes.to_text(unwrap(stream.read_exact(reader,3)))))
+    print(is_none(unwrap(stream.read(reader,1))))
+    print(is_ok(tcp.close(server)),is_ok(tcp.close(client)))
+    print(is_ok(tcp.close_listener(listener)),is_err(tcp.local_port(listener)))
+    print(is_err(tcp.listen("invalid address",0,8)))
+}

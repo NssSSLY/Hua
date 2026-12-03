@@ -20,9 +20,9 @@ const BuiltinInfo& builtin_info(const std::string& name){
     if(auto c=core.find(name);c!=core.end())info.core=c->second;
     else if(numeric_spec(name))info.core=CoreBuiltin::numeric;
     info.standard=standard_function(name);
-    // Mirrors builtin_may_suspend(name, context) in tasks.cpp.
     info.always_suspends=(info.standard&&info.standard->callback)||name=="task_await"||name=="task_group_end"||(info.standard&&info.standard->module=="task"&&(info.standard->name=="timeout"||info.standard->name=="yield"||info.standard->name=="sleep"));
-    info.suspends_in_task=info.standard&&((info.standard->module=="gc"&&info.standard->name=="collect")||info.standard->module=="file"||info.standard->module=="fs"||info.standard->module=="io"||info.standard->module=="process");
+    info.suspends_in_task=info.standard&&(blocking_standard(*info.standard)||
+        (info.standard->module=="gc"&&info.standard->name=="collect"));
     return table.emplace(name,info).first->second;
 }
 Value invoke_builtin(const std::string& name,const std::vector<Value>& args,const SourceSpan& span,std::ostream& output,const std::vector<bool>& contextual,const std::string& result_type,RuntimeContext* context) {

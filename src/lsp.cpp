@@ -1425,7 +1425,7 @@ private:
 
         std::vector<std::pair<std::string, JsonOut>> fields = {
             {"range", lsp_range_json(range)},
-            {"severity", JsonOut::integer(1)},
+            {"severity", JsonOut::integer(err.is_warning() ? 2 : 1)},
             {"code", JsonOut::str(err.code())},
             {"source", JsonOut::str("hua")},
             {"message", JsonOut::str(msg)},
@@ -1496,9 +1496,9 @@ private:
                     if (d.path) loader.set_overlay(*d.path, d.text);
                 }
                 try {
-                    std::vector<Diagnostic> errors;
+                    std::vector<Diagnostic> errors, warnings;
                     if (const auto* linked = loader.load_for_check(*doc.path, errors)) {
-                        if (auto model = SemanticAnalyzer{}.analyze_for_check(*linked, errors, loader.externals())) {
+                        if (auto model = SemanticAnalyzer{}.analyze_for_check(*linked, errors, loader.externals(), &warnings)) {
                             std::string file_id = filename;
                             for (const auto* source : loader.sources()) {
                                 const auto* path = loader.file_path(source->filename());
@@ -1511,6 +1511,7 @@ private:
                         }
                     }
                     for (const auto& error : errors) add_diagnostic(error, &loader);
+                    for (const auto& warning : warnings) add_diagnostic(warning, &loader);
                 } catch (const std::exception& ex) {
                     diag_map[doc.uri].push_back(JsonOut::object({
                         {"range", lsp_range_json({{0, 0}, {0, 1}})},
@@ -1522,10 +1523,11 @@ private:
             } else {
                 try {
                     auto tree = Parser(doc.tokens).parse();
-                    std::vector<Diagnostic> errors;
-                    if (auto model = SemanticAnalyzer{}.analyze_for_check(*tree, errors))
+                    std::vector<Diagnostic> errors, warnings;
+                    if (auto model = SemanticAnalyzer{}.analyze_for_check(*tree, errors, {}, &warnings))
                         enrich_from_sema(*tree, *model, doc.source->filename(), doc.symbols);
                     for (const auto& error : errors) add_diagnostic(error);
+                    for (const auto& warning : warnings) add_diagnostic(warning);
                 } catch (const Diagnostic& error) {
                     add_diagnostic(error);
                 } catch (...) {

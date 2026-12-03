@@ -22,7 +22,8 @@ class SemanticAnalyzer {
 public:
     SemanticModel analyze(const Node& program, std::shared_ptr<ExternalRegistry> external = {});
     std::optional<SemanticModel> analyze_for_check(const Node& program, std::vector<Diagnostic>& errors,
-                                                   std::shared_ptr<ExternalRegistry> external = {});
+                                                   std::shared_ptr<ExternalRegistry> external = {},
+                                                   std::vector<Diagnostic>* warnings = nullptr);
 private:
     SemanticModel analyze_impl(const Node&, std::shared_ptr<ExternalRegistry>, std::vector<Diagnostic>*);
     struct Origin {
@@ -80,6 +81,20 @@ private:
     SemanticModel model_;
     std::vector<std::unordered_map<std::string, Symbol>> scopes_;
     const Node* current_function_{};
+    struct DiagnosticRecovery {
+        std::vector<Diagnostic>& errors;
+        std::unordered_set<const Node*> invalid_bindings;
+    };
+    DiagnosticRecovery* diagnostic_recovery_{};
+    struct ResultUses {
+        std::vector<const Node*> discarded, local_bindings;
+        std::unordered_set<const Node*> reads;
+    };
+    ResultUses* result_uses_{};
+    void bind_function_scope(const std::string& name, const Node& fn);
+    void recover_function_diagnostics(const std::string& name, const Node& fn,
+                                      const decltype(scopes_)& globals, std::vector<Diagnostic>& errors);
+    void recover_statement(const Node& node);
     Symbol& lookup(const std::string& name, const SourceSpan& span);
     void define(const std::string& name, Symbol symbol, const SourceSpan& span);
     void validate_type(const Node& node,bool allow_void=false);

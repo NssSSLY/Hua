@@ -23,6 +23,8 @@
 #include <windows.h>
 #include "release_inputs.hpp"
 #include "native_run.hpp"
+#elif defined(__linux__)
+#include "native_linux.hpp"
 #endif
 namespace {
 void usage(std::ostream& out) {
@@ -44,7 +46,7 @@ void write_diagnostic(const hua::Diagnostic& error, const hua::Source* origin, s
         out << error.render(*origin);
         return;
     }
-    out << "error[" << error.code() << "]: " << error.what() << '\n';
+    out << (error.is_warning() ? "warning[" : "error[") << error.code() << "]: " << error.what() << '\n';
     const auto& span = error.span();
     if (!span.file_id.empty()) out << " --> " << span.file_id << ':' << span.line << ':' << span.column << '\n';
     out << hua::render_source_trace(error.trace());
@@ -147,6 +149,8 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
         command.push_back(args[3]);
         if (args.size() == 6) command.push_back(args[5]);
         return cli(command, output);
+#elif defined(__linux__)
+        return hua::native_linux::build(args, output);
 #else
         std::cerr << "error[E0004]: release builds require the Windows x64 Hua SDK\n";
         return 2;
@@ -161,6 +165,8 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
                                  hua::native_run::utf8(program.image())}, receipt);
         if (status != 0) return status;
         return hua::native_run::execute(program.image(), args);
+#elif defined(__linux__)
+        return hua::native_linux::run(args);
 #else
         std::cerr << "error[E0004]: native runs require the Windows x64 Hua SDK\n";
         return 2;
@@ -193,9 +199,11 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
         }
         if(build&&args.size()==5&&std::filesystem::path(std::u8string(args[4].begin(),args[4].end())).extension()!=".huab")return usage_error();
         if (args[1] == "check") {
-            std::vector<hua::Diagnostic> errors;
+            std::vector<hua::Diagnostic> errors, warnings;
             if (const auto* tree = loader.load_for_check(path, errors))
-                hua::SemanticAnalyzer{}.analyze_for_check(*tree, errors, loader.externals());
+                hua::SemanticAnalyzer{}.analyze_for_check(*tree, errors, loader.externals(), &warnings);
+            for (const auto& warning : warnings)
+                write_diagnostic(warning, loader.source(warning.span().file_id), std::cerr);
             int status = 0;
             for (const auto& error : errors) {
                 write_diagnostic(error, loader.source(error.span().file_id), std::cerr);

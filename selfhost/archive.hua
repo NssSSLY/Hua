@@ -91,6 +91,7 @@ fn code(mut out Buffer, value bc.Code, sites []bc.Site, ids map[string]int) Resu
 }
 fn type_format(t string) int {
     if t=="" { return 6 }
+    if strings.contains(t,"std.tcp.") || strings.contains(t,"std.http.IncomingRequest") { return 34 }
     if strings.contains(t,"std.regex.") || strings.contains(t,"std.process.Child") { return 32 }
     if strings.contains(t,"std.stream.") || strings.contains(t,"std.http.") { return 31 }
     if strings.contains(t,"NativeHandle") { return 30 }
@@ -133,7 +134,11 @@ fn load_format(text string) int {
         return 6
     }
     if strings.starts_with(text,"$core$$std$heap$") { return 14 }
-    if strings.starts_with(text,"$core$$std$http$") { return 31 }
+    if strings.starts_with(text,"$core$$std$http$") {
+        let name=rules.cut(text,16,len(text))
+        if alg.contains(["read_request","request_method","request_target","request_header","request_body","respond","respond_keep_alive"],name) { return 34 }
+        return 31
+    }
     if strings.starts_with(text,"$core$$std$io$") {
         let name=rules.cut(text,14,len(text))
         if alg.contains(["write_err"],name) { return 18 }
@@ -177,6 +182,7 @@ fn load_format(text string) int {
     }
     if strings.starts_with(text,"$core$$std$random$") { return 13 }
     if strings.starts_with(text,"$core$$std$regex$") { return 32 }
+    if strings.starts_with(text,"$core$$std$result$") { return 34 }
     if strings.starts_with(text,"$core$$std$sets$") {
         let name=rules.cut(text,16,len(text))
         if alg.contains(["symmetric_difference"],name) { return 21 }
@@ -191,6 +197,7 @@ fn load_format(text string) int {
         if alg.contains(["last_index","count","repeat","split_n","fields","lines","trim_start","trim_end","trim_prefix","trim_suffix","pad_left","pad_right","replace_n","is_empty","parse_int","parse_float","format_int","format_float","format"],name) { return 9 }
         return 6
     }
+    if strings.starts_with(text,"$core$$std$tcp$") { return 34 }
     if strings.starts_with(text,"$core$$std$test$") { return 18 }
     if strings.starts_with(text,"$core$$std$time$") {
         let name=rules.cut(text,16,len(text))

@@ -144,6 +144,7 @@ struct Lower {
       types.emplace_back();
       for (const auto &p : n.children[1]->children)
         names.back()[p->text] = p->text;
+      if (n.children.size() == 4) lexical(*n.children[3]);
       lexical(*n.children[2]);
       names.pop_back();
       types.pop_back();

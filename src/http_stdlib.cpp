@@ -75,6 +75,8 @@ bool parse_options_map(const Value& arg, HttpOptions& opt, std::string& err, con
 Value invoke_http_standard(const StandardFunction& function, const std::vector<Value>& args,
                            const SourceSpan& span, RuntimeContext* context) {
     const auto& op = function.name;
+    if (op=="read_request" || op=="respond" || op=="respond_keep_alive" || op.starts_with("request_"))
+        return invoke_http_server_standard(function,args,span,context);
     std::string origin = "std.http." + op;
     if (op == "get") {
         auto* u = string_data(&args.at(0).data);

@@ -1,8 +1,37 @@
 """Large enum match dispatch: all leaves, wildcard, payloads and lexical cleanup."""
 from pathlib import Path
-import argparse,json,sys,time
-sys.path.insert(0,str(Path(__file__).resolve().parent/'tools'))
-from audit_bootstrap_phases import command,save,digest
+import argparse
+import hashlib
+import json
+import time
+
+from process_guard import run
+
+
+def save(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def command(root, out, label, args, limit):
+    target = out / "commands"
+    started = time.monotonic()
+    result = run([str(arg) for arg in args], cwd=root, capture_output=True, timeout=limit)
+    (target / (label + ".stdout")).write_bytes(result.stdout)
+    (target / (label + ".stderr")).write_bytes(result.stderr)
+    row = {
+        "command": [str(arg) for arg in args],
+        "working_directory": str(root),
+        "seconds": time.monotonic() - started,
+        "returncode": result.returncode,
+    }
+    save(target / (label + ".json"), row)
+    result.check_returncode()
+    return row, result.stdout, result.stderr
+
 
 def source():
     declarations=[];checks=[];expected=[]

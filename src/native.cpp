@@ -216,8 +216,12 @@ struct Emitter {
         if(t=="std.stream.Writer")return "hn::WriterTag";
         if(t=="std.http.Response")return "hn::HttpResponseTag";
         if(t=="std.http.StreamResponse")return "hn::HttpStreamTag";
+        if(t=="std.http.IncomingRequest")return "hn::HttpIncomingTag";
         if(t=="std.regex.Pattern")return "hn::RegexTag";
         if(t=="std.process.Child")return "hn::ProcessChildTag";
+        if(t=="std.tcp.Listener")return "hn::TcpListenerTag";
+        if(t=="std.tcp.Connection")return "hn::TcpConnectionTag";
+        if(t=="std.tcp.Acceptor")return "hn::TcpAcceptorTag";
         if(t=="std.error.Value")return "hn::ErrorTag";
         return nullptr;}
     // map types are spelled `map[K]V` in source and `map<K,V>` by the checker.
@@ -423,7 +427,8 @@ struct Emitter {
         constexpr std::string_view prefix="$std$alg$";
         return (name.starts_with(prefix)&&supported.contains(name.substr(prefix.size())))
             ||name=="$std$list$retain"||name=="$std$list$sort_by"||name=="$std$list$sort_by_key"
-            ||name=="$std$maps$update"||name=="$std$heap$push_by_key"||name=="$std$heap$pop_by_key";
+            ||name=="$std$maps$update"||name=="$std$heap$push_by_key"||name=="$std$heap$pop_by_key"
+            ||name=="$std$result$map_err"||name=="$std$result$unwrap_or_else";
     }
     std::set<const Node*> deferred_calls;
     void classify_closure_uses(const Node& n,const Node* parent,const Node* owner){
@@ -613,7 +618,7 @@ struct Emitter {
     }
     std::set<std::string> resource_functions;
     bool might_hold_file(const std::string& type,std::set<std::string> active={},bool unknown_functions=false){
-        if(type=="std.file.File"||type=="NativeHandle"||type=="std.stream.Reader"||type=="std.stream.Writer"||type=="std.http.StreamResponse"||type=="std.process.Child"||type=="@function"||type=="@dynamic"||type.starts_with("callable:"))return true;
+        if(type=="std.file.File"||type=="NativeHandle"||type=="std.stream.Reader"||type=="std.stream.Writer"||type=="std.http.StreamResponse"||type=="std.process.Child"||type=="std.tcp.Listener"||type=="std.tcp.Connection"||type=="@function"||type=="@dynamic"||type.starts_with("callable:"))return true;
         if(type.starts_with("fn:"))return unknown_functions||resource_functions.contains(type.substr(3));
         if(!active.insert(type).second)return false;
         if(type.ends_with('?'))return might_hold_file(type.substr(0,type.size()-1),active,unknown_functions);
@@ -1782,6 +1787,7 @@ struct Emitter {
         if(!given&&(name.starts_with("$std$deque$")||name.starts_with("$std$heap$")||name.starts_with("$std$sets$")||name.starts_with("$std$random$"))){
             if(auto typed=collection_call(n,name,s);!typed.empty())return typed;
         }
+        if (name == "$std$result$ignore" && count == 1) return "hn::result_ignore(" + a(0) + ")";
         if(has_typed_callback(name)&&!given){
             auto implementation=name.substr(5);
             implementation[implementation.find('$')]='_';
@@ -2157,19 +2163,24 @@ struct Emitter {
     }
     void match(const Node& n){
         const auto& t=ty(*n.children[0]);const bool enumeration=is_enum(t);
-        auto v=fresh("match");scopes.emplace_back();line("{auto&& "+v+"="+expr(*n.children[0])+";");
+        const bool guarded = std::any_of(n.children.begin() + 1, n.children.end(),
+                                         [](const auto& arm) { return arm->children.size() == 4; });
+        const auto end = guarded ? fresh("match_end") : "";
+        auto v=fresh("match");scopes.emplace_back();
+        line(std::string(guarded ? "{auto " : "{auto&& ") + v + "=" + expr(*n.children[0]) + ";");
         bool first=true,fallback=false;
         for(std::size_t i=1;i<n.children.size();++i){
             const auto& arm=*n.children[i];const auto& pattern=*arm.children[0];
             const bool any=pattern.kind==N::Name&&display_type(pattern.text)=="_";
             if(fallback)break; // arms after `_` are unreachable
-            if(any){line(first?"{":"else{");fallback=true;}
+            const bool condition = arm.children.size() == 4;
+            if(any){line(guarded||first?"{":"else{");fallback=!condition;}
             else{
                 auto c=m.constants.find(&pattern);if(c==m.constants.end())no(pattern,"match pattern");
                 std::string test;
                 if(enumeration){auto tag=hua::string_data(&c->second.data);if(!tag)no(pattern,"enum pattern");test=v+".tag=="+std::to_string(tag_of(t,*tag,pattern));}
                 else test=binary("==",v,t,scalar_literal(pattern),t,"bool",pattern,false);
-                line(std::string(first?"if(":"else if(")+test+"){");
+                line(std::string(guarded||first?"if(":"else if(")+test+"){");
             }
             first=false;scopes.emplace_back();
             if(enumeration&&!any){
@@ -2179,7 +2190,15 @@ struct Emitter {
                     if(j>=fields.size())no(p,"pattern arity");const auto pt=ty(p);auto cpp=fresh(p.text);
                     line("const "+ct(pt,p)+" "+cpp+"="+v+"."+mangle("f_",fields[j].first)+";");scopes.back()[p.text]=Local{cpp,pt};}
             }
-            block(*arm.children[2]);scopes.pop_back();line("}");
+            if (condition) line("if(" + expr(*arm.children[3]) + "){");
+            block(*arm.children[2]);
+            if (guarded) line("goto " + end + ";");
+            if (condition) line("}");
+            scopes.pop_back();line("}");
+        }
+        if (guarded) {
+            line("hn::fail(" + span(n.span) + ",\"invalid match discriminant\",\"E4001\");");
+            line(end + ":;");
         }
         line("}");scopes.pop_back();
     }

@@ -191,7 +191,7 @@ fn shape(payload Payload, arity int) bool {
         For=>{return arity == 3 || arity == 4}
         GenericType(x)=>{return x != "" && arity >= 1}
         BindingList=>{return true}
-        MatchArm=>{return arity == 3}
+        MatchArm=>{return arity == 3 || arity == 4}
         Unary(op)=>{return (op == "+" || op == "-" || op == "!" || op == "~" || op == "await" || op == "spawn") && arity == 1}
         SliceType=>{return arity == 1}
         MutableType=>{return arity == 1}

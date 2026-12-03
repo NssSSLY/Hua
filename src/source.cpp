@@ -81,7 +81,7 @@ Diagnostic::Diagnostic(std::string code, SourceSpan span, std::string message, s
     : std::runtime_error(std::move(message)), code_(std::move(code)), help_(std::move(help)), span_(std::move(span)) {}
 std::string Diagnostic::render(const Source& source) const {
     std::ostringstream out;
-    out << "error[" << code_ << "]: " << what() << '\n'
+    out << (is_warning() ? "warning[" : "error[") << code_ << "]: " << what() << '\n'
         << " --> " << span_.file_id << ':' << span_.line << ':' << span_.column << '\n';
     auto expected=source.span(span_.start_offset,span_.end_offset);
     if(span_.file_id!=source.filename()||span_.start_offset>source.text().size()||

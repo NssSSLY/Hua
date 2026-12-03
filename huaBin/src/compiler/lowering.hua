@@ -71,8 +71,12 @@ fn runtime_name(s State, target string) string {
     if target == "builtin:std.stream#Writer" { return "std.stream.Writer" }
     if target == "builtin:std.http#Response" { return "std.http.Response" }
     if target == "builtin:std.http#StreamResponse" { return "std.http.StreamResponse" }
+    if target == "builtin:std.http#IncomingRequest" { return "std.http.IncomingRequest" }
     if target == "builtin:std.regex#Pattern" { return "std.regex.Pattern" }
     if target == "builtin:std.process#Child" { return "std.process.Child" }
+    if target == "builtin:std.tcp#Listener" { return "std.tcp.Listener" }
+    if target == "builtin:std.tcp#Connection" { return "std.tcp.Connection" }
+    if target == "builtin:std.tcp#Acceptor" { return "std.tcp.Acceptor" }
     if target == "builtin:std.random#Rng" { return "std.random.Rng" }
     if target == "builtin:std.deque#Deque" { return "Deque" }
     if strings.starts_with(target,"builtin:type:") { return rules.cut(target,13,len(target)) }
@@ -326,7 +330,8 @@ pub fn shape(k string, count int) bool {
     if alg.contains(["Unary","Update","Member","FieldInit","ExpressionStatement","Propagate","Defer","SliceType","ArrayType","OptionalType","MutableType"],k) { return count == 1 }
     if alg.contains(["Binary","Assignment","Index","MapEntry","While","MultiBinding","MultiAssignment"],k) { return count == 2 }
     if k == "If" || k == "Range" { return count == 2 || count == 3 }
-    if k == "Slice" || k == "MatchArm" { return count == 3 }
+    if k == "Slice" { return count == 3 }
+    if k == "MatchArm" { return count == 3 || count == 4 }
     if k == "Parameter" { return count == 0 || count == 1 }
     if k == "Let" || k == "Var" || k == "Field" { return count == 1 || count == 2 }
     if k == "For" { return count == 3 || count == 4 }

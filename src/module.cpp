@@ -657,9 +657,20 @@ ModuleLoader::Module& ModuleLoader::standard(const std::string& name,const Sourc
     for(const auto& f:standard_functions())if(name=="std."+f.module){text+="pub fn "+f.name+"(";for(std::size_t i=0;i<f.parameters.size();++i){if(i)text+=",";text+="a"+std::to_string(i);if(!f.parameters[i].empty())text+=" "+source_type(f.parameters[i]);}text+=") "+source_type(f.result)+" {}\n";owned->globals.emplace(f.name,"$core$"+standard_name(f));}
     if(name=="std.file"){text+="pub struct File {}\npub struct IOFailure {}\n";owned->globals.emplace("File","std.file.File");owned->globals.emplace("IOFailure","std.file.IOFailure");}
     if(name=="std.stream"){text+="pub struct Reader {}\npub struct Writer {}\n";owned->globals.emplace("Reader","std.stream.Reader");owned->globals.emplace("Writer","std.stream.Writer");}
-    if(name=="std.http"){text+="pub struct Response {}\npub struct StreamResponse {}\n";owned->globals.emplace("Response","std.http.Response");owned->globals.emplace("StreamResponse","std.http.StreamResponse");}
+    if(name=="std.http"){
+        text+="pub struct Response {}\npub struct StreamResponse {}\npub struct IncomingRequest {}\n";
+        owned->globals.emplace("Response","std.http.Response");
+        owned->globals.emplace("StreamResponse","std.http.StreamResponse");
+        owned->globals.emplace("IncomingRequest","std.http.IncomingRequest");
+    }
     if(name=="std.regex"){text+="pub struct Pattern {}\n";owned->globals.emplace("Pattern","std.regex.Pattern");}
     if(name=="std.process"){text+="pub struct Child {}\n";owned->globals.emplace("Child","std.process.Child");}
+    if(name=="std.tcp"){
+        text+="pub struct Listener {}\npub struct Connection {}\npub struct Acceptor {}\n";
+        owned->globals.emplace("Acceptor","std.tcp.Acceptor");
+        owned->globals.emplace("Listener","std.tcp.Listener");
+        owned->globals.emplace("Connection","std.tcp.Connection");
+    }
     if(name=="std.random"){text+="pub struct Rng {}\n";owned->globals.emplace("Rng","std.random.Rng");}
     if(name=="std.error"){text+="pub struct Value {}\n";owned->globals.emplace("Value","std.error.Value");}
     if(name=="std.json"){text+="pub struct Value {}\n";owned->globals.emplace("Value","Json");}
@@ -690,7 +701,7 @@ NodePtr ModuleLoader::link(Module& module) {
         if(name.empty())return std::string{};
         for(auto i=local_types.rbegin();i!=local_types.rend();++i)if(i->contains(name))return name;
         if(auto linked=imported(name,span,true);!linked.empty())return linked;
-        static const std::unordered_set<std::string> primitives={"int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Result","Json","Bytes","Buffer","Task","NativeHandle","std.error.Value","std.stream.Reader","std.stream.Writer","std.http.Response","std.http.StreamResponse","std.regex.Pattern","std.process.Child"};
+        static const std::unordered_set<std::string> primitives={"int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Result","Json","Bytes","Buffer","Task","NativeHandle","std.error.Value","std.stream.Reader","std.stream.Writer","std.http.Response","std.http.StreamResponse","std.http.IncomingRequest","std.regex.Pattern","std.process.Child","std.tcp.Listener","std.tcp.Connection","std.tcp.Acceptor"};
         if(primitives.contains(name))return name;
         if(auto found=module.globals.find(name);found!=module.globals.end())return found->second;
         return module.prefix+name;
@@ -704,7 +715,7 @@ NodePtr ModuleLoader::link(Module& module) {
             if(auto found=module.globals.find(path);found!=module.globals.end())return std::make_unique<Node>(N::Name,n.span,found->second);
         }
         auto out=std::make_unique<Node>(n.kind,n.span,n.text);
-        if(n.kind==N::MatchArm){out->add(rewrite(*n.children[0],false));out->add(rewrite(*n.children[1],false));locals.emplace_back();for(const auto& p:n.children[1]->children)locals.back().insert(p->text);out->add(rewrite(*n.children[2],false));locals.pop_back();return out;}
+        if(n.kind==N::MatchArm){out->add(rewrite(*n.children[0],false));out->add(rewrite(*n.children[1],false));locals.emplace_back();for(const auto& p:n.children[1]->children)locals.back().insert(p->text);out->add(rewrite(*n.children[2],false));if(n.children.size()==4)out->add(rewrite(*n.children[3],false));locals.pop_back();return out;}
         if(n.kind==N::Name) {
             if(n.text.find('.')!=std::string::npos){auto linked=imported(n.text,n.span,false);if(!linked.empty()){out->text=linked;return out;}}
             if(!local(n.text)) {

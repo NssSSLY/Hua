@@ -168,9 +168,12 @@ public:
     LimitReaderBackend(std::shared_ptr<StreamReaderData> inner, std::size_t max_bytes)
         : inner_(std::move(inner)), remaining_(max_bytes) {}
     StreamReadResult read(std::size_t max_bytes, RuntimeContext* context) override {
+        return read_until(max_bytes, context, StreamDeadline::max());
+    }
+    StreamReadResult read_until(std::size_t max_bytes, RuntimeContext* context, StreamDeadline deadline) override {
         if (!inner_ || remaining_ == 0) return {std::nullopt, std::nullopt};
         std::size_t want = std::min(max_bytes, remaining_);
-        auto r = inner_->read(want, context);
+        auto r = inner_->read_until(want, context, deadline);
         if (r.error) return r;
         if (!r.chunk) return {std::nullopt, std::nullopt};
         if (r.chunk->size() > remaining_) r.chunk->resize(remaining_);
@@ -192,15 +195,33 @@ StreamReaderData::~StreamReaderData() {
     }
 }
 StreamReadResult StreamReaderData::read(std::size_t max_bytes, RuntimeContext* context) {
+    return read_until(max_bytes, context, StreamDeadline::max());
+}
+StreamReadResult StreamReaderData::read_until(std::size_t max_bytes, RuntimeContext* context, StreamDeadline deadline) {
     std::shared_ptr<StreamReaderBackend> b;
     {
         std::lock_guard<std::mutex> lock(mutex);
         if (state == 2) return {std::nullopt, StreamError{"io", "closed", "reader is closed", "", {}}};
         if (state == 3) return {std::nullopt, StreamError{"io", "poisoned", "reader is poisoned", "", {}}};
+        if (replay_offset_ < replay_.size()) {
+            const auto count=std::min(max_bytes,replay_.size()-replay_offset_);
+            auto bytes=replay_.substr(replay_offset_,count);
+            replay_offset_+=count;
+            if (replay_offset_==replay_.size()) { replay_.clear(); replay_offset_=0; }
+            return {std::move(bytes),std::nullopt};
+        }
         b = backend;
     }
     if (!b) return {std::nullopt, StreamError{"io", "closed", "reader is closed", "", {}}};
-    return b->read(max_bytes, context);
+    return deadline == StreamDeadline::max() ? b->read(max_bytes, context) : b->read_until(max_bytes, context, deadline);
+}
+void StreamReaderData::put_back(std::string_view bytes) {
+    if (bytes.empty()) return;
+    std::lock_guard lock(mutex);
+    if (state != 1) return;
+    replay_.erase(0,replay_offset_);
+    replay_.insert(0,bytes);
+    replay_offset_=0;
 }
 std::optional<StreamError> StreamReaderData::close() {
     std::shared_ptr<StreamReaderBackend> b;
@@ -210,6 +231,8 @@ std::optional<StreamError> StreamReaderData::close() {
         if (state == 3) return StreamError{"io", "poisoned", "reader is poisoned", "", {}};
         b = std::move(backend);
         state = 2;
+        replay_.clear();
+        replay_offset_=0;
     }
     if (!b) return std::nullopt;
     auto err = b->close();
