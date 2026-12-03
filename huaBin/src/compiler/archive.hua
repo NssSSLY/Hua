@@ -91,6 +91,7 @@ fn code(mut out Buffer, value bc.Code, sites []bc.Site, ids map[string]int) Resu
 }
 fn type_format(t string) int {
     if t=="" { return 6 }
+    if strings.contains(t,"std.regex.Match") { return 36 }
     if strings.contains(t,"std.tcp.") || strings.contains(t,"std.http.IncomingRequest") { return 34 }
     if strings.contains(t,"std.regex.") || strings.contains(t,"std.process.Child") { return 32 }
     if strings.contains(t,"std.stream.") || strings.contains(t,"std.http.") { return 31 }
@@ -181,7 +182,11 @@ fn load_format(text string) int {
         return 28
     }
     if strings.starts_with(text,"$core$$std$random$") { return 13 }
-    if strings.starts_with(text,"$core$$std$regex$") { return 32 }
+    if strings.starts_with(text,"$core$$std$regex$") {
+        let name=rules.cut(text,17,len(text))
+        if alg.contains(["compile_with","escape","group_names","captures","captures_all","match_group","match_name","match_span","match_len","replace","replace_expand","replace_all_expand"],name) { return 36 }
+        return 32
+    }
     if strings.starts_with(text,"$core$$std$result$") { return 34 }
     if strings.starts_with(text,"$core$$std$sets$") {
         let name=rules.cut(text,16,len(text))

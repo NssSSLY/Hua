@@ -73,6 +73,7 @@ fn runtime_name(s State, target string) string {
     if target == "builtin:std.http#StreamResponse" { return "std.http.StreamResponse" }
     if target == "builtin:std.http#IncomingRequest" { return "std.http.IncomingRequest" }
     if target == "builtin:std.regex#Pattern" { return "std.regex.Pattern" }
+    if target == "builtin:std.regex#Match" { return "std.regex.Match" }
     if target == "builtin:std.process#Child" { return "std.process.Child" }
     if target == "builtin:std.tcp#Listener" { return "std.tcp.Listener" }
     if target == "builtin:std.tcp#Connection" { return "std.tcp.Connection" }

@@ -88,6 +88,7 @@ fn cpp_type(e Emitter, n lower.Node, t string) Result<string> {
     if t=="std.http.StreamResponse" { return ok("hn::Opaque<hn::HttpStreamTag>") }
     if t=="std.http.IncomingRequest" { return ok("hn::Opaque<hn::HttpIncomingTag>") }
     if t=="std.regex.Pattern" { return ok("hn::Opaque<hn::RegexTag>") }
+    if t=="std.regex.Match" { return ok("hn::Opaque<hn::RegexMatchTag>") }
     if t=="std.process.Child" { return ok("hn::Opaque<hn::ProcessChildTag>") }
     if t=="std.tcp.Listener" { return ok("hn::Opaque<hn::TcpListenerTag>") }
     if t=="std.tcp.Connection" { return ok("hn::Opaque<hn::TcpConnectionTag>") }
@@ -422,7 +423,7 @@ fn bridged(name string) bool {
     if module=="path" { return alg.contains(["join","normalize","basename","dirname","ext","relative"],func) }
     if module=="process" { return alg.contains(["run","run_with","start","stdin","stdout","stderr","wait","kill"],func) }
     if module=="random" { return alg.contains(["new","int","float","bool","bytes","shuffle","choice","sample"],func) }
-    if module=="regex" { return alg.contains(["compile","is_match","find","find_all","replace_all","split"],func) }
+    if module=="regex" { return alg.contains(["compile","is_match","find","find_all","replace_all","split","compile_with","escape","group_names","captures","captures_all","match_group","match_name","match_span","match_len","replace","replace_expand","replace_all_expand"],func) }
     if module=="sets" { return alg.contains(["from_slice","union","intersection","difference","is_subset","is_disjoint","symmetric_difference"],func) }
     if module=="simd" { return alg.contains(["backend","add","sub","mul"],func) }
     if module=="stream" { return alg.contains(["from_bytes","from_file","to_buffer","to_file","limit","read","read_exact","read_all","write","write_all","flush","close_reader","close_writer","copy"],func) }

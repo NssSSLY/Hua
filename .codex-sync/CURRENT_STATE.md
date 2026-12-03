@@ -1,5 +1,10 @@
 # 当前状态
 
+## 2026-12-03 步骤 1.2 `std.regex` PikeVM 与 `Match` 深化验收（`HUA-D044`，`since 36 / HUAB 36`，`huaBin/` 已同步）
+
+- **引擎升级与 12 项新增函数**（`std.regex` 6 → 18 项，新增不可变值类型 `std.regex.Match`）：严格线性时间 PikeVM，支持 `(?<name>...)`/`(?P<name>...)` 命名捕获、`(?:...)`、标志位 `i`/`m`/`s` 与内联标志、非贪婪量词 `*?`/`+?`/`??`/`{m,n}?`、`\b`/`\B`；新增 `compile_with`、`escape`、`group_names`、`captures`/`captures_all`、`match_group`/`match_name`/`match_span`/`match_len`、`replace`/`replace_expand`/`replace_all_expand`（保留原 `replace_all` 字面替换向后兼容）。
+- **验收与 `huaBin/` 同步**：`tests/regex_step1_2_tests.py` 与 `tests/strings_step1_1_tests.py` 五路径（AST、Register VM、Host HUAB 36/35、Selfhost HUAB 36/35、Native `--release`）全过；重建 PCH、原生 `hua-generator.exe`（`632c327a...`）与 `hua-archive.exe`（`d22ba973...`），达成 `seed == native C2`（`20801776...`，`36.69 s`）；同步 22 文件至 `huaBin/`（103 项清单哈希通过），CTest `register_vm` 与 `stdlib_contract` 全过。[验收记录](knowledge/bootstrap-performance/runs/2026-12-03-step1-2-regex.md)
+
 ## 2026-12-03 步骤 1.1 `std.strings` 深化验收（`HUA-D044`，`since 35 / HUAB 35`，`huaBin/` 已同步）
 
 - **16 项新增函数**（`std.strings` 44 → 60 项）：`cut`/`cut_last`、`strip_prefix`/`strip_suffix`、`rsplit`/`rsplit_n`、`splitlines`、`trim_chars`/`trim_start_chars`/`trim_end_chars`、`is_blank`/`is_ascii`/`is_ascii_digit`/`is_ascii_alpha`/`is_ascii_alnum`、`reverse_runes`。

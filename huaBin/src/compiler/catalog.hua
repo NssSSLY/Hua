@@ -27,7 +27,7 @@ pub fn exports(module string) []string {
     if module == "std.path" { return ["join", "normalize", "basename", "dirname", "ext", "relative"] }
     if module == "std.process" { return ["Child", "run", "run_with", "start", "stdin", "stdout", "stderr", "wait", "kill"] }
     if module == "std.random" { return ["Rng", "new", "int", "float", "bool", "bytes", "shuffle", "choice", "sample"] }
-    if module == "std.regex" { return ["Pattern", "compile", "is_match", "find", "find_all", "replace_all", "split"] }
+    if module == "std.regex" { return ["Pattern", "Match", "compile", "is_match", "find", "find_all", "replace_all", "split", "compile_with", "escape", "group_names", "captures", "captures_all", "match_group", "match_name", "match_span", "match_len", "replace", "replace_expand", "replace_all_expand"] }
     if module == "std.result" { return ["ignore", "map_err", "unwrap_or_else"] }
     if module == "std.sets" { return ["from_slice", "union", "intersection", "difference", "is_subset", "is_disjoint", "symmetric_difference"] }
     if module == "std.simd" { return ["backend", "add", "sub", "mul"] }
@@ -41,4 +41,4 @@ pub fn exports(module string) []string {
     var empty []string = []
     return empty
 }
-pub fn type_export(module string, name string) bool { return (module == "std.deque" && name == "Deque") || (module == "std.error" && name == "Value") || (module == "std.file" && (name == "File" || name == "IOFailure")) || (module == "std.http" && (name == "Response" || name == "StreamResponse" || name == "IncomingRequest")) || (module == "std.json" && name == "Value") || (module == "std.process" && name == "Child") || (module == "std.random" && name == "Rng") || (module == "std.regex" && name == "Pattern") || (module == "std.stream" && (name == "Reader" || name == "Writer")) || (module == "std.tcp" && (name == "Acceptor" || name == "Connection" || name == "Listener")) }
+pub fn type_export(module string, name string) bool { return (module == "std.deque" && name == "Deque") || (module == "std.error" && name == "Value") || (module == "std.file" && (name == "File" || name == "IOFailure")) || (module == "std.http" && (name == "Response" || name == "StreamResponse" || name == "IncomingRequest")) || (module == "std.json" && name == "Value") || (module == "std.process" && name == "Child") || (module == "std.random" && name == "Rng") || (module == "std.regex" && (name == "Pattern" || name == "Match")) || (module == "std.stream" && (name == "Reader" || name == "Writer")) || (module == "std.tcp" && (name == "Acceptor" || name == "Connection" || name == "Listener")) }

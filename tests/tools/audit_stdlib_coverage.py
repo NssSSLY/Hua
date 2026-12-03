@@ -323,6 +323,7 @@ def native_cpp_supports_type(t: str) -> bool:
         "std.http.StreamResponse",
         "std.http.IncomingRequest",
         "std.regex.Pattern",
+        "std.regex.Match",
         "std.process.Child",
         "std.tcp.Listener",
         "std.tcp.Connection",

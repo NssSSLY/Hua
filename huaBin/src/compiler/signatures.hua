@@ -408,6 +408,18 @@ pub fn signature(target string) Signature? {
         if name == "find_all" { return Signature{parameters:["std.regex.Pattern","string","int"],result:"[]string",mutates:false,writable:false} }
         if name == "replace_all" { return Signature{parameters:["std.regex.Pattern","string","string"],result:"string",mutates:false,writable:false} }
         if name == "split" { return Signature{parameters:["std.regex.Pattern","string","int"],result:"[]string",mutates:false,writable:false} }
+        if name == "compile_with" { return Signature{parameters:["string","string"],result:"Result<std.regex.Pattern,std.error.Value>",mutates:false,writable:false} }
+        if name == "escape" { return Signature{parameters:["string"],result:"string",mutates:false,writable:false} }
+        if name == "group_names" { return Signature{parameters:["std.regex.Pattern"],result:"[]string",mutates:false,writable:false} }
+        if name == "captures" { return Signature{parameters:["std.regex.Pattern","string"],result:"std.regex.Match?",mutates:false,writable:false} }
+        if name == "captures_all" { return Signature{parameters:["std.regex.Pattern","string","int"],result:"[]std.regex.Match",mutates:false,writable:false} }
+        if name == "match_group" { return Signature{parameters:["std.regex.Match","int"],result:"string?",mutates:false,writable:false} }
+        if name == "match_name" { return Signature{parameters:["std.regex.Match","string"],result:"string?",mutates:false,writable:false} }
+        if name == "match_span" { return Signature{parameters:["std.regex.Match","int"],result:"multi<int,int,bool>",mutates:false,writable:false} }
+        if name == "match_len" { return Signature{parameters:["std.regex.Match"],result:"int",mutates:false,writable:false} }
+        if name == "replace" { return Signature{parameters:["std.regex.Pattern","string","string"],result:"string",mutates:false,writable:false} }
+        if name == "replace_expand" { return Signature{parameters:["std.regex.Pattern","string","string"],result:"string",mutates:false,writable:false} }
+        if name == "replace_all_expand" { return Signature{parameters:["std.regex.Pattern","string","string"],result:"string",mutates:false,writable:false} }
         return nil
     }
     if module == "builtin:std.result" {
