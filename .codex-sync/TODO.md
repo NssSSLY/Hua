@@ -6,7 +6,8 @@ Step 0–3 已合入 `main@8d21ef9`。根据[现状评估与下一步方向](kno
 1. **P0（HUA-D040）已验收**。计步、整数边界与循环回退已核对，旧 .huac 入口保持移除，发布缓存默认旁路。[验证记录](knowledge/bootstrap-performance/runs/2026-12-02-d040-follow-up-p1.md)
 2. **P1（HUA-D041 已验收 / HUA-D028 阶段收口并同步 `huaBin/`）**。深调用上限 `1024`（三路径验收）、`map[int]int`（`1.168×`）与 Buffer 写+拆分（`1.010×`）已达标；C04/AST/types 降步与 `MapEntries::copy_values` 已同步至 `huaBin/` 并达成 `C2 == C3` 不动点（`c1275b1d...`），无净收益的 `fork_values` 已撤回。后续若继续压缩自举 7.6× 墙钟差距，需转向 VM 执行层/JIT 覆盖真实热点代码（结构体字段、字符串、`Result`/`?`、方法调用）。[验收记录](knowledge/bootstrap-performance/runs/2026-12-02-p1-integrated.md)
 3. **P2 已验收收口（Windows + Ubuntu Linux x86_64，`huaBin/` 已同步）**。D007 宿主与自举多错误诊断、D018 match 守卫、D006 Result 首批接口与提示、D012/D022 TCP/HTTP 服务端与阻塞池动态扩容、D042 Ubuntu Linux x86_64（8 项 CTest、Linux SDK、ELF `--release`、libcurl HTTPS/SSE、POSIX 流式子进程与跨平台 HUAB）全部通过；Windows 候选 SDK 达成 `C2 == C3`（`f329c965...`）并已同步至 `huaBin/`（99 项清单通过）。[验收记录](knowledge/bootstrap-performance/runs/2026-12-03-p2.md)
-4. **P3 已验收收口（P3-A 至 P3-E，`huaBin/` 已同步）**：Wasmtime 可选构建（`HUA-D013`）、`hua run --profile-cpu` + `hua debug` DAP（`HUA-D043`）、Linux 便携 SDK 打包脚本（`HUA-D042`）、`hua.lock` + `hua pkg lock/check`（`HUA-D032`）与纯 C11 嵌入 API `include/hua/embed.h`（`HUA-D014`）全部落地并通过验证。[验收记录](knowledge/bootstrap-performance/runs/2026-12-03-p3.md)
+4. **P3 已验收收口并推送（`main@687320b`，Windows + Ubuntu Linux 双端实测全过）**：Wasmtime 可选构建（`HUA-D013`）、`hua run --profile-cpu` + `hua debug` DAP（`HUA-D043`）、Linux 便携 SDK 打包与一键安装（`HUA-D042`）、`hua.lock` + `hua pkg lock/check`（`HUA-D032`）、纯 C11 嵌入 API `include/hua/embed.h`（`HUA-D014`）及 `TCP_NODELAY`/`MethodJit` 子调用修复全部双端验收通过。[验收记录](knowledge/bootstrap-performance/runs/2026-12-03-p3.md)
+5. **下一主线（2026-12-03 用户立项，待逐批确认实施顺序）**：标准库应用向深化（`HUA-D044`：`strings`/正则/I/O/JSON）、网络库扩展（`HUA-D012`）、数据库驱动与统一 SQL 接口（`HUA-D022`）、C/C++ 与 Python 外部库引用工作流（`HUA-D045`/`HUA-D020`/`HUA-D019`）。
 
 ## 2026-12-01 性能续项
 
