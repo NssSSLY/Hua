@@ -17,9 +17,9 @@
       "source": "scripts/hua-build.ps1"
     },
     "bin/hua.exe": {
-      "bytes": 7310848,
+      "bytes": 7465472,
       "role": "host",
-      "sha256": "7c4c41ccd26e8786ae9c612b38cd09ab2091e298268d8b0de8aeefbe93af8a57",
+      "sha256": "b3d9e48cf3d06e66823a333e4441f92797f9f135c4e090e8d3cd6211e16b42eb",
       "source": "tests/artifacts/p2-sdk-20261203-50502fbc/kit-input/hua.exe"
     },
     "bin/wasmtime.dll": {
@@ -107,9 +107,9 @@
       "source": "include/hua/enum_value.hpp"
     },
     "include/hua/execution.hpp": {
-      "bytes": 2835,
+      "bytes": 2948,
       "role": "runtime_header",
-      "sha256": "80961ca135da4d05117a539c1fd0164830ee214d627bf004eaa67e082d9367f4",
+      "sha256": "2514495b351feac00e8f4b09dea7938a38142292e88a619e7e31ad8c3eeabe50",
       "source": "include/hua/execution.hpp"
     },
     "include/hua/external.hpp": {
@@ -425,9 +425,9 @@
       "source": "tests/artifacts/p2-sdk-20261203-50502fbc/kit-input/libhua_frontend.a"
     },
     "lib/windows-x86_64/libhua_semantics.a": {
-      "bytes": 14486552,
+      "bytes": 14998966,
       "role": "target_runtime",
-      "sha256": "e54c1e5f73a36debe63526f359bc5c6c5fa71a4cf817136434162d3077c848fa",
+      "sha256": "1791fc53afaf68bdce47c0ae1896b11b133e095c8249bc9694389d0b4bb0c629",
       "source": "tests/artifacts/p2-sdk-20261203-50502fbc/kit-input/libhua_semantics.a"
     },
     "licenses/Hua.txt": {
@@ -603,6 +603,30 @@
       "role": "toolchain_inventory",
       "sha256": "6bd66c4e8f536772d5e61406211bfa0fb30c7ef64f31e1579adbaad961e2c4fb",
       "source": "toolchain/windows-x86_64/bin/clang++.exe"
+    },
+    "include/hua/embed.h": {
+      "role": "runtime_header",
+      "source": "include/hua/embed.h",
+      "bytes": 1161,
+      "sha256": "b504b36604f05fd76d4651f968144f586bfd0590f7d7cc6e458e280e56176b67"
+    },
+    "include/hua/profiler.hpp": {
+      "role": "runtime_header",
+      "source": "include/hua/profiler.hpp",
+      "bytes": 3487,
+      "sha256": "54d821b5770170146ba1416bb6c58fc62b9484cbe6be7c1f30b3aac89a5bb9fe"
+    },
+    "include/hua/dap.hpp": {
+      "role": "runtime_header",
+      "source": "include/hua/dap.hpp",
+      "bytes": 108,
+      "sha256": "2733c0cd197e46a0b6a5d01ec2a81db6714d9092338e7f7cf9a57a32c449f71f"
+    },
+    "include/hua/pkg_lock.hpp": {
+      "role": "runtime_header",
+      "source": "include/hua/pkg_lock.hpp",
+      "bytes": 378,
+      "sha256": "61a788ee72414219c3ebecd2af520349d2a46480ec4af0d3dfe53eee30f6be2b"
     }
   },
   "host_runtime_dependencies": [

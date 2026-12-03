@@ -1,5 +1,16 @@
 # 当前状态
 
+## 2026-12-03 P3 全套落地与验收（P3-A 至 P3-E + Linux 实测修复，`huaBin/` 已同步）
+
+基于 `main@b0ea13b` 完成 Linux 实测两项修复与 P3 全部 5 项模块（尚未提交/推送 Git）：
+- **Linux 实测修复**：`src/tcp_socket.cpp` 启用 `TCP_NODELAY`（消除 40 ms Delayed ACK）；`src/register_vm.cpp` 修复 `$std$time$monotonic_ns` 并新增 `R::Call` 子调用级 `MethodJit`，`fib(32)` 计时循环由 `93.81 ms` 降至 **`11.93 ms`（`7.86×`）**。
+- **P3-A（`HUA-D013`）**：`CMakeLists.txt` + `src/external.cpp` + `src/native_linux.cpp` 实现 `HUA_ENABLE_WASMTIME=OFF` 可选构建，无 `wasmtime.dll` 独立构建验收通过。
+- **P3-B（`HUA-D043`）**：落地 `hua run --profile-cpu`（`include/hua/profiler.hpp`）与 `hua debug`（`src/dap.cpp` stdio DAP 服务），`p3_profile_debug_tests.py` 全过。
+- **P3-C（`HUA-D042`）**：新增 `scripts/package-linux-sdk.sh`（Linux 便携 SDK tarball + SHA-256 manifest + `install.sh`）。
+- **P3-D（`HUA-D032`）**：新增 `hua.lock`（`hua.lock.v1`）与 `hua pkg lock/check`（`src/pkg_lock.cpp`），`p3_pkg_lock_tests.py` 全过。
+- **P3-E（`HUA-D014`）**：新增纯 C11 嵌入 API `include/hua/embed.h` + `src/embed.cpp`，`tests/embed_c_tests.c` 在 `clang -std=c11 -Wall -Wextra -Werror` 下通过。
+- 8 项核心 CTest 全过，`huaBin/` 已同步（103 项清单哈希通过）。[验收记录](knowledge/bootstrap-performance/runs/2026-12-03-p3.md)
+
 ## 2026-12-03 P2 收口（Windows + Ubuntu Linux x86_64 全套验收通过，`huaBin/` 已同步）
 
 - **Windows**：8 项 CTest（CLI、LSP、诊断、VM、枚举、TCP/HTTP 含 9 路空闲长连接与阻塞线程池扩容）全过；自举 `check` 实测嵌套多错误聚合；候选 SDK 达成 `g1 == g2` 与 `C2 == C3`（`f329c965...`，`6,909,908` 字节）并已同步至 `huaBin/`（99 项清单校验及 SDK 回归全过）。

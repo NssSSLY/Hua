@@ -1883,7 +1883,7 @@ std::optional<MethodModuleIR> lower_register_graph_to_method_ir(const RegCode& r
                     if (i.x == Kind::Any && i.a < c.values) v_discard_ok[i.a] = true;
                     break;
                 }
-                if (b.name == "std.time.monotonic_ns" && i.c == 0 && i.x == Kind::Int) {
+                if ((b.name == "$std$time$monotonic_ns" || b.name == "std.time.monotonic_ns") && i.c == 0 && i.x == Kind::Int) {
                     mi.op = MethodOp::MonotonicNs;
                     mi.has_result = true;
                     break;
@@ -2255,6 +2255,58 @@ std::int64_t VirtualMachine::run_registers(const RegisterCode& c, RegisterValue*
                     nextv = extra_values.data();
                 }
                 if(c.scalar_calls[i.t]&&!observer_)[[likely]]{
+                    static const bool method_jit_disabled=[]{const char* v=std::getenv("HUA_NO_METHOD_JIT");return v&&*v&&*v!='0';}();
+                    if (!method_jit_disabled && (!context_ || !context_->cancellation) &&
+                        !callee.callees.empty() && i.c <= 6 &&
+                        (callee.result == Kind::Void || callee.result == Kind::Int || callee.result == Kind::Bool)) {
+                        if (!callee.method_jit_attempted) {
+                            callee.method_jit_attempted = true;
+                            if (auto ir = lower_register_graph_to_method_ir(callee, 0)) {
+                                if (auto compiled = compile_method_module(*ir)) {
+                                    callee.method_jit = load_method_image(*compiled);
+                                }
+                            }
+                        }
+                        bool stack_ready = true;
+#ifdef _WIN32
+                        const auto headroom = call_limit > user_calls ? call_limit - user_calls : 0;
+                        stack_ready = native_stack_available() > 128 * 1024 + std::uint64_t{headroom} * 2112;
+#endif
+                        if (callee.method_jit && callee.method_jit->valid() && stack_ready) {
+                            std::int64_t arg_buf[6]{};
+                            for (std::size_t k = 0; k < i.c; ++k) arg_buf[k] = r[i.b + k].i;
+                            if (method_trace_.size() < call_limit) method_trace_.resize(call_limit);
+                            MethodVmCtx mctx{};
+                            mctx.args = arg_buf;
+                            mctx.step_limit = static_cast<std::int64_t>(step_limit > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max())
+                                                                         ? std::numeric_limits<std::int64_t>::max() : step_limit);
+                            mctx.steps_used = static_cast<std::int64_t>(steps_);
+                            mctx.call_depth = static_cast<std::uint64_t>(user_calls + 1);
+                            mctx.call_limit = static_cast<std::uint64_t>(call_limit);
+                            mctx.peak_calls = static_cast<std::uint64_t>(user_calls + 1);
+                            mctx.trace_cap = call_limit;
+                            mctx.trace_pcs = method_trace_.data();
+                            mctx.output = &output_;
+                            const std::int32_t rc = callee.method_jit->execute(mctx);
+                            const std::size_t ran_steps = static_cast<std::size_t>(mctx.steps_used) - steps_;
+                            steps_ = static_cast<std::size_t>(mctx.steps_used);
+                            pending_metric_steps_ += ran_steps;
+                            if (context_ && context_->execution_metrics) {
+                                auto& metrics = *context_->execution_metrics;
+                                ++metrics.method_jit_entries;
+                                metrics.method_jit_steps += ran_steps;
+                                metrics.call(static_cast<unsigned>(mctx.peak_calls));
+                            }
+                            if (rc != 0) {
+                                flush_metrics();
+                                auto diag = callee.method_jit->build_trap_diagnostic(mctx, call.span);
+                                if (mctx.trap_code == 3) throw Untraced{std::move(diag)};
+                                throw diag;
+                            }
+                            if (i.x != Kind::Any && i.x != Kind::Void) r[i.a].i = mctx.result_out;
+                            break;
+                        }
+                    }
                     for(std::size_t k=0;k<i.c;++k)next[k]=r[i.b+k];
                     const auto raw=run_registers(callee,next,nextv,next_scalars,next_values,depth+1,call.span,i.x==Kind::Any?&v[i.a]:nullptr);
                     if(i.x!=Kind::Any&&i.x!=Kind::Void)r[i.a].i=raw;

@@ -23,10 +23,10 @@ struct ExecutionMetrics {
     void call(unsigned depth) { auto old=peak_calls.load();while(old<depth&&!peak_calls.compare_exchange_weak(old,depth)){} }
 };
 struct ExecutionOptions {
-    ExecutionLimits limits; std::string profile{"default"}; bool report{}; std::size_t arguments{};
+    ExecutionLimits limits; std::string profile{"default"}; bool report{}; bool profile_cpu{}; std::size_t arguments{};
 };
 inline bool execution_options(const std::vector<std::string>& args,ExecutionOptions& out) {
-    bool profile=false,report=false;out.arguments=args.size();
+    bool profile=false,report=false,pcpu=false;out.arguments=args.size();
     for(std::size_t i=3;i<args.size();++i){
         if(args[i]=="--"){out.arguments=i+1;return true;}
         if(args[i]=="--execution-profile"&&!profile&&i+1<args.size()){
@@ -34,6 +34,7 @@ inline bool execution_options(const std::vector<std::string>& args,ExecutionOpti
             if(out.profile=="compiler"){out.limits.steps=compiler_step_limit;out.limits.collection_interval=65536;}
             else if(out.profile!="default")return false;
         }else if(args[i]=="--report-budget"&&!report){report=true;out.report=true;}
+        else if(args[i]=="--profile-cpu"&&!pcpu){pcpu=true;out.profile_cpu=true;}
         else return false;
     }
     return true;

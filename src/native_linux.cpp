@@ -53,10 +53,16 @@ int compile(const fs::path& input, const fs::path& destination, std::ostream& ou
     const auto sdk = fs::canonical("/proc/self/exe").parent_path().parent_path();
     const auto libraries = sdk / "lib";
     const auto wasmtime = libraries / "libwasmtime.a";
-    if (!fs::is_regular_file(wasmtime) || !fs::is_regular_file(libraries / "libhua_semantics.a")) {
-        std::cerr << "error[E0001]: native release requires an installed Linux Hua SDK with static Wasmtime\n";
+    if (!fs::is_regular_file(libraries / "libhua_semantics.a")) {
+        std::cerr << "error[E0001]: native release requires an installed Linux Hua SDK\n";
         return 1;
     }
+#ifdef HUA_HAVE_WASMTIME
+    if (!fs::is_regular_file(wasmtime)) {
+        std::cerr << "error[E0001]: native release requires static libwasmtime.a in the Linux Hua SDK\n";
+        return 1;
+    }
+#endif
     const auto target = fs::absolute(destination).lexically_normal();
     std::error_code equivalence_error;
     if (fs::equivalent(input, target, equivalence_error) || fs::absolute(input).lexically_normal() == target) {
@@ -80,8 +86,11 @@ int compile(const fs::path& input, const fs::path& destination, std::ostream& ou
         const auto* configured = std::getenv("HUA_CXX");
         std::vector<std::string> command{configured && *configured ? configured : "clang++",
             "-std=c++20", "-O2", "-DNDEBUG", "-I", (sdk / "include").string(), cpp.string(),
-            (libraries / "libhua_semantics.a").string(), (libraries / "libhua_frontend.a").string(),
-            wasmtime.string(), "-pthread", "-ldl", "-lm", "-o", program.string()};
+            (libraries / "libhua_semantics.a").string(), (libraries / "libhua_frontend.a").string()};
+#ifdef HUA_HAVE_WASMTIME
+        command.push_back(wasmtime.string());
+#endif
+        command.insert(command.end(), {"-pthread", "-ldl", "-lm", "-o", program.string()});
 #ifdef HUA_HAVE_CURL
         command.push_back("-lcurl");
 #endif

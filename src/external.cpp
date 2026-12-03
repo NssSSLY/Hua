@@ -1,6 +1,8 @@
 #include "hua/external.hpp"
 #include "hua/native.h"
+#ifdef HUA_HAVE_WASMTIME
 #include <wasmtime.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -153,6 +155,7 @@ bool identifier(const std::string& s) {
     if (!alpha(s[0])) return false;
     return std::all_of(s.begin(), s.end(), [&](char c) { return alpha(c) || (c >= '0' && c <= '9'); });
 }
+#ifdef HUA_HAVE_WASMTIME
 std::string error_message(wasmtime_error_t* e) {
     wasm_name_t message;
     wasmtime_error_message(e, &message);
@@ -215,6 +218,16 @@ std::string wasm_type(wasm_valkind_t t, const SourceSpan& s) {
     if (t == WASM_F32 || t == WASM_F64) return "float";
     fail(s, "WASM export uses an unsupported reference/vector parameter or result");
 }
+#else
+struct Wasm {
+    explicit Wasm(const std::string&, const SourceSpan& s) {
+        fail(s, "WASM external modules require a Hua build with Wasmtime enabled", "E7001");
+    }
+    void start(const SourceSpan& s) {
+        fail(s, "WASM external modules require a Hua build with Wasmtime enabled", "E7001");
+    }
+};
+#endif
 std::uint32_t native_type_v1(const std::string& t, const SourceSpan& s) {
     if (t == "void") return HUA_VOID;
     if (t == "nil") return HUA_NIL;
@@ -509,6 +522,7 @@ bool ExternalRegistry::module_exists(const std::string& id) const {
     return false;
 }
 std::vector<ExternalExport> ExternalRegistry::inspect_wasm(const std::string& bytes, const SourceSpan& s) {
+#ifdef HUA_HAVE_WASMTIME
     Wasm wasm(bytes, s);
     wasm_importtype_vec_t imports;
     wasmtime_module_imports(wasm.module, &imports);
@@ -538,6 +552,10 @@ std::vector<ExternalExport> ExternalRegistry::inspect_wasm(const std::string& by
         out.push_back(std::move(e));
     }
     return out;
+#else
+    (void)bytes;
+    fail(s, "WASM external modules require a Hua build with Wasmtime enabled", "E7001");
+#endif
 }
 void ExternalRegistry::add(ExternalModule m) {
     if (module_exists(m.id) || modules_.size() >= 128 || m.exports.size() > 4096)
@@ -731,6 +749,7 @@ Value ExternalRegistry::call(const std::string& name, const std::vector<Value>& 
         }
         if (fn->result == "void") return Value(VoidValue{});
     } else {
+#ifdef HUA_HAVE_WASMTIME
         auto& w = *instance->second->wasm;
         auto context = wasmtime_store_context(w.store);
         wasmtime_extern_t exported{};
@@ -777,6 +796,9 @@ Value ExternalRegistry::call(const std::string& name, const std::vector<Value>& 
             if (auto x = hua::get_if<double>(&result.data); x && !std::isfinite(*x))
                 fail(s, "WASM returned a non-finite float", "E4002");
         }
+#else
+        fail(s, "WASM external modules require a Hua build with Wasmtime enabled", "E7001");
+#endif
     }
     return enforce_type(std::move(result), fn->result, s);
 }

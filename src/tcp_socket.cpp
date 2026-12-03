@@ -15,6 +15,7 @@
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -116,6 +117,13 @@ void nonblocking(Socket socket) {
 #endif
 }
 
+void configure_stream(Socket socket) {
+    nonblocking(socket);
+    const int on = 1;
+    // Disable Nagle's algorithm so small HTTP/TCP frames avoid 40ms Delayed ACK stalls.
+    (void)::setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&on), sizeof(on));
+}
+
 void poll_deadline(TcpSocket::Deadline deadline, RuntimeContext* context, const SourceSpan& span,
                    const std::atomic<bool>* closed = nullptr) {
     cancellation_checkpoint(context, span);
@@ -166,7 +174,7 @@ TcpSocket TcpSocket::connect(std::string_view ip, std::uint16_t port, Deadline d
     const auto address = numeric_address(ip, port);
     const auto socket = create(address.family);
     TcpSocket connection(static_cast<Handle>(socket));
-    nonblocking(socket);
+    configure_stream(socket);
     if (::connect(socket, address.data(), address.size) == 0) return connection;
     const auto error = last_socket_error();
     if (!pending(error) && !retry(error)) socket_error(error, "connect");
@@ -227,7 +235,7 @@ TcpSocket TcpSocket::accept(Deadline deadline, RuntimeContext* context, const So
 #endif
         if (accepted != invalid_socket) {
             TcpSocket connection(static_cast<Handle>(accepted));
-            nonblocking(accepted);
+            configure_stream(accepted);
             poll_deadline(deadline, context, span, closed);
             return connection;
         }

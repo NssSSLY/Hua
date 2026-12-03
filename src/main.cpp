@@ -8,6 +8,9 @@
 #include "hua/vm.hpp"
 #include "hua/archive.hpp"
 #include "hua/lsp.hpp"
+#include "hua/dap.hpp"
+#include "hua/profiler.hpp"
+#include "hua/pkg_lock.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -32,13 +35,15 @@ void usage(std::ostream& out) {
         << "Usage: hua version\n"
         << "       hua check <file.hua|file.huab>\n"
         << "       hua ast <file.hua>\n"
-        << "       hua run <file.hua|file.huab> [--execution-profile default|compiler] [--report-budget] [-- args...]\n"
+        << "       hua run <file.hua|file.huab> [--execution-profile default|compiler] [--report-budget] [--profile-cpu] [-- args...]\n"
         << "       hua run --release <file.hua> [-- args...]\n"
         << "       hua interpret <file.hua> [--execution-profile default|compiler] [--report-budget] [-- args...]\n"
         << "       hua bytecode <file.hua|file.huab>\n"
         << "       hua build <file.hua> [-o file.huab]\n"
         << "       hua build --release <file.hua> [-o file.exe]\n"
         << "       hua test <file.hua> [--filter text]\n"
+        << "       hua pkg <lock|check> [dir]\n"
+        << "       hua debug\n"
         << "       hua lsp\n";
 }
 void write_diagnostic(const hua::Diagnostic& error, const hua::Source* origin, std::ostream& out) {
@@ -104,6 +109,15 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
 #endif
     if(args.size()>=3&&args[1]=="test")return run_tests(args);
     if (args.size() == 2 && args[1] == "lsp") return hua::run_lsp();
+    if (args.size() == 2 && args[1] == "debug") return hua::run_dap();
+    if (args.size() >= 3 && args.size() <= 4 && args[1] == "pkg") {
+        const auto dir = args.size() == 4
+            ? std::filesystem::path(std::u8string(args[3].begin(), args[3].end()))
+            : std::filesystem::current_path();
+        if (args[2] == "lock") return hua::pkg_lock_command(dir, output, std::cerr);
+        if (args[2] == "check") return hua::pkg_check_command(dir, output, std::cerr);
+        return usage_error();
+    }
     if (args.size() == 2 && (args[1] == "version" || args[1] == "--version")) {
         output << "Hua 0.1.0-dev\nspec 0.1\nabi 1\nbytecode 6\n"; return 0;
     }
@@ -192,8 +206,11 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
             if(args[1]=="check")output<<"OK\n";
             else if(args[1]=="bytecode")output<<hua::disassemble(image->bytecode);
             else {
-                hua::VirtualMachine vm(image->model, output, &context);
-                return hua::report_entry(vm.run(image->bytecode),std::cerr);
+                std::unique_ptr<hua::CpuProfiler> profiler = execution.profile_cpu ? std::make_unique<hua::CpuProfiler>() : nullptr;
+                hua::VirtualMachine vm(image->model, output, &context, profiler.get());
+                const int rc = hua::report_entry(vm.run(image->bytecode), std::cerr);
+                if (profiler) profiler->render_json(std::cerr);
+                return rc;
             }
             return 0;
         }
@@ -225,8 +242,11 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
                     hua::write_huab(out,bytecode,model,loader.sources());auto out_utf8=out.u8string();output<<"Built "<<std::string(out_utf8.begin(),out_utf8.end())<<'\n';
                 } else if (args[1] == "bytecode") output << hua::disassemble(bytecode);
                 else {
-                    hua::VirtualMachine vm(model, output, &context);
-                    return hua::report_entry(vm.run(bytecode),std::cerr);
+                    std::unique_ptr<hua::CpuProfiler> profiler = execution.profile_cpu ? std::make_unique<hua::CpuProfiler>() : nullptr;
+                    hua::VirtualMachine vm(model, output, &context, profiler.get());
+                    const int rc = hua::report_entry(vm.run(bytecode), std::cerr);
+                    if (profiler) profiler->render_json(std::cerr);
+                    return rc;
                 }
             }
             return 0;
