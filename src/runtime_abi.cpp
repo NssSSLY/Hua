@@ -147,7 +147,7 @@ std::int32_t hua_rt_buf_write_str(hua::HuaBufHeader* buf, const hua::HuaStr* str
     if (!buf || !buf->owner || !buf->writable || !str) return 0;
     auto* out = static_cast<std::string*>(buf->owner);
     const auto sv = str->view();
-    if (sv.size() > kMaxBufferBytes - out->size()) return 0;
+    if (out->size() > kMaxBufferBytes || sv.size() > kMaxBufferBytes - out->size()) return 0;
     try {
         out->append(sv.data(), sv.size());
         buf->len = static_cast<std::uint64_t>(out->size());
@@ -163,7 +163,7 @@ std::int32_t hua_rt_buf_write_int(hua::HuaBufHeader* buf, std::int64_t val) noex
     char digits[24];
     auto res = std::to_chars(digits, digits + sizeof(digits), val);
     const std::size_t dlen = static_cast<std::size_t>(res.ptr - digits);
-    if (dlen > kMaxBufferBytes - out->size()) return 0;
+    if (out->size() > kMaxBufferBytes || dlen > kMaxBufferBytes - out->size()) return 0;
     try {
         out->append(digits, dlen);
         buf->len = static_cast<std::uint64_t>(out->size());

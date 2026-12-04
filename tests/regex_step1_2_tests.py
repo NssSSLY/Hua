@@ -80,6 +80,30 @@ fn main() {
     print(regex.replace_expand(prep, "a=1 b=2", "${v}:${k}($$$0)"))
     print(regex.replace_all_expand(prep, "a=1 b=2", "$2->$1"))
 
+    # Complete UTF-8 scalars, quantifiers, ranges, shorthand and byte offsets.
+    let unicode = "中😀é"
+    let scalar = unwrap(regex.compile("."))
+    print(strings.join(regex.find_all(scalar, unicode, -1), "|"))
+    let u = unwrap(regex.captures(unwrap(regex.compile("(中+)(.)")), "x中中😀"))
+    let s_u, e_u, ok_u = regex.match_span(u, 2)
+    print(unwrap(regex.match_group(u, 1)), unwrap(regex.match_group(u, 2)), s_u, e_u, ok_u)
+    print(strings.join(regex.find_all(unwrap(regex.compile("[一-龥😀é]")), unicode, -1), "|"))
+    print(strings.join(regex.find_all(unwrap(regex.compile("[^é]")), unicode, -1), "|"))
+    print(strings.join(regex.find_all(unwrap(regex.compile("\\W")), "a中😀", -1), "|"))
+    print(regex.is_match(unwrap(regex.compile("^\\中+$")), "中中"))
+
+    # Zero-width matches advance the search without consuming the next scalar.
+    let edge = unwrap(regex.compile("^|$"))
+    let zero = unwrap(regex.compile("a*?"))
+    print(strings.join(regex.split(edge, "abc", -1), "|"))
+    print(strings.join(regex.split(zero, "中😀", -1), "|"))
+    print(strings.join(regex.split(zero, "中😀", 2), "|"))
+    print(strings.join(regex.split(zero, "", -1), "|"))
+    print(regex.replace_all(zero, "中😀", "-"))
+    print(regex.replace_all_expand(edge, "中😀", "$$"))
+    print(regex.replace_expand(zero, "中😀", "${0}!"))
+    print(len(regex.captures_all(zero, "中😀", -1)))
+
     # 7. Linear-time ReDoS immunity check (a?^20 a^20)
     let predos = unwrap(regex.compile("a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?a?aaaaaaaaaaaaaaaaaaaa"))
     print(str(regex.is_match(predos, "aaaaaaaaaaaaaaaaaaaa")))
@@ -108,6 +132,20 @@ EXPECTED = "\n".join([
     "$1 $1",
     "1:a($a=1) b=2",
     "1->a 2->b",
+    "中|😀|é",
+    "中中 😀 7 11 true",
+    "中|😀|é",
+    "中|😀",
+    "中|😀",
+    "true",
+    "|abc|",
+    "|中|😀|",
+    "|中😀",
+    "|",
+    "-中-😀-",
+    "$中😀$",
+    "!中😀",
+    "3",
     "true",
 ]) + "\n"
 

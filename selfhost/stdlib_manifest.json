@@ -172,6 +172,24 @@
       "repo_path": "std/csv.hua",
       "sdk_path": "src/std/csv.hua",
       "since": 32
+    },
+    {
+      "module": "std.cli",
+      "repo_path": "std/cli.hua",
+      "sdk_path": "src/std/cli.hua",
+      "since": 37
+    },
+    {
+      "module": "std.toml",
+      "repo_path": "std/toml.hua",
+      "sdk_path": "src/std/toml.hua",
+      "since": 37
+    },
+    {
+      "module": "std.ini",
+      "repo_path": "std/ini.hua",
+      "sdk_path": "src/std/ini.hua",
+      "since": 37
     }
   ],
   "modules": [

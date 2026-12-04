@@ -796,10 +796,13 @@ fn visit(g mut Graph, filename string, site ast.Node, parent string, sdk_id stri
         if sdk_id != "" && !(strings.starts_with(name,"std.") || name == "std") {
             return err(error(id,n,"E5001","SDK source modules can only import standard modules"))
         }
-        if name == "std.alg_integer" || name == "std.sse" || name == "std.csv" {
+        if name == "std.alg_integer" || name == "std.sse" || name == "std.csv" || name == "std.cli" || name == "std.toml" || name == "std.ini" {
             var rel = "src/std/alg_integer.hua"
             if name == "std.sse" { rel = "src/std/sse.hua" }
             else if name == "std.csv" { rel = "src/std/csv.hua" }
+            else if name == "std.cli" { rel = "src/std/cli.hua" }
+            else if name == "std.toml" { rel = "src/std/toml.hua" }
+            else if name == "std.ini" { rel = "src/std/ini.hua" }
             let sdk_key = "@sdk/" + rel
             let loaded = unit_index(g,sdk_key)
             var source = ""

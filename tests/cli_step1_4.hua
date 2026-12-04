@@ -1,0 +1,215 @@
+import std.cli as cli
+import std.error as error
+import std.os as os
+import std.strings as strings
+import std.test as test
+
+fn option(name string, short_name string, kind cli.Kind, required bool, initial string?) cli.OptionSpec {
+    return cli.OptionSpec{name:name, short_name:short_name, description:"", kind:kind, required:required, default_value:initial}
+}
+
+fn argument(name string, kind cli.Kind, required bool, rest bool) cli.PositionalSpec {
+    return cli.PositionalSpec{name:name, description:"", kind:kind, required:required, variadic:rest}
+}
+
+fn command(name string, options []cli.OptionSpec, positionals []cli.PositionalSpec, children []cli.CommandSpec) cli.CommandSpec {
+    return cli.CommandSpec{name:name, description:"", options:options, positionals:positionals, children:children}
+}
+
+fn matches(parser cli.Parser, args []string) Result<cli.Matches, error.Value> {
+    match parser.parse(args)? {
+        cli.Outcome.Run(value) => { return ok(value) }
+        cli.Outcome.Help(_) => { return err(unwrap(error.make("test", "unexpected_help", "expected matches"))) }
+    }
+    return err(unwrap(error.make("test", "unexpected_outcome", "expected matches")))
+}
+
+fn help(parser cli.Parser, args []string) string {
+    match unwrap(parser.parse(args)) {
+        cli.Outcome.Run(_) => { test.assert(false, "expected help") }
+        cli.Outcome.Help(value) => { return value }
+    }
+    return ""
+}
+
+fn issue(value error.Value, code string, origin string, index int) {
+    test.equal(error.domain(value), "cli")
+    test.equal(error.code(value), code)
+    test.equal(error.origin(value), origin)
+    let context = error.contexts(value)
+    if index >= 0 { test.equal(context[0], "argv[" + str(index) + "]") }
+    else { test.equal(len(context), 0) }
+}
+
+fn invalid(spec cli.CommandSpec) {
+    let value = unwrap_err(cli.compile(spec))
+    test.equal(error.code(value), "invalid_spec")
+}
+
+fn spec_cases() {
+    let text = cli.Kind.Text()
+    let flag = cli.Kind.Flag()
+    let integer = cli.Kind.Integer()
+    invalid(command("Tool", [], [], []))
+    invalid(command("tool", [option("help", "", flag, false, nil)], [], []))
+    invalid(command("tool", [option("show", "h", flag, false, nil)], [], []))
+    invalid(command("tool", [option("show", "中", flag, false, nil)], [], []))
+    invalid(command("tool", [option("count", "", integer, false, "1.5")], [], []))
+    invalid(command("tool", [option("count", "", integer, true, "3")], [], []))
+    invalid(command("tool", [option("show", "", flag, false, "1")], [], []))
+    invalid(command("tool", [option("show", "a", flag, false, nil), option("show", "b", flag, false, nil)], [], []))
+    invalid(command("tool", [option("show", "a", flag, false, nil), option("all", "a", flag, false, nil)], [], []))
+    invalid(command("tool", [option("show", "a", flag, false, nil)], [argument("show", text, false, false)], []))
+    invalid(command("tool", [], [argument("show", flag, false, false)], []))
+    invalid(command("tool", [], [argument("tail", text, false, false), argument("head", text, true, false)], []))
+    invalid(command("tool", [], [argument("tail", text, false, true), argument("more", text, false, false)], []))
+    let child = command("build", [], [], [])
+    invalid(command("tool", [], [argument("name", text, false, false)], [child]))
+    invalid(command("tool", [], [], [child, child]))
+    var deep = child
+    for i in 0..16 { deep = command("next", [], [], [deep]) }
+    invalid(deep)
+}
+
+fn parse_cases() {
+    let text = cli.Kind.Text()
+    let flag = cli.Kind.Flag()
+    let integer = cli.Kind.Integer()
+    let decimal = cli.Kind.Float()
+    var child_options = [
+        option("verbose", "v", flag, false, "false"),
+        option("all", "a", flag, false, nil),
+        option("jobs", "j", integer, false, "0"),
+        option("ratio", "r", decimal, false, nil),
+        option("name", "n", text, false, nil),
+        option("limit", "", integer, false, nil),
+        option("third", "3", flag, false, nil)
+    ]
+    var children = [command("build", child_options, [argument("tail", text, false, true)], [])]
+    let root = command("tool", [option("jobs", "j", integer, false, "9")], [], children)
+    let parser = unwrap(cli.compile(root))
+    child_options[2] = option("workers", "w", integer, true, nil)
+    children[0] = command("changed", [], [], [])
+    let first = unwrap(matches(parser, ["-j2", "build", "-avj4", "--ratio", "-1.5", "--name=中文", "--", "--", "-"]))
+    test.equal(unwrap(unwrap(first.get_int("jobs"))), 4)
+    test.equal(unwrap(unwrap(first.get_bool("verbose"))), true)
+    test.equal(unwrap(unwrap(first.get_bool("all"))), true)
+    test.equal(unwrap(unwrap(first.get_float("ratio"))), -1.5)
+    test.equal(unwrap(unwrap(first.get_string("name"))), "中文")
+    test.assert(is_none(unwrap(first.get_int("limit"))), "missing optional int")
+    let tail = unwrap(first.rest_string("tail"))
+    test.equal(tail[0], "--")
+    test.equal(tail[1], "-")
+    let parent = unwrap(first.at([]))
+    test.equal(unwrap(unwrap(parent.get_int("jobs"))), 2)
+    test.equal(unwrap(parent.provided("jobs")), true)
+    let same = unwrap(parent.at(["build"]))
+    test.equal(unwrap(unwrap(same.get_int("jobs"))), 4)
+    let second = unwrap(matches(parser, ["build", "--name="]))
+    test.equal(unwrap(unwrap(second.get_string("name"))), "")
+    test.equal(unwrap(unwrap(second.get_int("jobs"))), 0)
+    test.equal(unwrap(second.provided("jobs")), false)
+    test.equal(unwrap(unwrap(second.get_bool("verbose"))), false)
+    test.assert(is_none(unwrap(second.get_bool("all"))), "unset flag")
+    test.equal(len(unwrap(second.rest_string("tail"))), 0)
+    test.equal(unwrap(second.provided("tail")), false)
+    test.equal(unwrap(unwrap(first.get_int("jobs"))), 4)
+    test.equal(unwrap(first.provided("tail")), true)
+
+    let explicit = unwrap(matches(parser, ["build", "--jobs=0", "--name=--help"]))
+    test.equal(unwrap(unwrap(explicit.get_int("jobs"))), 0)
+    test.equal(unwrap(explicit.provided("jobs")), true)
+    test.equal(unwrap(unwrap(explicit.get_string("name"))), "--help")
+    let negative = unwrap(matches(parser, ["build", "--jobs", "-3", "-n", "with space", "-"]))
+    test.equal(unwrap(unwrap(negative.get_int("jobs"))), -3)
+    test.equal(unwrap(unwrap(negative.get_string("name"))), "with space")
+    test.equal(unwrap(negative.rest_string("tail"))[0], "-")
+    test.equal(unwrap(unwrap(unwrap(matches(parser, ["build", "-j", "7"])).get_int("jobs"))), 7)
+    test.equal(unwrap(unwrap(unwrap(matches(parser, ["build", "-n中文"])).get_string("name"))), "中文")
+    test.equal(unwrap(unwrap(unwrap(matches(parser, ["build", "--name", ""])).get_string("name"))), "")
+    issue(unwrap_err(parser.parse(["build", "-j4", "--jobs=2"])), "duplicate_option", "tool build", 2)
+    issue(unwrap_err(parser.parse(["build", "--jobs", "--help"])), "missing_value", "tool build", 1)
+    issue(unwrap_err(parser.parse(["build", "--jobs", "-h"])), "missing_value", "tool build", 1)
+    issue(unwrap_err(parser.parse(["build", "--name", "--"])), "missing_value", "tool build", 1)
+    issue(unwrap_err(parser.parse(["build", "--name", "--verbose"])), "missing_value", "tool build", 1)
+    issue(unwrap_err(parser.parse(["build", "--name", "--jobs=2"])), "missing_value", "tool build", 1)
+    issue(unwrap_err(parser.parse(["build", "-n", "-vj4"])), "missing_value", "tool build", 1)
+    issue(unwrap_err(parser.parse(["build", "--jobs", "-v"])), "missing_value", "tool build", 1)
+    test.equal(unwrap(unwrap(unwrap(matches(parser, ["build", "--name=--verbose"])).get_string("name"))), "--verbose")
+    test.equal(unwrap(unwrap(unwrap(matches(parser, ["build", "--name", "--unregistered"])).get_string("name"))), "--unregistered")
+    let ratio = unwrap(matches(parser, ["build", "--ratio", "-3.5"]))
+    test.equal(unwrap(unwrap(ratio.get_float("ratio"))), -3.5)
+    test.equal(unwrap(ratio.provided("third")), false)
+    issue(unwrap_err(parser.parse(["build", "--jobs", "3.5"])), "invalid_value", "tool build", 2)
+    issue(unwrap_err(parser.parse(["build", "--jobs=9223372036854775808"])), "invalid_value", "tool build", 1)
+    issue(unwrap_err(parser.parse(["build", "--verbose=false"])), "invalid_value", "tool build", 1)
+    issue(unwrap_err(parser.parse(["build", "--help="])), "invalid_value", "tool build", 1)
+    issue(unwrap_err(parser.parse(["build", "-中", "--help"])), "unknown_option", "tool build", 1)
+    issue(unwrap_err(parser.parse(["build", "-x", "--help"])), "unknown_option", "tool build", 1)
+    issue(unwrap_err(parser.parse(["--unknown", "build", "--help"])), "unknown_option", "tool", 0)
+    issue(unwrap_err(parser.parse(["changed"])), "unknown_command", "tool", 0)
+    issue(unwrap_err(parser.parse([])), "missing_command", "tool", 0)
+    issue(unwrap_err(first.get_int("name")), "wrong_type", "tool build", -1)
+    issue(unwrap_err(first.get_string("tail")), "wrong_type", "tool build", -1)
+    issue(unwrap_err(first.rest_int("tail")), "wrong_type", "tool build", -1)
+    issue(unwrap_err(first.get_int("j")), "unknown_key", "tool build", -1)
+    issue(unwrap_err(first.at(["changed"])), "unknown_command", "tool", -1)
+    issue(unwrap_err(parser.help(["changed"])), "unknown_command", "tool", -1)
+    let root_help = unwrap(parser.help([]))
+    test.assert(strings.contains(root_help, "Commands:\n  build\n"), "command help")
+    test.equal(help(parser, ["--help", "--unknown"]), root_help)
+    let leaf_help = unwrap(parser.help(["build"]))
+    test.assert(strings.index(leaf_help, "--verbose") < strings.index(leaf_help, "--jobs"), "declaration order")
+    test.equal(help(parser, ["build", "-vh", "--unknown"]), leaf_help)
+    test.equal(help(parser, ["build", "--help", "--unknown"]), leaf_help)
+}
+
+fn position_cases() {
+    let text = cli.Kind.Text()
+    let integer = cli.Kind.Integer()
+    let decimal = cli.Kind.Float()
+    let parser = unwrap(cli.compile(command("typed", [option("label", "", text, true, nil)],
+        [argument("head", text, true, false), argument("count", integer, false, false), argument("tail", integer, false, true)], [])))
+    let view = unwrap(matches(parser, ["--label=x", "input", "--", "-1", "-2", "3"]))
+    test.equal(unwrap(unwrap(view.get_string("head"))), "input")
+    test.equal(unwrap(unwrap(view.get_int("count"))), -1)
+    let tail = unwrap(view.rest_int("tail"))
+    test.equal(tail[0], -2)
+    test.equal(tail[1], 3)
+    issue(unwrap_err(parser.parse(["input"])), "missing_option", "typed", 1)
+    issue(unwrap_err(parser.parse(["--label=x"])), "missing_argument", "typed", 1)
+    issue(unwrap_err(parser.parse(["--label=x", "input", "bad"])), "invalid_value", "typed", 2)
+    test.equal(help(parser, ["--help"]), unwrap(parser.help([])))
+    let scores = unwrap(cli.compile(command("scores", [], [argument("score", decimal, true, true)], [])))
+    issue(unwrap_err(scores.parse([])), "missing_argument", "scores", 0)
+    test.equal(unwrap(unwrap(matches(scores, ["--", "-2.75"])).rest_float("score"))[0], -2.75)
+    let leaf = command("leaf", [], [], [])
+    let tree = unwrap(cli.compile(command("parent", [option("key", "", text, true, nil)], [], [leaf])))
+    issue(unwrap_err(tree.parse(["leaf"])), "missing_option", "parent", 1)
+    test.equal(help(tree, ["leaf", "--help"]), unwrap(tree.help(["leaf"])))
+}
+
+fn run_cli(argv []string) Result<void, error.Value> {
+    let name = option("name", "n", cli.Kind.Text(), true, nil)
+    let verbose = option("verbose", "v", cli.Kind.Flag(), false, nil)
+    let p = unwrap(cli.compile(command("demo", [name, verbose], [], [])))
+    let result = p.parse(argv)
+    if is_err(result) {
+        return err(unwrap(error.wrap("hua.cli", "usage", "invalid command line", unwrap_err(result))))
+    }
+    match unwrap(result) {
+        cli.Outcome.Run(m) => { print(unwrap(unwrap(m.get_string("name")))) }
+        cli.Outcome.Help(text) => { print(text) }
+    }
+    return ok()
+}
+
+fn main() Result<void, error.Value> {
+    let argv = os.args()
+    if len(argv) > 0 { return run_cli(argv) }
+    spec_cases()
+    parse_cases()
+    position_cases()
+    print("std.cli 1.4 OK")
+    return ok()
+}

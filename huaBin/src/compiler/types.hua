@@ -97,6 +97,8 @@ fn typename_context(m mut Model, e Environment, id ast.NodeId, allow_void bool) 
         if resolved == "builtin:std.http#IncomingRequest" { return ok("std.http.IncomingRequest") }
         if resolved == "builtin:std.regex#Pattern" { return ok("std.regex.Pattern") }
         if resolved == "builtin:std.regex#Match" { return ok("std.regex.Match") }
+        if resolved == "builtin:std.time#Zone" { return ok("std.time.Zone") }
+        if resolved == "builtin:std.time#Layout" { return ok("std.time.Layout") }
         if resolved == "builtin:std.process#Child" { return ok("std.process.Child") }
         if resolved == "builtin:std.tcp#Listener" { return ok("std.tcp.Listener") }
         if resolved == "builtin:std.tcp#Connection" { return ok("std.tcp.Connection") }
@@ -1466,6 +1468,7 @@ fn statement(m mut Model, e mut Environment, id ast.NodeId) Result<void> {
         let name = declaration(m,e,n)
         if !rules.lexical_target(name) { return ok() }
         if strings.contains(text," @test") { return err(fail(e,n,"E3004","@test functions must be top-level")) }
+        if strings.contains(text," @bench") { return err(fail(e,n,"E3004","@bench functions must be top-level")) }
         let f = unwrap(m.functions[name])
         var inner = environment(e.unit,clone(e.values))
         inner.function = true
@@ -1828,12 +1831,16 @@ fn analyze_impl(entry string, checking bool, errors mut List<string>) Result<Mod
         f.published=symbol.published
         if symbol.scope!=0 { f.writable=false }
         if symbol.target==unwrap(list.get(graph.units,0)).id+"#main" && len(f.parameters)>0 { return err(fail(e,n,"E3005","main must take no parameters")) }
-        if strings.contains(ast.payload_text(n.payload)," @test") {
-            if symbol.scope != 0 || method_owner(symbol.target) != "" { return err(fail(e,n,"E3004","@test functions must be top-level")) }
-            if len(f.parameters) > 0 { return err(fail(e,n,"E3004","@test functions take no parameters")) }
+        let attrs = ast.payload_text(n.payload)
+        let bench = strings.contains(attrs," @bench")
+        if bench || strings.contains(attrs," @test") {
+            var attribute = "@test"
+            if bench { attribute = "@bench" }
+            if symbol.scope != 0 || method_owner(symbol.target) != "" { return err(fail(e,n,"E3004",attribute+" functions must be top-level")) }
+            if len(f.parameters) > 0 { return err(fail(e,n,"E3004",attribute+" functions take no parameters")) }
             let rargs = rules.arguments(f.result,"Result")
             if f.asynchronous || !(f.result == "void" || (len(rargs) == 2 && rargs[0] == "void")) {
-                return err(fail(e,n,"E3004","@test functions return void or Result<void,E> and are not async"))
+                return err(fail(e,n,"E3004",attribute+" functions return void or Result<void,E> and are not async"))
             }
         }
         m.functions[symbol.target]=f

@@ -12,6 +12,9 @@
 #include "hua/profiler.hpp"
 #include "hua/pkg_lock.hpp"
 #include <algorithm>
+#include <charconv>
+#include <cstdlib>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -24,6 +27,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
 #include "release_inputs.hpp"
 #include "native_run.hpp"
 #elif defined(__linux__)
@@ -42,6 +47,8 @@ void usage(std::ostream& out) {
         << "       hua build <file.hua> [-o file.huab]\n"
         << "       hua build --release <file.hua> [-o file.exe]\n"
         << "       hua test <file.hua> [--filter text]\n"
+        << "       hua bench <file.hua> [--filter text] [--warmup N] [--samples N] [--iterations N] [--execution-profile default|compiler]\n"
+        << "       hua fmt [--check|--write] <file.hua>\n"
         << "       hua pkg <lock|check> [dir]\n"
         << "       hua debug\n"
         << "       hua lsp\n";
@@ -101,6 +108,133 @@ int run_tests(const std::vector<std::string>& args) {
     std::cout<<passed<<" passed, "<<failed<<" failed\n";
     return failed?1:0;
 }
+
+int run_benchmarks(const std::vector<std::string>& args, std::ostream& out) {
+    hua::EntryBenchmark options;
+    hua::ExecutionOptions execution;
+    bool have_profile = false;
+    std::string filter;
+    bool have_filter = false;
+    bool have_warmup = false, have_samples = false, have_iterations = false;
+    if (args.size() < 3 || args.size() % 2 == 0) return usage_error();
+    for (std::size_t i = 3; i + 1 < args.size(); i += 2) {
+        const auto& flag = args[i];
+        const auto& value = args[i+1];
+        if (flag == "--filter" && !have_filter) {
+            have_filter = true;
+            filter = value;
+            continue;
+        }
+        if (flag == "--execution-profile" && !have_profile) {
+            have_profile = true;
+            if (!hua::execution_options({args[0], args[1], args[2], flag, value},execution))
+                return usage_error();
+            continue;
+        }
+        unsigned number{};
+        const auto [end, error] = std::from_chars(value.data(), value.data()+value.size(), number);
+        if (error != std::errc{} || end != value.data()+value.size()) return usage_error();
+        if (flag == "--warmup" && !have_warmup && number <= 100) {
+            have_warmup = true;
+            options.warmup = number;
+        } else if (flag == "--samples" && !have_samples && number >= 1 && number <= 100) {
+            have_samples = true;
+            options.samples = number;
+        } else if (flag == "--iterations" && !have_iterations && number >= 1 && number <= 10000) {
+            have_iterations = true;
+            options.iterations = number;
+        } else return usage_error();
+    }
+    const auto path = std::filesystem::path(std::u8string(args[2].begin(),args[2].end()));
+    if (path.extension() != ".hua" || (options.warmup + options.samples) * options.iterations > 100000)
+        return usage_error();
+
+    hua::ModuleLoader loader;
+    try {
+        const auto& tree = loader.load(path);
+        std::vector<const hua::Node*> cases;
+        for (const auto& node : tree.children) {
+            if (node->kind == hua::NodeKind::Function && node->span.file_id == tree.span.file_id &&
+                node->text.find(" @bench") != std::string::npos &&
+                hua::declared_name(*node).find(filter) != std::string::npos) cases.push_back(node.get());
+        }
+        const auto model = hua::SemanticAnalyzer{}.analyze(tree, loader.externals());
+        if (cases.empty()) {
+            std::cerr << "error[E0004]: no matching @bench functions in " << args[2] << '\n';
+            return 1;
+        }
+        const auto program = hua::BytecodeCompiler{}.compile(tree, model);
+        bool failed = false;
+        for (const auto* node : cases) {
+            const auto name = hua::declared_name(*node);
+            auto measurements = options;
+            measurements.sample_ns.reserve(options.samples);
+            hua::reset_report_state();
+            hua::RuntimeContext context;
+            context.input = &std::cin;
+            context.execution_limits = execution.limits;
+            context.working_directory = std::filesystem::current_path();
+            hua::VirtualMachine vm(model, out, &context);
+            vm.set_entry(name);
+            try {
+                const auto result = vm.run(program, &measurements);
+                if (result.exit_code) {
+                    std::cerr << "FAIL " << name << '\n';
+                    hua::report_entry(result, std::cerr);
+                    failed = true;
+                    continue;
+                }
+            } catch (const hua::Diagnostic& failure) {
+                std::cerr << "FAIL " << name << '\n';
+                write_diagnostic(failure, loader.source(failure.span().file_id), std::cerr);
+                failed = true;
+                continue;
+            } catch (const hua::ProgramExit& exit) {
+                std::cerr << "FAIL " << name << ": called os.exit(" << exit.code << ")\n";
+                failed = true;
+                continue;
+            }
+            auto& samples = measurements.sample_ns;
+            if (samples.size() != options.samples) throw std::logic_error("incomplete benchmark samples");
+            std::sort(samples.begin(), samples.end());
+            const auto middle = samples.size()/2;
+            auto median = samples[middle];
+            if (samples.size() % 2 == 0) median = samples[middle-1] + (median-samples[middle-1])/2;
+            out << "BENCH " << name << " median_ns/op=" << median/options.iterations
+                << " samples=" << options.samples << " iterations=" << options.iterations
+                << " warmup=" << options.warmup << " profile=" << execution.profile << '\n';
+        }
+        return failed ? 1 : 0;
+    } catch (const hua::Diagnostic& failure) {
+        write_diagnostic(failure, loader.source(failure.span().file_id), std::cerr);
+        return hua::diagnostic_exit_code(failure.code());
+    }
+}
+
+std::filesystem::path formatter_root() {
+#ifdef _WIN32
+    if (const auto* root = _wgetenv(L"HUA_HOME"); root && *root)
+        return std::filesystem::path(root);
+    std::wstring binary(32768, L'\0');
+    const auto size = GetModuleFileNameW(nullptr, binary.data(), static_cast<DWORD>(binary.size()));
+    if (size == 0 || size >= binary.size()) return {};
+    binary.resize(size);
+    const auto executable = std::filesystem::path(binary);
+#elif defined(__linux__)
+    if (const auto* root = std::getenv("HUA_HOME"); root && *root)
+        return std::filesystem::path(root);
+    std::error_code error;
+    const auto executable = std::filesystem::read_symlink("/proc/self/exe", error);
+    if (error) return {};
+#else
+    if (const auto* root = std::getenv("HUA_HOME"); root && *root)
+        return std::filesystem::path(root);
+    const std::filesystem::path executable;
+#endif
+    if (executable.empty()) return {};
+    return executable.parent_path().parent_path();
+}
+
 int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) {
 #ifdef _WIN32
     if (args.size() >= 4 && args[1] == "--release-sdk-digests-v2") return hua::release_inputs::grouped_command(args,true);
@@ -108,6 +242,34 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
     if (args.size() >= 4 && args[1] == "--release-sdk-inputs") return hua::release_inputs::command(args);
 #endif
     if(args.size()>=3&&args[1]=="test")return run_tests(args);
+    if (args.size() >= 2 && args[1] == "bench") return run_benchmarks(args, output);
+    if (args.size() >= 2 && args[1] == "fmt") {
+        if (args.size() != 3 && args.size() != 4) return usage_error();
+        const auto mode = args.size() == 3 ? "--stdout" : args[2];
+        if (args.size() == 4 && mode != "--check" && mode != "--write") return usage_error();
+        const auto& file = args.back();
+        if (std::filesystem::path(std::u8string(file.begin(),file.end())).extension() != ".hua") return usage_error();
+        const auto sdk = formatter_root();
+        if (!sdk.is_absolute()) {
+            std::cerr << "error[E0001]: cannot locate the Hua formatter SDK\n";
+            return 1;
+        }
+        auto source = sdk / "lib/compiler/format.huab";
+        if (!std::filesystem::is_regular_file(source)) source = sdk / "src/compiler/format_main.hua";
+        if (!std::filesystem::is_regular_file(source)) {
+            std::cerr << "error[E0001]: Hua formatter is missing from the SDK\n";
+            return 1;
+        }
+#ifdef _WIN32
+        if (mode == "--stdout" && _setmode(_fileno(stdout), _O_BINARY) == -1) {
+            std::cerr << "error[E0001]: cannot set binary output for hua fmt\n";
+            return 1;
+        }
+#endif
+        const auto utf8 = source.u8string();
+        return cli({args[0], "run", std::string(utf8.begin(), utf8.end()),
+            "--execution-profile", "compiler", "--", mode, file}, output);
+    }
     if (args.size() == 2 && args[1] == "lsp") return hua::run_lsp();
     if (args.size() == 2 && args[1] == "debug") return hua::run_dap();
     if (args.size() >= 3 && args.size() <= 4 && args[1] == "pkg") {

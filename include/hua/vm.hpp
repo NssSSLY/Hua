@@ -18,11 +18,16 @@ struct VMCallObserver {
 // One register of the typed register executor (src/register_vm.cpp); its type is static.
 union RegisterValue { std::int64_t i; double f; };
 struct RegisterTranslator;
+struct EntryBenchmark {
+    unsigned warmup{2}, samples{7}, iterations{1};
+    std::vector<std::int64_t> sample_ns;
+};
 class VirtualMachine {
     friend struct RegisterTranslator;
 public:
     VirtualMachine(const SemanticModel& model, std::ostream& output, RuntimeContext* context = nullptr, VMCallObserver* observer = nullptr) : observer_(observer), model_(model), output_(output), context_(context) {}
     EntryResult run(const Bytecode& bytecode);
+    EntryResult run(const Bytecode& bytecode, EntryBenchmark* benchmark);
     // Entry function name for run (hua test runs each @test function this way).
     void set_entry(std::string name){entry_name_=std::move(name);}
     // Attempts to compile the entry function and its closed call graph into a
@@ -32,7 +37,7 @@ private:
     friend struct VmSlotTestAccess;
     VMCallObserver* observer_{};
     EntryResult entry_;
-    Routine<void> run_body(const Bytecode& bytecode,ExecutionScope&);
+    Routine<void> run_body(const Bytecode& bytecode,ExecutionScope&,EntryBenchmark*);
     struct Binding { Value value; std::string type; bool mutable_binding{}; };
     struct Deferred {Callable callable;std::vector<Value> arguments;Instruction site;};
     struct Environment;

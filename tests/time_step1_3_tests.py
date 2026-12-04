@@ -121,6 +121,12 @@ def main():
         source.write_text(PROGRAM,encoding="utf-8")
         assert run(hua,"interpret",source) == "time 1.3 OK"
         assert run(hua,"run",source) == "time 1.3 OK"
+        task_source = Path(__file__).with_name("fixtures") / "time_task_payload.hua"
+        task_expected = "0\n1970-01-01 00:00\n1969-12-31 23:59"
+        assert run(hua,"run",task_source) == task_expected
+        task_native = work / "time_task_payload.cpp"
+        run(hua,"native",task_source,"-o",task_native)
+        assert task_native.is_file()
         run(hua,"build",source,"-o",archive)
         assert header_version(archive) == 37
         downgraded = work / "downgraded.huab"
@@ -139,6 +145,10 @@ def main():
             if generator.is_file():
                 receipt = json.loads(run(generator,source,other,env=env))
                 assert receipt["status"] == "ok" and receipt["format"] == 37, receipt
+                task_archive = work / "time-task.huab"
+                task_receipt = json.loads(run(generator,task_source,task_archive,env=env))
+                assert task_receipt["status"] == "ok" and task_receipt["format"] == 37, task_receipt
+                assert run(hua,"run",task_archive,env=env) == task_expected
             else:
                 driver = sdk / "src/compiler/compiler_main.hua"
                 run(hua,"run",driver,"--execution-profile","compiler","--","build",source,"-o",other,env=env)
@@ -147,6 +157,7 @@ def main():
             assert run(hua,"run",other,env=env) == "time 1.3 OK"
             hidden.rename(source)
             assert run(hua,"run","--release",source,env=env,timeout=600) == "time 1.3 OK"
+            assert run(hua,"run","--release",task_source,env=env,timeout=600) == task_expected
         print(f"std.time 1.3 passed on {5 if sdk else 3} execution paths")
 
 

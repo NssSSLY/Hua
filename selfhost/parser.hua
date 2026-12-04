@@ -209,7 +209,12 @@ fn specialization_ahead(s State) bool {
         if kind == "<" { depth += 1 }
         else if kind == ">" { depth -= 1 }
         else if kind == ">>" { depth -= 2 }
-        else if kind == "newline" || kind == "end" || kind == "=" { return false }
+        else if kind == "newline" || kind == "end" || kind == "=" || kind == ";" ||
+                kind == "&&" || kind == "||" || kind == "==" || kind == "!=" ||
+                kind == "<=" || kind == ">=" || kind == "+" || kind == "-" ||
+                kind == "*" || kind == "/" || kind == "//" || kind == "%" || kind == "**" ||
+                kind == "&" || kind == "|" || kind == "^" || kind == "<<" || kind == "!" || kind == "~" ||
+                kind == "+=" || kind == "-=" || kind == "*=" || kind == "/=" || kind == "%=" { return false }
         if depth <= 0 { return index+1 < len(s.data) && (s.data[index+1].kind == "(" || s.data[index+1].kind == "{") }
         index += 1
     }
@@ -277,7 +282,13 @@ fn expression(s mut State, minimum int, multiline bool) Result<ast.NodeId> {
         if first.kind == "spawn" && ast.kind(ast.get(s.pool,child)?.payload) != "Call" {
             return err(failure(first,"E2002","spawn requires a function call"))
         }
-        left = node(s,ast.Payload.Unary(first.kind),first.start,s.last_end,[child])?
+        let child_node = ast.get(s.pool,child)?
+        if first.kind == "await" && ast.kind(child_node.payload) == "Propagate" {
+            let awaited = node(s,ast.Payload.Unary("await"),first.start,ast.get(s.pool,child_node.children[0])?.span.end,[child_node.children[0]])?
+            left = node(s,ast.Payload.Propagate(),first.start,child_node.span.end,[awaited])?
+        } else {
+            left = node(s,ast.Payload.Unary(first.kind),first.start,s.last_end,[child])?
+        }
     } else { left = postfix(s,primary(s)?,multiline)? }
     while true {
         if multiline { lines(s)? }
@@ -1068,7 +1079,7 @@ fn attributed_statement(s mut State) Result<ast.NodeId> {
     while s.data[s.pos].kind == "@" {
         take(s)?
         let name = expect(s,"identifier")?
-        if !alg.contains(["deprecated","doc","inline","noinline","entry","test"],name.text) {
+        if !alg.contains(["deprecated","doc","inline","noinline","entry","test","bench"],name.text) {
             return err(failure(name,"E2002","unsupported attribute "+name.text))
         }
         var value = name.text
@@ -1118,7 +1129,7 @@ fn attributed_statement(s mut State) Result<ast.NodeId> {
     var has_inline = false
     var has_noinline = false
     for attr in list.snapshot(attrs) {
-        if kind != "Function" && alg.contains(["inline","noinline","entry","test"],attr) {
+        if kind != "Function" && alg.contains(["inline","noinline","entry","test","bench"],attr) {
             return err(failure(next,"E2002","function attribute used on a struct"))
         }
         if attr == "inline" { has_inline = true }

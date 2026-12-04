@@ -203,7 +203,10 @@ def assemble(build, destination, toolchain=None):
         copy(ROOT / "std/alg_integer.hua", "src/std/alg_integer.hua", "stdlib_source")
         copy(ROOT / "std/sse.hua", "src/std/sse.hua", "stdlib_source")
         copy(ROOT / "std/csv.hua", "src/std/csv.hua", "stdlib_source")
-        entries = (ENTRY, "native_main.hua") if toolchain else (ENTRY,)
+        copy(ROOT / "std/cli.hua", "src/std/cli.hua", "stdlib_source")
+        copy(ROOT / "std/toml.hua", "src/std/toml.hua", "stdlib_source")
+        copy(ROOT / "std/ini.hua", "src/std/ini.hua", "stdlib_source")
+        entries = (ENTRY, "native_main.hua", "format_main.hua") if toolchain else (ENTRY, "format_main.hua")
         for module in compiler_sources(*entries):
             copy(ROOT / "selfhost" / module, f"src/compiler/{module}", "compiler_source")
         copy(ROOT / "selfhost/contract.json", "src/compiler/contract.json", "compiler_contract")
@@ -231,6 +234,13 @@ def assemble(build, destination, toolchain=None):
             raise ValueError(f"Seed requires at least HUAB 7, found {info['format']}")
         run("check", seed_name)
         record(seed, compiler_entry, "compiler_seed")
+        format_source = "src/compiler/format_main.hua"
+        format_archive = "lib/compiler/format.huab"
+        (sdk / format_archive).parent.mkdir(parents=True, exist_ok=True)
+        run("build", format_source, "-o", format_archive)
+        run("check", format_archive)
+        record(sdk / format_archive, format_source, "formatter")
+
 
         manifest = {
             "schema": "hua.sdk.v1",
@@ -242,6 +252,9 @@ def assemble(build, destination, toolchain=None):
                 "std.alg_integer": "src/std/alg_integer.hua",
                 "std.sse": "src/std/sse.hua",
                 "std.csv": "src/std/csv.hua",
+                "std.cli": "src/std/cli.hua",
+                "std.toml": "src/std/toml.hua",
+                "std.ini": "src/std/ini.hua",
             },
             "compiler_seed": {
                 "path": seed_name, "producer": "bin/hua.exe build",
@@ -269,7 +282,7 @@ def assemble(build, destination, toolchain=None):
             manifest["native_release"] = release
 
         (sdk / "manifest.json").write_text(
-            json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8",
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n",
         )
         if toolchain:
             entry = "examples/frontend_modules/main.hua"
@@ -292,7 +305,7 @@ def assemble(build, destination, toolchain=None):
                 raise ValueError(f"Native SDK smoke output: {output.stdout!r}")
             (sdk / "native-probe.exe").unlink()
             (sdk / "manifest.json").write_text(
-                json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8",
+                json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n",
             )
         # The completed package is moved onto its destination on the same volume.
         if destination.is_dir():

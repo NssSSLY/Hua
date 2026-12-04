@@ -608,7 +608,7 @@ Value invoke_standard(const StandardFunction& f,const std::vector<Value>& input,
     const std::vector<Value>& args=identical?input:lease.values;
     if(f.mutates_first){bool writable=false;if(auto p=hua::get_if<BufferValue>(&args[0].data))writable=p->writable;if(auto p=hua::get_if<RngValue>(&args[0].data))writable=p->writable;if(auto p=hua::get_if<DequeValue>(&args[0].data))writable=p->writable;if(auto p=hua::get_if<ListValue>(&args[0].data)){writable=p->writable;if(writable&&f.name!="reserve")++p->data->revision;}if(!writable)runtime_error(s,"standard mutation requires a writable argument","E4007");}
     if(mid==module_code("process"))return invoke_process_standard(f,args,s,context);
-    if(mid==module_code("regex"))return invoke_regex_standard(f,args,s);
+    if(mid==module_code("regex"))return invoke_regex_standard(f,args,s,context);
     if(mid==module_code("compress"))return invoke_compress_standard(f,args,s,context);
     if(mid==module_code("stream"))return invoke_stream_standard(f,args,s,context);
     if(mid==module_code("url"))return invoke_url_standard(f,args,s);

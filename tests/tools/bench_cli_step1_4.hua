@@ -1,0 +1,52 @@
+import std.cli as cli
+import std.list as list
+import std.test as test
+import std.time as time
+
+fn spec(unselected int) cli.CommandSpec {
+    let empty []cli.CommandSpec = []
+    var children = list.from_slice(empty)
+    let jobs = cli.OptionSpec{name:"jobs", short_name:"j", description:"", kind:cli.Kind.Integer(),
+        required:false, default_value:"0"}
+    unwrap(list.append(children, cli.CommandSpec{name:"selected", description:"", options:[jobs],
+        positionals:[], children:[]}))
+    for i in 0..unselected {
+        unwrap(list.append(children, cli.CommandSpec{name:"child-" + str(i), description:"", options:[],
+            positionals:[], children:[]}))
+    }
+    return cli.CommandSpec{name:"tool", description:"", options:[], positionals:[], children:list.snapshot(children)}
+}
+
+fn parse(parser cli.Parser, args []string) int {
+    match unwrap(parser.parse(args)) {
+        cli.Outcome.Run(view) => { return unwrap(unwrap(view.get_int("jobs"))) }
+        cli.Outcome.Help(_) => { return -1 }
+    }
+    return -1
+}
+
+fn sample(unselected int) {
+    let definition = spec(unselected)
+    let args = ["selected", "-j4"]
+    let hot = unwrap(cli.compile(definition))
+    for i in 0..100 { test.equal(parse(hot, args), 4) }
+
+    for trial in 0..7 {
+        let cold_start = time.monotonic_ns()
+        let cold = parse(unwrap(cli.compile(definition)), args)
+        let cold_elapsed = time.monotonic_ns() - cold_start
+        let hot_start = time.monotonic_ns()
+        var total = 0
+        for i in 0..500 { total += parse(hot, args) }
+        let hot_elapsed = time.monotonic_ns() - hot_start
+        test.equal(cold, 4)
+        test.equal(total, 2000)
+        print(unselected, cold_elapsed, hot_elapsed // 500)
+    }
+}
+
+fn main() {
+    sample(0)
+    sample(63)
+    sample(511)
+}

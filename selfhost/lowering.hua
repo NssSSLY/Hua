@@ -256,7 +256,7 @@ fn async_wrapper(s mut State, u modules.Unit, n ast.Node, f types.Function) Resu
         let parameter = runtime_name(s,declaration(s,u,p))
         list.append(operands,add(s,u,p,"Name",parameter,annotation(s,u,p).type_name,false,[],"source")?)?
     }
-    let typ = add(s,u,n,"TypeName",task,"",false,[],"source")?
+    let typ = add(s,u,n,"TypeName",runtime_type(s,task),"",false,[],"source")?
     list.append(children,add(s,u,n,"ReturnTypes","","",false,[typ],"source")?)?
     let start = add(s,u,n,"Call","",task,false,list.snapshot(operands),"source")?
     let result = add(s,u,n,"Return","","",false,[start],"source")?

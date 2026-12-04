@@ -58,6 +58,9 @@ fn main() {
     print(join_bracket(strings.rsplit_n("a.b.c.d", ".", -3)))
     print(join_bracket(strings.rsplit_n("a.b.c.d", ".", 10)))
     print(join_bracket(strings.rsplit_n("a中😀b", "", 2)))
+    let one = strings.rsplit_n("", "", 1)
+    print(len(one), one[0] == "", len(strings.rsplit_n("", "", 2)), len(strings.rsplit_n("", ",", 2)))
+    print(len(strings.rsplit_n("", "", 0)), len(strings.rsplit_n("", "", -1)), len(strings.rsplit_n("abc", "", 1)))
 
     # 4. splitlines
     print(join_bracket(strings.splitlines("", false)))
@@ -110,6 +113,8 @@ EXPECTED = "\n".join([
     "[]",
     "[a|b|c|d]",
     "[a中😀|b]",
+    "1 true 0 1",
+    "0 0 1",
     "[]",
     "[a|b|c|d]",
     "[a|b|c|d]",

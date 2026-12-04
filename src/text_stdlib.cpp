@@ -43,7 +43,8 @@ I integer(const Value& value, const SourceSpan& span) { return as_int(value, spa
 // Inserts `separator` every three digits of the integer part of a decimal number.
 std::string grouped(const std::string& number, const std::string& separator, const SourceSpan& span) {
     if (!separator.empty() && scalar_end(separator, 0) != separator.size()) runtime_error(span, "group separator must be empty or one Unicode scalar", "E4003");
-    const std::size_t first = number[0] == '-';
+    const std::size_t first = (!number.empty() && number[0] == '-') ? 1 : 0;
+    if (first >= number.size() || number[first] < '0' || number[first] > '9') return number;
     const auto end = std::min(number.find('.'), number.size());
     std::string out = number.substr(0, first);
     for (auto i = first; i < end; ++i) {
@@ -74,11 +75,11 @@ Value invoke_text_standard(const StandardFunction& f, const std::vector<Value>& 
         auto items = cget_if<SliceValue>(&args[0].data);
         if (!items) runtime_error(s, "from_codepoints requires an int slice or array", "E4003");
         std::string out;
-        out.reserve(items->length);
+        out.reserve(std::min<std::size_t>(items->length, max_text));
         for (std::size_t i = 0; i < items->length; ++i) {
             if (!append_utf8(out, integer(sequence_read(*items, i), s))) return err("TEXT_CODEPOINT: invalid Unicode scalar at index " + std::to_string(i));
+            limit_text(out.size(), s, "from_codepoints");
         }
-        limit_text(out.size(), s, "from_codepoints");
         return ok(Value(std::move(out)));
     }
     if (n == "format_int") {
@@ -370,6 +371,7 @@ Value invoke_text_standard(const StandardFunction& f, const std::vector<Value>& 
         if (n == "rsplit_n") {
             const auto limit = integer(args[2], s);
             if (limit <= 0) return string_list({}, s);
+            if (limit == 1) return string_list({a}, s);
             cuts = static_cast<std::size_t>(limit - 1);
         }
         std::vector<std::string> out;

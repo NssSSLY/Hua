@@ -355,24 +355,29 @@ public:
         const std::size_t page_size = 4096;
         const std::size_t needed = (code_size + page_size - 1) & ~(page_size - 1);
         std::lock_guard lock(mutex_);
-        std::uint8_t* dst = alloc_pages(needed);
+        std::size_t slab_idx = 0;
+        std::size_t saved_used = 0;
+        std::uint8_t* dst = alloc_pages(needed, &slab_idx, &saved_used);
         if (!dst) return nullptr;
+        auto rollback = [&]() {
+            if (slab_idx < slabs_.size()) slabs_[slab_idx].used = saved_used;
+        };
         std::memcpy(dst, code, code_size);
         for (const auto& r : relocs) {
-            if (static_cast<std::size_t>(r.text_offset) + 8 > code_size) return nullptr;
-            if (!resolver) return nullptr;
+            if (static_cast<std::size_t>(r.text_offset) + 8 > code_size) { rollback(); return nullptr; }
+            if (!resolver) { rollback(); return nullptr; }
             const std::uintptr_t base = resolver(r.symbol_id, rodata_base);
-            if (!base) return nullptr;
+            if (!base) { rollback(); return nullptr; }
             const std::uint64_t val = static_cast<std::uint64_t>(
                 static_cast<std::int64_t>(base) + static_cast<std::int64_t>(r.addend));
             std::memcpy(dst + r.text_offset, &val, 8);
         }
 #if defined(_WIN32)
         DWORD old_prot = 0;
-        if (!VirtualProtect(dst, needed, PAGE_EXECUTE_READ, &old_prot)) return nullptr;
+        if (!VirtualProtect(dst, needed, PAGE_EXECUTE_READ, &old_prot)) { rollback(); return nullptr; }
         FlushInstructionCache(GetCurrentProcess(), dst, code_size);
 #else
-        if (mprotect(dst, needed, PROT_READ | PROT_EXEC) != 0) return nullptr;
+        if (mprotect(dst, needed, PROT_READ | PROT_EXEC) != 0) { rollback(); return nullptr; }
 #endif
         return dst;
 #else
@@ -386,10 +391,13 @@ private:
     std::mutex mutex_;
     std::vector<Slab> slabs_;
 
-    std::uint8_t* alloc_pages(std::size_t needed) {
+    std::uint8_t* alloc_pages(std::size_t needed, std::size_t* out_slab_idx = nullptr, std::size_t* out_saved_used = nullptr) {
 #if HUA_X64_JIT_SUPPORTED
-        for (auto& s : slabs_) {
+        for (std::size_t i = 0; i < slabs_.size(); ++i) {
+            auto& s = slabs_[i];
             if (s.size - s.used >= needed) {
+                if (out_slab_idx) *out_slab_idx = i;
+                if (out_saved_used) *out_saved_used = s.used;
                 auto* ptr = s.base + s.used;
                 s.used += needed;
                 return ptr;
@@ -405,10 +413,12 @@ private:
         if (raw == MAP_FAILED) raw = nullptr;
 #endif
         if (!raw) return nullptr;
+        if (out_slab_idx) *out_slab_idx = slabs_.size();
+        if (out_saved_used) *out_saved_used = 0;
         slabs_.push_back({raw, slab_size, needed});
         return raw;
 #else
-        (void)needed;
+        (void)needed; (void)out_slab_idx; (void)out_saved_used;
         return nullptr;
 #endif
     }

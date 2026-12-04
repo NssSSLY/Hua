@@ -432,7 +432,25 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
     if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME time_step1_3 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/time_step1_3_tests.py $<TARGET_FILE:hua>)
         set_tests_properties(time_step1_3 PROPERTIES LABELS "runtime-contract;stdlib-contract" TIMEOUT 30)
+        add_test(NAME cli_step1_4 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_step1_4_tests.py $<TARGET_FILE:hua>)
+        set_tests_properties(cli_step1_4 PROPERTIES LABELS "runtime-contract;stdlib-contract" TIMEOUT 120)
+        add_test(NAME config_step1_5 COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/config_step1_5_tests.py $<TARGET_FILE:hua>)
+        set_tests_properties(config_step1_5 PROPERTIES LABELS "runtime-contract;stdlib-contract" TIMEOUT 120)
+        add_test(NAME tooling_step1_6 COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/tooling_step1_6_tests.py $<TARGET_FILE:hua>)
+        set_tests_properties(tooling_step1_6 PROPERTIES LABELS "frontend-contract;stdlib-contract" TIMEOUT 120)
     endif()
+endif()
+
+if(BUILD_TESTING)
+    add_executable(hua_regex_limits_tests tests/regex_limits_tests.cpp)
+    target_link_libraries(hua_regex_limits_tests PRIVATE hua_semantics)
+    if(MINGW)
+        target_link_options(hua_regex_limits_tests PRIVATE -static)
+    endif()
+    add_test(NAME regex_limits COMMAND hua_regex_limits_tests)
+    set_tests_properties(regex_limits PROPERTIES TIMEOUT 30 LABELS "runtime-contract;stdlib-contract")
 endif()
 
 if(BUILD_TESTING)
@@ -885,6 +903,12 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/sync_stdlib_contract.py
         --repo ${CMAKE_CURRENT_SOURCE_DIR} --check --self-test)
     set_tests_properties(stdlib_contract PROPERTIES TIMEOUT 30 LABELS "runtime-contract;stdlib-contract")
+    add_test(NAME strings_step1_1 COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/strings_step1_1_tests.py $<TARGET_FILE:hua>)
+    set_tests_properties(strings_step1_1 PROPERTIES TIMEOUT 30 LABELS "runtime-contract;stdlib-contract")
+    add_test(NAME regex_step1_2 COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/regex_step1_2_tests.py $<TARGET_FILE:hua>)
+    set_tests_properties(regex_step1_2 PROPERTIES TIMEOUT 30 LABELS "runtime-contract;stdlib-contract")
 endif()
 
 if(BUILD_TESTING)

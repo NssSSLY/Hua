@@ -99,10 +99,16 @@ private:
     void fill(std::size_t maximum) {
         if (std::chrono::steady_clock::now() >= deadline_) reject("timeout","HTTP request deadline reached");
         auto read = reader_.read_until(maximum,context_,deadline_);
-        if (std::chrono::steady_clock::now() >= deadline_) reject("timeout","HTTP request deadline reached");
-        if (read.error) throw *read.error;
-        if (!read.chunk || read.chunk->empty()) reject("incomplete","connection ended before the HTTP request was complete");
-        pending_ += *read.chunk;
+        if (read.chunk && !read.chunk->empty()) {
+            pending_ += *read.chunk;
+            return;
+        }
+        if (read.error) {
+            if (read.error->code == "timeout" || std::chrono::steady_clock::now() >= deadline_)
+                reject("timeout","HTTP request deadline reached");
+            throw *read.error;
+        }
+        reject("incomplete","connection ended before the HTTP request was complete");
     }
     StreamReaderData& reader_;
     RuntimeContext* context_;
@@ -133,11 +139,20 @@ std::shared_ptr<HttpIncomingData> read_request(StreamReaderData& reader,std::siz
         !std::all_of(result->target.begin(),result->target.end(),[](unsigned char c) { return c > 32 && c < 127; }) ||
         (version != "HTTP/1.1" && version != "HTTP/1.0"))
         reject("request_line","invalid HTTP method, target, or version");
+    std::size_t header_count = 0;
     for (auto line = input.line(header_limit); !line.empty(); line = input.line(header_limit)) {
-        if (result->headers.size() == maximum_header_count) reject("header_limit","too many HTTP header fields");
+        if (header_count == maximum_header_count) reject("header_limit","too many HTTP header fields");
+        ++header_count;
         auto [name,value] = field(line);
-        if (!result->headers.emplace(std::move(name),std::move(value)).second)
-            reject("header","duplicate HTTP header field");
+        auto it = result->headers.find(name);
+        if (it != result->headers.end()) {
+            if (name == "host" || name == "content-length" || name == "transfer-encoding")
+                reject("header","duplicate HTTP header field");
+            it->second += (name == "cookie" ? "; " : ", ");
+            it->second += value;
+        } else {
+            result->headers.emplace(std::move(name),std::move(value));
+        }
     }
     if (version == "HTTP/1.1" && (!result->headers.contains("host") || result->headers.at("host").empty()))
         reject("header","HTTP/1.1 requires a Host field");
@@ -159,13 +174,15 @@ std::shared_ptr<HttpIncomingData> read_request(StreamReaderData& reader,std::siz
             if (end != "\r\n") reject("framing","missing HTTP chunk terminator");
         }
         for (auto line = input.line(header_limit); !line.empty(); line = input.line(header_limit)) {
+            if (header_count == maximum_header_count) reject("header_limit","too many HTTP header fields");
+            ++header_count;
             auto [name,value] = field(line);
             if (name == "transfer-encoding" || name == "content-length" || name == "host")
                 reject("framing","unexpected HTTP trailer field");
         }
     } else if (length != result->headers.end()) {
         const auto size = parse_size(length->second,10,body_limit);
-        body.reserve(size);
+        body.reserve(std::min<std::size_t>(size,65536));
         input.exact(size,body);
     }
     input.finish_request();

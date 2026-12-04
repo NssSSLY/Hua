@@ -597,6 +597,8 @@ Value copy_value(Value&& v,bool deep,unsigned depth,bool resource_alias) {
         p->writable=true;p->fields_readonly=false;p->path.reset();return std::move(v);
     }
     if(auto p=cget_if<ResultValue>(&v.data)) {
+        if(hua::get<Cow<ResultValue>>(v.data).shared())
+            return copy_value(static_cast<const Value&>(v),false,depth,resource_alias);
         if(p->payload) {
             if(p->payload.use_count()!=1)return copy_value(static_cast<const Value&>(v),false,depth,resource_alias);
             if(!p->writable)*p->payload=read_only(std::move(*p->payload));

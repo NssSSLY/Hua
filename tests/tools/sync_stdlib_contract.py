@@ -272,6 +272,24 @@ def build_manifest_from_repo(repo: Path, enable_step2: bool = True) -> dict[str,
                 "sdk_path": "src/std/csv.hua",
                 "since": 32,
             },
+            {
+                "module": "std.cli",
+                "repo_path": "std/cli.hua",
+                "sdk_path": "src/std/cli.hua",
+                "since": 37,
+            },
+            {
+                "module": "std.toml",
+                "repo_path": "std/toml.hua",
+                "sdk_path": "src/std/toml.hua",
+                "since": 37,
+            },
+            {
+                "module": "std.ini",
+                "repo_path": "std/ini.hua",
+                "sdk_path": "src/std/ini.hua",
+                "since": 37,
+            },
         ],
         "modules": modules_out,
     }
@@ -554,6 +572,7 @@ def validate_manifest_and_repo(repo: Path, check_sdk: bool) -> list[str]:
                 "archive.hua",
                 "native_cpp.hua",
                 "types.hua",
+                "modules.hua",
             ):
                 src_file = repo / "selfhost" / rel
                 dst_file = sdk / "src/compiler" / rel
@@ -569,6 +588,12 @@ def validate_manifest_and_repo(repo: Path, check_sdk: bool) -> list[str]:
                         f"SDK manifest source_modules mismatch for {sm['module']}: "
                         f"{sdk_source_mods.get(sm['module'])!r} != {sm['sdk_path']!r}"
                     )
+                installed = sdk / sm["sdk_path"]
+                source = repo / sm["repo_path"]
+                if not installed.is_file():
+                    errors.append(f"SDK missing installed standard module {sm['sdk_path']}")
+                elif source.is_file() and installed.read_bytes() != source.read_bytes():
+                    errors.append(f"SDK drift: {sm['sdk_path']} != {sm['repo_path']}")
 
     return errors
 
@@ -582,6 +607,9 @@ def run_negative_self_tests(repo: Path) -> None:
             "std/alg_integer.hua",
             "std/sse.hua",
             "std/csv.hua",
+            "std/cli.hua",
+            "std/toml.hua",
+            "std/ini.hua",
             "selfhost/stdlib_manifest.json",
             "selfhost/catalog.hua",
             "selfhost/signatures.hua",

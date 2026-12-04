@@ -3,6 +3,7 @@
 #include "hua/location.hpp"
 #include <array>
 #include <bit>
+#include <chrono>
 #include <exception>
 #include "hua/vm.hpp"
 #include "hua/runtime.hpp"
@@ -607,12 +608,13 @@ void VirtualMachine::recycle_scope(std::shared_ptr<Environment> env) {
     env->clear();env->parent.reset();++frame_arena_->work.retired;
     ready.push_back(std::move(env));
 }
-EntryResult VirtualMachine::run(const Bytecode& bytecode){
+EntryResult VirtualMachine::run(const Bytecode& bytecode){return run(bytecode,nullptr);}
+EntryResult VirtualMachine::run(const Bytecode& bytecode,EntryBenchmark* benchmark){
     ExecutionScope execution(context_,output_);context_->type_relations=&model_.relations;context_->resumable=true;
     struct CowScope {bool old;CowScope():old(cow_values){cow_values=true;}~CowScope(){cow_values=old;}} cow;
-    sync_wait(run_body(bytecode,execution),*context_);return std::move(entry_);
+    sync_wait(run_body(bytecode,execution,benchmark),*context_);return std::move(entry_);
 }
-Routine<void> VirtualMachine::run_body(const Bytecode& bytecode,ExecutionScope& execution){
+Routine<void> VirtualMachine::run_body(const Bytecode& bytecode,ExecutionScope& execution,EntryBenchmark* benchmark){
     if(model_.external)model_.external->reset();
     bytecode_=&bytecode;steps_=0;frames_.clear();stack_.clear();function_layouts_.clear();field_types_.clear();enum_layouts_.clear();record_layouts_.clear();code_layouts_.clear();builtin_layout_={};register_codes_.clear();register_max_=value_max_=0;register_user_base_=0;
     frame_arena_=std::make_shared<FrameArena>();
@@ -629,10 +631,33 @@ Routine<void> VirtualMachine::run_body(const Bytecode& bytecode,ExecutionScope& 
     try{
         frames_.push_back({&bytecode.initializer,nullptr,0,0,{},global_,{},&initial_layout});(co_await dispatch());
         if(auto main=model_.functions.find(entry_name_);main!=model_.functions.end()){
-            entry_span=main->second->span;completed_.reset();
-            Instruction site{};site.span=entry_span;(co_await call(Callable{main->second,"",{}},{},site));if(frames_.empty())stack_.clear();else (co_await dispatch());
-            if(completed_)returned=std::move(*completed_);
-            if(hua::holds_alternative<TaskValue>(returned.data))returned=co_await context_->tasks->await_async(returned,entry_span);
+            entry_span=main->second->span;
+            Instruction site{};site.span=entry_span;
+            const auto rounds = benchmark ? benchmark->warmup + benchmark->samples : 1u;
+            const auto repetitions = benchmark ? benchmark->iterations : 1u;
+            using Clock = std::chrono::steady_clock;
+            bool failed = false;
+            for (unsigned round = 0; round < rounds && !failed; ++round) {
+                const bool measured = benchmark && round >= benchmark->warmup;
+                const auto started = measured ? Clock::now() : Clock::time_point{};
+                for (unsigned step = 0; step < repetitions; ++step) {
+                    completed_.reset();
+                    co_await call(Callable{main->second,"",{}},{},site);
+                    if (frames_.empty()) stack_.clear(); else co_await dispatch();
+                    if (completed_) returned = std::move(*completed_);
+                    if (hua::holds_alternative<TaskValue>(returned.data))
+                        returned = co_await context_->tasks->await_async(returned,entry_span);
+                    if (benchmark) {
+                        const auto* result = cget_if<ResultValue>(&returned.data);
+                        if (result && !result->ok) {
+                            failed = true;
+                            break;
+                        }
+                    }
+                }
+                if (measured && !failed)
+                    benchmark->sample_ns.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-started).count());
+            }
         }
     }catch(...){error=std::current_exception();}
     if(is_program_exit(error))error=co_await cleanup_exit(error);

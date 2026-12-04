@@ -9,5 +9,5 @@ struct RegexData;
 struct RegexMatchData;
 struct ProcessChildData;
 Value invoke_regex_standard(const StandardFunction& function, const std::vector<Value>& arguments,
-                            const SourceSpan& span);
+                            const SourceSpan& span, RuntimeContext* context);
 } // namespace hua

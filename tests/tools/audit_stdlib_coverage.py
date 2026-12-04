@@ -632,7 +632,7 @@ def main() -> None:
     summary = {
         "total_builtin_stdlib_functions": len(rows),
         "total_builtin_modules": len(by_module),
-        "sdk_source_modules": ["std.alg_integer", "std.sse", "std.csv"],
+        "sdk_source_modules": ["std.alg_integer", "std.sse", "std.csv", "std.cli", "std.toml", "std.ini"],
         "core_builtins": len(core_names),
         "host_supported": sum(1 for r in rows if r["host"]),
         "sh_check_supported": sum(1 for r in rows if r["sh_check"]),

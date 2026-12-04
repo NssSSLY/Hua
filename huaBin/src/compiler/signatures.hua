@@ -570,6 +570,16 @@ pub fn signature(target string) Signature? {
         if name == "format_rfc3339" { return Signature{parameters:["int"],result:"string",mutates:false,writable:false} }
         if name == "format_rfc3339_offset" { return Signature{parameters:["int","int"],result:"string",mutates:false,writable:false} }
         if name == "parse_rfc3339" { return Signature{parameters:["string"],result:"Result<int,string>",mutates:false,writable:false} }
+        if name == "utc" { return Signature{parameters:[],result:"std.time.Zone",mutates:false,writable:false} }
+        if name == "load_zone" { return Signature{parameters:["string"],result:"Result<std.time.Zone,string>",mutates:false,writable:false} }
+        if name == "local_zone" { return Signature{parameters:[],result:"Result<std.time.Zone,string>",mutates:false,writable:false} }
+        if name == "offset_seconds" { return Signature{parameters:["int","std.time.Zone"],result:"Result<int,string>",mutates:false,writable:false} }
+        if name == "compile_layout" { return Signature{parameters:["string"],result:"Result<std.time.Layout,string>",mutates:false,writable:false} }
+        if name == "format_in" { return Signature{parameters:["int","std.time.Layout","std.time.Zone"],result:"Result<string,string>",mutates:false,writable:false} }
+        if name == "parse_in" { return Signature{parameters:["string","std.time.Layout","std.time.Zone"],result:"Result<int,string>",mutates:false,writable:false} }
+        if name == "parse_candidates" { return Signature{parameters:["string","std.time.Layout","std.time.Zone"],result:"Result<[]int,string>",mutates:false,writable:false} }
+        if name == "parse_iso8601" { return Signature{parameters:["string"],result:"Result<int,string>",mutates:false,writable:false} }
+        if name == "format_rfc3339_in" { return Signature{parameters:["int","std.time.Zone"],result:"Result<string,string>",mutates:false,writable:false} }
         if name == "monotonic_ns" { return Signature{parameters:[],result:"int",mutates:false,writable:false} }
         if name == "unix_ms" { return Signature{parameters:[],result:"int",mutates:false,writable:false} }
         return nil

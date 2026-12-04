@@ -337,6 +337,9 @@ void lower_declarations(Node &program) {
                 "arg" + field->text.substr(start, end - start)));
           } else
             init->add(std::make_unique<Node>(N::Nil, variant->span));
+          // The module linker qualifies enum payload types in field names.
+          if (field->children.size() > 1)
+            init->add(clone(*field->children[1]));
           value->add(std::move(init));
         }
         ret->add(std::move(value));

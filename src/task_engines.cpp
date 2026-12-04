@@ -10,7 +10,7 @@ Value snapshot(const Value& input,const std::function<Callable(const Callable&,u
     if(depth>64)runtime_error({},"task snapshot contains a cycle or is too deep","E4104");
     if (hua::holds_alternative<TcpAcceptorValue>(input.data)) return input;
     bool file=hua::holds_alternative<FileValue>(input.data)||hua::holds_alternative<NativeHandleValue>(input.data)||hua::holds_alternative<ReaderValue>(input.data)||hua::holds_alternative<WriterValue>(input.data)||hua::holds_alternative<HttpStreamValue>(input.data)||hua::holds_alternative<ProcessChildValue>(input.data)||
-        hua::holds_alternative<TcpListenerValue>(input.data)||hua::holds_alternative<TcpConnectionValue>(input.data);
+        hua::holds_alternative<TcpListenerValue>(input.data)||hua::holds_alternative<TcpConnectionValue>(input.data)||hua::holds_alternative<TaskValue>(input.data);
     if(holds<Callable>(input.data))try{file=contains_file(input);}
     catch(const Diagnostic& error){
         if(error.code()=="E4099")runtime_error({},"task snapshot contains a cycle or is too deep","E4104");
@@ -38,7 +38,7 @@ Value snapshot(const Value& input,const std::function<Callable(const Callable&,u
 }
 void transferable(const Value& v,unsigned depth=0){
     if(hua::holds_alternative<FileValue>(v.data)||hua::holds_alternative<NativeHandleValue>(v.data)||hua::holds_alternative<ReaderValue>(v.data)||hua::holds_alternative<WriterValue>(v.data)||hua::holds_alternative<HttpStreamValue>(v.data)||hua::holds_alternative<ProcessChildValue>(v.data)||
-       hua::holds_alternative<TcpListenerValue>(v.data)||hua::holds_alternative<TcpConnectionValue>(v.data)||hua::holds_alternative<TcpAcceptorValue>(v.data))runtime_error({},"task results cannot contain File, NativeHandle, Stream, HttpStreamResponse, or ProcessChild","E4104");
+       hua::holds_alternative<TcpListenerValue>(v.data)||hua::holds_alternative<TcpConnectionValue>(v.data)||hua::holds_alternative<TcpAcceptorValue>(v.data)||hua::holds_alternative<TaskValue>(v.data))runtime_error({},"task results cannot contain File, NativeHandle, Stream, HttpStreamResponse, ProcessChild, Tcp, or Task handles","E4104");
     if(depth>64)runtime_error({},"task result is cyclic or too deep","E4104");
     if(holds<Callable>(v.data))runtime_error({},"task results cannot contain closures","E4104");
     if(auto p=cget_if<PlainRecord>(&v.data);p&&depth+p->layout->depth>64)runtime_error({},"task result is cyclic or too deep","E4104");
@@ -71,8 +71,8 @@ void validate_callable(const Callable& f,const SourceSpan& span){
 }
 }
 Value Interpreter::isolated(const Value& value,unsigned depth){
-    return snapshot(value,[&](const Callable& f,unsigned d){auto out=f;if(out.receiver())out.set_receiver(hua::get<StructValue>(isolated(Value(*out.receiver()),depth+d).data));
-        if(out.closure()){auto env=managed<Environment>();auto old=std::static_pointer_cast<Environment>(out.closure());for(const auto& [name,b]:old->bindings)env->bindings.emplace(name,Binding{isolated(b.value,depth+d),b.type,false});out.set_closure(env);std::weak_ptr<Environment> weak=env;out.set_resource_guard([weak](unsigned d){if(auto e=weak.lock())for(const auto& [_,b]:e->bindings)if(contains_file(b.value,d+1))return true;return false;});}return out;},depth);
+    return snapshot(value,[&](const Callable& f,unsigned d){auto out=f;if(out.receiver())out.set_receiver(hua::get<StructValue>(isolated(Value(*out.receiver()),d).data));
+        if(out.closure()){auto env=managed<Environment>();auto old=std::static_pointer_cast<Environment>(out.closure());for(const auto& [name,b]:old->bindings)env->bindings.emplace(name,Binding{isolated(b.value,d),b.type,false});out.set_closure(env);std::weak_ptr<Environment> weak=env;out.set_resource_guard([weak](unsigned d){if(auto e=weak.lock())for(const auto& [_,b]:e->bindings)if(contains_file(b.value,d+1))return true;return false;});}return out;},depth);
 }
 Routine<Value> Interpreter::launch(const Callable& callable,const std::vector<Value>& args,const Node& site,std::vector<I> batch,std::string element,bool contextual){
     validate_callable(callable,site.span);auto type=task_result_type(callable);
@@ -112,8 +112,8 @@ Routine<Value> Interpreter::parallel(const std::vector<Value>& args,const Node& 
     co_return Value(SliceValue{storage,0,storage->size(),true,element});
 }
 Value VirtualMachine::isolated(const Value& value,unsigned depth){
-    return snapshot(value,[&](const Callable& f,unsigned d){auto out=f;if(out.receiver())out.set_receiver(hua::get<StructValue>(isolated(Value(*out.receiver()),depth+d).data));
-        if(out.closure()){auto env=managed<Environment>();auto old=std::static_pointer_cast<Environment>(out.closure());for(const auto& [name,b]:old->bindings)env->bindings.emplace(name,Binding{isolated(b.value,depth+d),b.type,false});out.set_closure(env);std::weak_ptr<Environment> weak=env;out.set_resource_guard([weak](unsigned d){if(auto e=weak.lock())for(const auto& [_,b]:e->bindings)if(contains_file(b.value,d+1))return true;return false;});}return out;},depth);
+    return snapshot(value,[&](const Callable& f,unsigned d){auto out=f;if(out.receiver())out.set_receiver(hua::get<StructValue>(isolated(Value(*out.receiver()),d).data));
+        if(out.closure()){auto env=managed<Environment>();auto old=std::static_pointer_cast<Environment>(out.closure());for(const auto& [name,b]:old->bindings)env->bindings.emplace(name,Binding{isolated(b.value,d),b.type,false});out.set_closure(env);std::weak_ptr<Environment> weak=env;out.set_resource_guard([weak](unsigned d){if(auto e=weak.lock())for(const auto& [_,b]:e->bindings)if(contains_file(b.value,d+1))return true;return false;});}return out;},depth);
 }
 Routine<Value> VirtualMachine::launch(const Callable& callable,const std::vector<Value>& args,const Instruction& site,std::vector<I> batch,std::string element,bool contextual){
     validate_callable(callable,site.span);auto type=task_result_type(callable);

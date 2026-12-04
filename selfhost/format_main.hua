@@ -1,0 +1,139 @@
+import lexer as lexer
+import parser as parser
+import std.buffer as buffer
+import std.fs as fs
+import std.io as io
+import std.os as os
+import std.path as path
+import std.strings as strings
+
+fn closing(kind string) bool { return kind == "}" || kind == ")" || kind == "]" }
+fn opening(kind string) bool { return kind == "{" || kind == "(" || kind == "[" }
+
+fn spaced_operator(kind string) bool {
+    return kind == "=" || kind == "=>" || kind == "==" || kind == "!=" ||
+        kind == "<=" || kind == ">=" || kind == "<<" || kind == ">>" ||
+        kind == "|" || kind == "^" ||
+        kind == "+=" || kind == "-=" || kind == "*=" || kind == "/=" ||
+        kind == "%=" || kind == "**=" || kind == "//=" || kind == "&&" || kind == "||" ||
+        kind == "//" || kind == "/" || kind == "%" || kind == "**"
+}
+
+fn binary(kind string, left string) bool {
+    if kind != "+" && kind != "-" && kind != "*" { return false }
+    return left == "identifier" || left == "integer" || left == "float" || left == "string" ||
+        left == "true" || left == "false" || left == "nil" || closing(left) || left == "?"
+}
+
+fn space_between(left string, right string, had_space bool, left_binary bool) bool {
+    if left == "comment" || right == "comment" { return true }
+    if right == "," || right == ":" || right == "." || right == ")" || right == "]" || right == "?" { return false }
+    if left == "." || left == "(" || left == "[" || left == "@" { return false }
+    if left == "{" && right == "}" { return false }
+    if left == "{" || right == "}" || right == "{" || left == "," || left == ":" { return true }
+    if spaced_operator(left) || spaced_operator(right) || left_binary || binary(right,left) { return true }
+    return had_space
+}
+
+fn indent(out mut Buffer, depth int) {
+    for i in 0..depth { buffer.write_str(out,"    ") }
+}
+
+fn format(text string, name string) Result<string> {
+    let limits = parser.compiler_limits()
+    if strings.len_bytes(text) > limits.source_bytes {
+        return err("E8202@1:1 source byte budget")
+    }
+    let bom = unwrap(strings.from_codepoints([65279]))
+    let source = unwrap_or(strings.strip_prefix(text,bom),text)
+    let normalized = strings.replace(strings.replace(source,"\r\n","\n"),"\r","\n")
+    let crlf = normalized != source && strings.replace(normalized,"\n","\r\n") == source
+    var input = normalized
+    if input != "" && !strings.ends_with(input,"\n") { input += "\n" }
+    parser.parse_compiler(input,name)?
+    let tokens = lexer.scan_layout(input,limits.tokens)?
+    var out = buffer.new()
+    var depth = 0
+    var line_start = true
+    var previous = ""
+    var previous_binary = false
+    var end = 0
+    for token in tokens {
+        let kind = token.kind
+        if kind == "end" { break }
+        if kind == "newline" {
+            buffer.write_str(out,"\n")
+            line_start = true
+            previous = ""
+            previous_binary = false
+        } else {
+            if closing(kind) { depth -= 1 }
+            if line_start { indent(out,depth) }
+            else if space_between(previous,kind,token.start > end,previous_binary) { buffer.write_str(out," ") }
+            let raw = unwrap(strings.slice(input,token.start,token.end))
+            buffer.write_str(out,raw)
+            if opening(kind) { depth += 1 }
+            previous_binary = binary(kind,previous)
+            previous = kind
+            line_start = false
+        }
+        end = token.end
+    }
+    var result = buffer.take_text(out)?
+    let checked = lexer.scan_layout(result,limits.tokens)?
+    if len(checked) != len(tokens) { return err("E8203 formatter changed token count") }
+    for i in 0..len(tokens) {
+        if checked[i].kind != tokens[i].kind || checked[i].text != tokens[i].text {
+            return err("E8203 formatter changed a token")
+        }
+    }
+    if crlf { result = strings.replace(result,"\n","\r\n") }
+    if strings.starts_with(text,bom) { result = bom + result }
+    if strings.len_bytes(result) > limits.source_bytes {
+        return err("E8202@1:1 formatted source exceeds byte budget")
+    }
+    return ok(result)
+}
+
+fn write_formatted(file string, original string, updated string) Result<void> {
+    let temporary = fs.temp_file(path.dirname(file)?,".hua-fmt-")?
+    let written = fs.write_text(temporary,updated)
+    if is_err(written) {
+        fs.remove(temporary)
+        return err(unwrap_err(written))
+    }
+    let current = fs.read_text(file)
+    if is_err(current) || unwrap(current) != original {
+        fs.remove(temporary)
+        return err("source changed while formatting")
+    }
+    let replaced = fs.replace(temporary,file)
+    if is_err(replaced) {
+        fs.remove(temporary)
+        return err(unwrap_err(replaced))
+    }
+    return ok()
+}
+
+fn run(mode string, file string) Result<void> {
+    let source = fs.read_text(file)?
+    let result = format(source,file)?
+    if mode == "--stdout" { io.write(result)? }
+    else if result != source {
+        if mode == "--check" { return err("formatting needed") }
+        write_formatted(file,source,result)?
+    }
+    return ok()
+}
+
+fn main() {
+    let args = os.args()
+    if len(args) != 2 { os.exit(2) }
+    let mode = args[0]
+    if mode != "--stdout" && mode != "--check" && mode != "--write" { os.exit(2) }
+    let result = run(mode,args[1])
+    if is_err(result) {
+        io.write_err(args[1]+": "+unwrap_err(result)+"\n")
+        os.exit(1)
+    }
+}

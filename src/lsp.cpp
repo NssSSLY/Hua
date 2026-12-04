@@ -2,6 +2,7 @@
 #include "hua/ast.hpp"
 #include "hua/json.hpp"
 #include "hua/lexer.hpp"
+#include "hua/lowering.hpp"
 #include "hua/module.hpp"
 #include "hua/parser.hpp"
 #include "hua/sema.hpp"
@@ -346,7 +347,7 @@ const std::vector<std::string_view>& builtin_type_list() {
         "int", "float", "bool", "string", "byte", "void",
         "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
         "f32", "f64", "usize", "isize",
-        "List", "Map", "map", "Result", "Task", "Bytes", "Buffer", "Json", "Deque", "NativeHandle",
+        "List", "map", "Result", "Task", "Bytes", "Buffer", "Json", "Deque", "NativeHandle",
         "ptr", "ref"
     };
     return list;
@@ -354,8 +355,11 @@ const std::vector<std::string_view>& builtin_type_list() {
 
 const std::vector<std::string_view>& builtin_fn_list() {
     static const std::vector<std::string_view> list = {
-        "print", "println", "len", "str", "int", "float", "bool", "byte",
-        "Ok", "Err", "Some", "None", "append", "push", "pop", "clone", "panic", "assert"
+        "print", "len", "str", "int", "float", "bool", "byte",
+        "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "usize", "isize",
+        "ok", "err", "unwrap", "unwrap_or", "unwrap_err",
+        "is_ok", "is_err", "is_some", "is_none",
+        "has", "delete", "clone", "min", "max", "clamp", "abs", "sqrt", "type", "sizeof", "alignof"
     };
     return list;
 }
@@ -407,8 +411,8 @@ std::string render_type_node(const Node& node) {
     case N::SliceType:
         return node.children.empty() ? "[]" : "[]" + render_type_node(*node.children[0]);
     case N::ArrayType:
-        if (node.children.size() >= 2)
-            return "[" + node.children[1]->text + "]" + render_type_node(*node.children[0]);
+        if (!node.children.empty())
+            return "[" + node.text + "]" + render_type_node(*node.children[0]);
         return "[]";
     case N::OptionalType:
         return node.children.empty() ? "?" : render_type_node(*node.children[0]) + "?";
@@ -1523,6 +1527,8 @@ private:
             } else {
                 try {
                     auto tree = Parser(doc.tokens).parse();
+                    lower_declarations(*tree);
+                    lower_language(*tree);
                     std::vector<Diagnostic> errors, warnings;
                     if (auto model = SemanticAnalyzer{}.analyze_for_check(*tree, errors, {}, &warnings))
                         enrich_from_sema(*tree, *model, doc.source->filename(), doc.symbols);
@@ -1804,7 +1810,7 @@ private:
                 for (std::string_view mod : standard_modules) {
                     add_item(std::string(mod), 9, "standard library module");
                 }
-                for (std::string_view sdk_mod : {"alg_integer", "csv", "sse"}) {
+                for (std::string_view sdk_mod : {"alg_integer", "cli", "csv", "ini", "sse", "toml"}) {
                     add_item(std::string(sdk_mod), 9, "SDK Hua standard module");
                 }
                 return JsonOut::array(items);

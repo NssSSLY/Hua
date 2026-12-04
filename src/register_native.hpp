@@ -374,7 +374,8 @@ public:
         if (buffer_batch_) {
             constexpr std::size_t max_buffer_bytes = 128 * 1024 * 1024;
             const auto& header = buf_headers_[buffer_batch_->slot];
-            if (visits > (max_buffer_bytes - header.len) / buffer_batch_->iteration_text.size()) return {};
+            if (header.len > max_buffer_bytes ||
+                visits > (max_buffer_bytes - header.len) / buffer_batch_->iteration_text.size()) return {};
         }
 
         // Pre-grow append lists once all guards have passed.
@@ -383,7 +384,14 @@ public:
             if (in.appends_per_iter > 0 && visits > 0) {
                 auto* list = static_cast<ListData*>(list_headers_[k].owner);
                 const std::size_t target = saved_lens[k] + static_cast<std::size_t>(visits * in.appends_per_iter);
-                list->ints.resize(target);
+                try { list->ints.resize(target); }
+                catch (const std::bad_alloc&) {
+                    for (std::size_t j = 0; j < k; ++j) {
+                        if (list_inputs_[j].appends_per_iter > 0)
+                            static_cast<ListData*>(list_headers_[j].owner)->ints.resize(saved_lens[j]);
+                    }
+                    return {};
+                }
                 list_headers_[k].data = list->ints.data();
                 list_headers_[k].cap = static_cast<std::uint64_t>(target);
             }

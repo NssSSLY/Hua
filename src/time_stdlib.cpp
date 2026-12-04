@@ -98,7 +98,8 @@ Value parse_duration(const std::string& original){
         if(v>limit/unit)return range();
         v*=unit;
         if(f>0){v+=static_cast<U>(static_cast<double>(f)*(static_cast<double>(unit)/scale));if(v>limit)return range();}
-        total+=v;if(total>limit)return range();
+        if(v>limit-total)return range();
+        total+=v;
     }
     if(neg)return standard_result(Value(static_cast<I>(U(0)-total)),true,"int");
     if(total>limit-1)return range();
@@ -116,7 +117,13 @@ Value invoke_time_standard(const StandardFunction& f,const std::vector<Value>& a
     if(args.size()!=f.parameters.size())runtime_error(s,"standard function argument count mismatch","E4003");
     if (f.since == 37) return invoke_zoned_time(f,args,s);
     const auto& name=f.name;
-    if(name=="since_ns")return Value(monotonic_now_ns(s)-integer(args[0],s));
+    if(name=="since_ns"){
+        const I now = monotonic_now_ns(s), start = integer(args[0],s);
+        if((start < 0 && now > std::numeric_limits<I>::max() + start) ||
+           (start > 0 && now < std::numeric_limits<I>::min() + start))
+            runtime_error(s, "monotonic duration overflow", "E4002");
+        return Value(now - start);
+    }
     if(name=="format_duration")return Value(format_duration(integer(args[0],s)));
     if(name=="parse_duration")return parse_duration(text(args[0],s));
     if(name=="is_leap_year")return Value(leap(integer(args[0],s)));

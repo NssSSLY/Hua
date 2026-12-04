@@ -129,7 +129,7 @@ NodePtr Parser::statement() {
         std::vector<std::string> attributes;
         while(accept(K::At)) {
             auto name=expect(K::Identifier,"expected attribute name");std::string value=name.text;
-            if(value!="deprecated"&&value!="doc"&&value!="inline"&&value!="noinline"&&value!="entry"&&value!="test")fail(name,"unsupported attribute `"+value+"`","E2002");
+            if(value!="deprecated"&&value!="doc"&&value!="inline"&&value!="noinline"&&value!="entry"&&value!="test"&&value!="bench")fail(name,"unsupported attribute `"+value+"`","E2002");
             if(accept(K::LParen)){auto argument=expect(K::String,"attribute argument must be a string");if(name.text!="deprecated"&&name.text!="doc")fail(name,"attribute takes no arguments","E2002");value+="=";for(unsigned char c:argument.text){constexpr char hex[]="0123456789abcdef";value+=hex[c>>4];value+=hex[c&15];}expect(K::RParen,"expected ) after attribute");}
             else if(value=="deprecated"||value=="doc")fail(name,"attribute requires a string argument","E2002");
             for(const auto& old:attributes)if(old.substr(0,old.find('='))==name.text)fail(name,"duplicate attribute","E2002");
@@ -137,7 +137,7 @@ NodePtr Parser::statement() {
         }
         bool pub=accept(K::Pub);
         if(accept(K::Async)){node=function(pub,false);node->text+=" async";}else if(at(K::Fn))node=function(pub,false);else if(at(K::Struct))node=structure(pub);else fail(peek(),"attributes require a function or struct declaration","E2002");
-        for(const auto& attribute:attributes){if(node->kind!=N::Function&&(attribute=="inline"||attribute=="noinline"||attribute=="entry"||attribute=="test"))fail(peek(),"function attribute used on a struct","E2002");node->text+=" @"+attribute;}
+        for(const auto& attribute:attributes){if(node->kind!=N::Function&&(attribute=="inline"||attribute=="noinline"||attribute=="entry"||attribute=="test"||attribute=="bench"))fail(peek(),"function attribute used on a struct","E2002");node->text+=" @"+attribute;}
         if(node->text.find(" @inline")!=std::string::npos&&node->text.find(" @noinline")!=std::string::npos)fail(peek(),"conflicting inline attributes","E2002");
     }
     else if (at(K::Let) || at(K::Var) || at(K::Const)) node = variable();
@@ -311,7 +311,20 @@ NodePtr Parser::generic_parameters(){
 }
 bool Parser::specialization_ahead() const {
     if(!at(K::Less))return false;int depth=0;
-    for(std::size_t i=pos_;i<tokens_.size()&&i<pos_+192;++i){auto k=tokens_[i].kind;if(k==K::Less)++depth;else if(k==K::Greater)--depth;else if(k==K::ShiftRight)depth-=2;else if(k==K::Newline||k==K::End||k==K::Assign)return false;if(depth<=0)return i+1<tokens_.size()&&(tokens_[i+1].kind==K::LParen||tokens_[i+1].kind==K::LBrace);}
+    for(std::size_t i=pos_;i<tokens_.size()&&i<pos_+192;++i){
+        auto k=tokens_[i].kind;
+        if(k==K::Less)++depth;
+        else if(k==K::Greater)--depth;
+        else if(k==K::ShiftRight)depth-=2;
+        else if(k==K::Newline||k==K::End||k==K::Assign||k==K::And||k==K::Or||
+                k==K::Equal||k==K::NotEqual||k==K::LessEqual||k==K::GreaterEqual||
+                k==K::Plus||k==K::Minus||k==K::Star||k==K::Slash||k==K::FloorDivide||k==K::Percent||k==K::Power||
+                k==K::BitAnd||k==K::BitOr||k==K::BitXor||k==K::ShiftLeft||k==K::Not||k==K::BitNot||
+                k==K::PlusAssign||k==K::MinusAssign||k==K::StarAssign||k==K::SlashAssign||k==K::PercentAssign||
+                k==K::PowerAssign||k==K::FloorAssign)
+            return false;
+        if(depth<=0)return i+1<tokens_.size()&&(tokens_[i+1].kind==K::LParen||tokens_[i+1].kind==K::LBrace);
+    }
     return false;
 }
 NodePtr Parser::structure(bool is_public) {

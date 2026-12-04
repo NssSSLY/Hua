@@ -1,0 +1,1003 @@
+import std.buffer as buffer
+import std.bytes as bytes
+import std.error as error
+import std.json as json
+import std.list as list
+import std.strings as strings
+
+pub struct FloatValue {
+    kind string
+    value float
+}
+
+pub struct DateTime {
+    kind string
+    text string
+}
+
+pub interface Value {
+    fn kind() string
+    fn get(key string) Result<Value?, error.Value>
+    fn at(index int) Result<Value?, error.Value>
+    fn keys() Result<[]string, error.Value>
+    fn size() Result<int, error.Value>
+    fn as_string() Result<string, error.Value>
+    fn as_int() Result<int, error.Value>
+    fn as_bool() Result<bool, error.Value>
+    fn as_float() Result<FloatValue, error.Value>
+    fn as_datetime() Result<DateTime, error.Value>
+}
+
+pub struct Document {
+    root Value
+}
+
+struct Node {
+    tag string
+    text string
+    integer int
+    decimal float
+    flag bool
+    mode string
+    depth int
+    head int
+    tail int
+    count int
+}
+
+struct Edge {
+    key string
+    node int
+    next int
+}
+
+struct Arena {
+    nodes List<Node>
+    edges List<Edge>
+    lookup map[string]int
+}
+
+struct View {
+    nodes []Node
+    edges []Edge
+    lookup map[string]int
+    id int
+}
+
+struct Cursor {
+    text string
+    raw Bytes
+    size int
+    pos int
+    line int
+    column int
+    arena Arena
+}
+
+struct Number {
+    raw Bytes
+    size int
+    pos int
+}
+
+fn failure(code string, message string) error.Value {
+    return unwrap(error.make("toml", code, message))
+}
+
+fn located(c Cursor, e error.Value) error.Value {
+    return error.with_context(e, "line " + str(c.line) + ", column " + str(c.column) + ", byte " + str(c.pos))
+}
+
+fn invalid(c Cursor, message string) error.Value { return located(c, failure("syntax", message)) }
+
+fn mismatch(expected string) error.Value {
+    return failure("wrong_type", "expected TOML " + expected)
+}
+
+fn shape(tag string, depth int) Node {
+    return Node{tag:tag, text:"", integer:0, decimal:0.0, flag:false, mode:"",
+        depth:depth, head:-1, tail:-1, count:0}
+}
+
+fn empty_arena() Arena {
+    let nodes []Node = []
+    let edges []Edge = []
+    return Arena{nodes:list.from_slice(nodes), edges:list.from_slice(edges), lookup:map[string]int{}}
+}
+
+fn node(a Arena, id int) Node { return unwrap(list.get(a.nodes, id)) }
+
+fn add(a mut Arena, entry Node) Result<int, error.Value> {
+    if entry.depth > 64 || list.len(a.nodes) >= 100000 {
+        return err(failure("limit", "TOML node or nesting limit exceeded"))
+    }
+    let id = list.len(a.nodes)
+    unwrap(list.append(a.nodes, entry))
+    return ok(id)
+}
+
+fn update(a mut Arena, id int, entry Node) {
+    unwrap(list.set(a.nodes, id, entry))
+}
+
+fn index_key(id int, key string) string { return str(id) + ":" + key }
+
+fn target(a Arena, id int, key string) int {
+    return unwrap_or(a.lookup[index_key(id, key)], -1)
+}
+
+fn attach(a mut Arena, parent int, key string, id int) Result<void, error.Value> {
+    let address = index_key(parent, key)
+    if has(a.lookup, address) { return err(failure("duplicate_key", "duplicate TOML key")) }
+    var owner = node(a, parent)
+    let edge = list.len(a.edges)
+    unwrap(list.append(a.edges, Edge{key:key, node:id, next:-1}))
+    if owner.tail < 0 { owner.head = edge }
+    else {
+        var previous = unwrap(list.get(a.edges, owner.tail))
+        previous.next = edge
+        unwrap(list.set(a.edges, owner.tail, previous))
+    }
+    owner.tail = edge
+    owner.count += 1
+    update(a, parent, owner)
+    a.lookup[address] = id
+    return ok()
+}
+
+fn freeze(a Arena, id int) Value {
+    let value Value = View{nodes:list.snapshot(a.nodes), edges:list.snapshot(a.edges), lookup:a.lookup, id:id}
+    return value
+}
+
+fn view_at(v View, id int) Value {
+    let value Value = View{nodes:v.nodes, edges:v.edges, lookup:v.lookup, id:id}
+    return value
+}
+
+pub fn View.kind() string { return self.nodes[self.id].tag }
+
+pub fn View.get(key string) Result<Value?, error.Value> {
+    if self.kind() != "table" { return err(mismatch("table")) }
+    let id = self.lookup[index_key(self.id, key)]
+    if is_none(id) { return ok(nil) }
+    return ok(view_at(self, unwrap(id)))
+}
+
+pub fn View.at(index int) Result<Value?, error.Value> {
+    if self.kind() != "array" { return err(mismatch("array")) }
+    let id = self.lookup[index_key(self.id, str(index))]
+    if is_none(id) { return ok(nil) }
+    return ok(view_at(self, unwrap(id)))
+}
+
+pub fn View.keys() Result<[]string, error.Value> {
+    if self.kind() != "table" { return err(mismatch("table")) }
+    let empty []string = []
+    var keys = list.from_slice(empty)
+    var edge = self.nodes[self.id].head
+    while edge >= 0 {
+        let entry = self.edges[edge]
+        unwrap(list.append(keys, entry.key))
+        edge = entry.next
+    }
+    return ok(list.snapshot(keys))
+}
+
+pub fn View.size() Result<int, error.Value> {
+    let n = self.nodes[self.id]
+    if n.tag != "table" && n.tag != "array" { return err(mismatch("table or array")) }
+    return ok(n.count)
+}
+
+pub fn View.as_string() Result<string, error.Value> {
+    let n = self.nodes[self.id]
+    if n.tag != "string" { return err(mismatch("string")) }
+    return ok(n.text)
+}
+
+pub fn View.as_int() Result<int, error.Value> {
+    let n = self.nodes[self.id]
+    if n.tag != "integer" { return err(mismatch("integer")) }
+    return ok(n.integer)
+}
+
+pub fn View.as_bool() Result<bool, error.Value> {
+    let n = self.nodes[self.id]
+    if n.tag != "bool" { return err(mismatch("boolean")) }
+    return ok(n.flag)
+}
+
+pub fn View.as_float() Result<FloatValue, error.Value> {
+    let n = self.nodes[self.id]
+    if n.tag != "float" { return err(mismatch("float")) }
+    return ok(FloatValue{kind:n.mode, value:n.decimal})
+}
+
+fn date_kind(kind string) bool {
+    return kind == "datetime" || kind == "datetime-local" || kind == "date-local" || kind == "time-local"
+}
+
+pub fn View.as_datetime() Result<DateTime, error.Value> {
+    let n = self.nodes[self.id]
+    if !date_kind(n.tag) { return err(mismatch("date or time")) }
+    return ok(DateTime{kind:n.tag, text:n.text})
+}
+
+pub fn get(document Document, path []string) Result<Value?, error.Value> {
+    var current = document.root
+    for key in path {
+        let next = current.get(key)?
+        if is_none(next) { return ok(nil) }
+        current = unwrap(next)
+    }
+    return ok(current)
+}
+
+fn raw_at(raw Bytes, size int, position int) int {
+    if position >= size { return -1 }
+    return unwrap(bytes.at(raw, position))
+}
+
+fn peek(c Cursor) int { return raw_at(c.raw, c.size, c.pos) }
+
+fn ahead(c Cursor, offset int) int { return raw_at(c.raw, c.size, c.pos + offset) }
+
+fn advance(c mut Cursor, byte int) {
+    c.pos += 1
+    if byte == 10 {
+        c.line += 1
+        c.column = 1
+    } else if byte < 128 || byte >= 192 {
+        c.column += 1
+    }
+}
+
+fn accept(c mut Cursor, byte int) bool {
+    if peek(c) != byte { return false }
+    advance(c, byte)
+    return true
+}
+
+fn whitespace(c mut Cursor) {
+    var b = peek(c)
+    while b == 32 || b == 9 {
+        advance(c, b)
+        b = peek(c)
+    }
+}
+
+fn newline(c mut Cursor) bool {
+    if accept(c, 10) { return true }
+    if peek(c) == 13 && ahead(c, 1) == 10 {
+        advance(c, 13)
+        advance(c, 10)
+        return true
+    }
+    return false
+}
+
+fn comment(c mut Cursor) Result<void, error.Value> {
+    advance(c, 35)
+    var b = peek(c)
+    while b >= 0 && b != 10 && b != 13 {
+        if (b < 32 && b != 9) || b == 127 { return err(invalid(c, "control byte in comment")) }
+        advance(c, b)
+        b = peek(c)
+    }
+    return ok()
+}
+
+fn skip_lines(c mut Cursor) Result<void, error.Value> {
+    while true {
+        whitespace(c)
+        if peek(c) == 35 { comment(c)? }
+        if !newline(c) { break }
+    }
+    return ok()
+}
+
+fn finish_line(c mut Cursor) Result<void, error.Value> {
+    whitespace(c)
+    if peek(c) == 35 { comment(c)? }
+    if peek(c) < 0 || newline(c) { return ok() }
+    return err(invalid(c, "unexpected text after statement"))
+}
+
+fn cut(s string, from int, to int) string { return unwrap(strings.slice(s, from, to)) }
+
+fn digit(b int) int {
+    if b >= 48 && b <= 57 { return b - 48 }
+    if b >= 65 && b <= 70 { return b - 55 }
+    if b >= 97 && b <= 102 { return b - 87 }
+    return -1
+}
+
+fn decimal(b int) bool { return b >= 48 && b <= 57 }
+
+fn escaped(c mut Cursor, out mut Buffer, multi bool) Result<void, error.Value> {
+    let b = peek(c)
+    if multi && (b == 32 || b == 9 || b == 10 || b == 13) {
+        whitespace(c)
+        if !newline(c) { return err(invalid(c, "expected a newline after continuation")) }
+        whitespace(c)
+        while newline(c) { whitespace(c) }
+        return ok()
+    }
+    if b < 0 { return err(invalid(c, "incomplete escape")) }
+    advance(c, b)
+    if b == 34 { buffer.write_str(out, "\"") }
+    else if b == 92 { buffer.write_str(out, "\\") }
+    else if b == 110 { buffer.write_str(out, "\n") }
+    else if b == 114 { buffer.write_str(out, "\r") }
+    else if b == 116 { buffer.write_str(out, "\t") }
+    else if b == 98 { buffer.write_str(out, unwrap(strings.from_codepoints([8]))) }
+    else if b == 102 { buffer.write_str(out, unwrap(strings.from_codepoints([12]))) }
+    else if b == 117 || b == 85 {
+        var size = 4
+        if b == 85 { size = 8 }
+        var scalar = 0
+        for i in 0..size {
+            let d = digit(peek(c))
+            if d < 0 { return err(invalid(c, "invalid Unicode escape")) }
+            advance(c, peek(c))
+            scalar = scalar * 16 + d
+        }
+        let text = strings.from_codepoints([scalar])
+        if is_err(text) { return err(invalid(c, "invalid Unicode scalar")) }
+        buffer.write_str(out, unwrap(text))
+    } else { return err(invalid(c, "unsupported escape")) }
+    return ok()
+}
+
+fn quoted(c mut Cursor, allow_multi bool) Result<string, error.Value> {
+    let quote = peek(c)
+    let basic = quote == 34
+    advance(c, quote)
+    var multi = false
+    if allow_multi && peek(c) == quote && ahead(c, 1) == quote {
+        advance(c, quote)
+        advance(c, quote)
+        multi = true
+        newline(c)
+    }
+    var out = buffer.new()
+    var start = c.pos
+    while peek(c) >= 0 {
+        let b = peek(c)
+        if b == quote {
+            if !multi || (ahead(c, 1) == quote && ahead(c, 2) == quote) {
+                let end = c.pos
+                advance(c, quote)
+                buffer.write_str(out, cut(c.text, start, end))
+                if multi {
+                    advance(c, quote)
+                    advance(c, quote)
+                    let suffix = c.pos
+                    for i in 0..2 { accept(c, quote) }
+                    if peek(c) == quote { return err(invalid(c, "too many closing quotes")) }
+                    buffer.write_str(out, cut(c.text, suffix, c.pos))
+                }
+                return ok(unwrap(buffer.take_text(out)))
+            }
+            advance(c, b)
+        } else if basic && b == 92 {
+            buffer.write_str(out, cut(c.text, start, c.pos))
+            advance(c, b)
+            escaped(c, out, multi)?
+            start = c.pos
+        } else if b == 10 || b == 13 {
+            if !multi { return err(invalid(c, "newline in single-line string")) }
+            buffer.write_str(out, cut(c.text, start, c.pos))
+            if !newline(c) { return err(invalid(c, "bare carriage return in string")) }
+            buffer.write_str(out, "\n")
+            start = c.pos
+        } else {
+            if (b < 32 && b != 9) || b == 127 { return err(invalid(c, "control byte in string")) }
+            advance(c, b)
+        }
+    }
+    return err(invalid(c, "unclosed string"))
+}
+
+fn bare(b int) bool {
+    return decimal(b) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95
+}
+
+fn path(c mut Cursor) Result<[]string, error.Value> {
+    let empty []string = []
+    var keys = list.from_slice(empty)
+    while true {
+        whitespace(c)
+        let b = peek(c)
+        var key = ""
+        if b == 34 || b == 39 { key = quoted(c, false)? }
+        else {
+            let start = c.pos
+            while bare(peek(c)) { advance(c, peek(c)) }
+            if start == c.pos { return err(invalid(c, "expected TOML key")) }
+            key = cut(c.text, start, c.pos)
+        }
+        if list.len(keys) == 64 { return err(located(c, failure("limit", "too many TOML key segments"))) }
+        unwrap(list.append(keys, key))
+        whitespace(c)
+        if !accept(c, 46) { break }
+    }
+    return ok(list.snapshot(keys))
+}
+
+fn fixed_number(raw Bytes, size int, start int, width int) int {
+    var value = 0
+    for i in start..start + width {
+        let b = raw_at(raw, size, i)
+        if !decimal(b) { return -1 }
+        value = value * 10 + b - 48
+    }
+    return value
+}
+
+fn valid_date(raw Bytes, size int) bool {
+    if size < 10 || raw_at(raw, size, 4) != 45 || raw_at(raw, size, 7) != 45 { return false }
+    let year = fixed_number(raw, size, 0, 4)
+    let month = fixed_number(raw, size, 5, 2)
+    let day = fixed_number(raw, size, 8, 2)
+    if year < 0 || month < 1 || month > 12 || day < 1 { return false }
+    let limits = [31,28,31,30,31,30,31,31,30,31,30,31]
+    var last = limits[month - 1]
+    if month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { last = 29 }
+    return day <= last
+}
+
+fn clock_end(raw Bytes, size int, start int) int {
+    if raw_at(raw, size, start + 2) != 58 || raw_at(raw, size, start + 5) != 58 { return -1 }
+    let hours = fixed_number(raw, size, start, 2)
+    let minutes = fixed_number(raw, size, start + 3, 2)
+    let seconds = fixed_number(raw, size, start + 6, 2)
+    if hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59 { return -1 }
+    var end = start + 8
+    if raw_at(raw, size, end) == 46 {
+        end += 1
+        let first = end
+        while decimal(raw_at(raw, size, end)) { end += 1 }
+        if first == end { return -1 }
+    }
+    return end
+}
+
+fn temporal(token string) Result<DateTime, error.Value> {
+    let raw = bytes.from_text(token)
+    let size = bytes.len(raw)
+    let bad = failure("invalid_value", "invalid TOML date or time")
+    if raw_at(raw, size, 2) == 58 {
+        if clock_end(raw, size, 0) != size { return err(bad) }
+        return ok(DateTime{kind:"time-local",text:token})
+    }
+    if !valid_date(raw, size) { return err(bad) }
+    if size == 10 { return ok(DateTime{kind:"date-local",text:token}) }
+    let separator = raw_at(raw, size, 10)
+    if separator != 84 && separator != 116 && separator != 32 { return err(bad) }
+    let end = clock_end(raw, size, 11)
+    if end < 0 { return err(bad) }
+    let core = cut(token, 0, 10) + "T" + cut(token, 11, end)
+    if end == size { return ok(DateTime{kind:"datetime-local",text:core}) }
+    let mark = raw_at(raw, size, end)
+    if (mark == 90 || mark == 122) && end + 1 == size {
+        return ok(DateTime{kind:"datetime",text:core+"Z"})
+    }
+    if (mark != 43 && mark != 45) || end + 6 != size || raw_at(raw, size, end + 3) != 58 {
+        return err(bad)
+    }
+    let hour = fixed_number(raw, size, end + 1, 2)
+    let minute = fixed_number(raw, size, end + 4, 2)
+    if hour < 0 || hour > 23 || minute < 0 || minute > 59 { return err(bad) }
+    return ok(DateTime{kind:"datetime",text:core + cut(token, end, size)})
+}
+
+fn number_peek(s Number) int { return raw_at(s.raw, s.size, s.pos) }
+
+fn digit_run(s mut Number, base int) bool {
+    var d = digit(number_peek(s))
+    if d < 0 || d >= base { return false }
+    s.pos += 1
+    while s.pos < s.size {
+        if number_peek(s) == 95 {
+            s.pos += 1
+            d = digit(number_peek(s))
+            if d < 0 || d >= base { return false }
+        } else {
+            d = digit(number_peek(s))
+            if d < 0 || d >= base { break }
+        }
+        s.pos += 1
+    }
+    return true
+}
+
+fn special(token string) string {
+    if token == "+inf" || token == "inf" { return "inf" }
+    if token == "-inf" { return "-inf" }
+    if token == "+nan" || token == "nan" { return "nan" }
+    if token == "-nan" { return "-nan" }
+    return ""
+}
+
+fn numeric(token string, depth int) Result<Node, error.Value> {
+    let bad = failure("invalid_value", "invalid TOML number")
+    let raw = bytes.from_text(token)
+    let size = bytes.len(raw)
+    var s = Number{raw:raw, size:size, pos:0}
+    var base = 10
+    let second = raw_at(raw, size, 1)
+    if number_peek(s) == 48 {
+        if second == 120 { base = 16 }
+        else if second == 111 { base = 8 }
+        else if second == 98 { base = 2 }
+    }
+    if base != 10 {
+        s.pos = 2
+        if !digit_run(s, base) || s.pos != s.size { return err(bad) }
+    } else {
+        if number_peek(s) == 43 || number_peek(s) == 45 { s.pos += 1 }
+        let start = s.pos
+        if !digit_run(s, 10) || (s.pos > start + 1 && raw_at(raw, size, start) == 48) { return err(bad) }
+        var floating = false
+        if number_peek(s) == 46 {
+            floating = true
+            s.pos += 1
+            if !digit_run(s, 10) { return err(bad) }
+        }
+        if number_peek(s) == 101 || number_peek(s) == 69 {
+            floating = true
+            s.pos += 1
+            if number_peek(s) == 43 || number_peek(s) == 45 { s.pos += 1 }
+            if !digit_run(s, 10) { return err(bad) }
+        }
+        if s.pos != size { return err(bad) }
+        if floating {
+            let parsed = strings.parse_float(strings.replace(token, "_", ""))
+            if is_err(parsed) { return err(failure("out_of_range", "TOML float is outside binary64 range")) }
+            var n = shape("float", depth)
+            n.mode = "finite"
+            n.decimal = unwrap(parsed)
+            return ok(n)
+        }
+    }
+    var digits = token
+    if base != 10 { digits = cut(token, 2, size) }
+    let value = strings.parse_int(strings.replace(digits, "_", ""), base)
+    if is_err(value) { return err(failure("out_of_range", "TOML integer is outside int64 range")) }
+    var n = shape("integer", depth)
+    n.integer = unwrap(value)
+    return ok(n)
+}
+
+fn delimiter(b int) bool {
+    return b < 0 || b == 32 || b == 9 || b == 10 || b == 13 || b == 35 || b == 44 || b == 93 || b == 125
+}
+
+fn scalar(c mut Cursor, depth int) Result<Node, error.Value> {
+    let start = c.pos
+    while !delimiter(peek(c)) { advance(c, peek(c)) }
+    if start == c.pos { return err(invalid(c, "expected value")) }
+    let date = c.pos - start >= 10 && raw_at(c.raw, c.size, start + 4) == 45 &&
+        raw_at(c.raw, c.size, start + 7) == 45
+    if date && c.pos - start == 10 && peek(c) == 32 && decimal(ahead(c, 1)) && ahead(c, 3) == 58 {
+        advance(c, 32)
+        while !delimiter(peek(c)) { advance(c, peek(c)) }
+    }
+    let token = cut(c.text, start, c.pos)
+    if token == "true" || token == "false" {
+        var n = shape("bool", depth)
+        n.flag = token == "true"
+        return ok(n)
+    }
+    let form = special(token)
+    if form != "" {
+        var n = shape("float", depth)
+        n.mode = form
+        return ok(n)
+    }
+    if date || raw_at(c.raw, c.size, start + 2) == 58 {
+        let value = temporal(token)
+        if is_err(value) { return err(located(c, unwrap_err(value))) }
+        let stamp = unwrap(value)
+        var n = shape(stamp.kind, depth)
+        n.text = stamp.text
+        return ok(n)
+    }
+    let value = numeric(token, depth)
+    if is_err(value) { return err(located(c, unwrap_err(value))) }
+    return ok(unwrap(value))
+}
+
+fn make_node(c mut Cursor, entry Node) Result<int, error.Value> {
+    let id = add(c.arena, entry)
+    if is_err(id) { return err(located(c, unwrap_err(id))) }
+    return ok(unwrap(id))
+}
+
+fn insert(c mut Cursor, parent int, key string, id int) Result<void, error.Value> {
+    let attached = attach(c.arena, parent, key, id)
+    if is_err(attached) { return err(located(c, unwrap_err(attached))) }
+    return ok()
+}
+
+fn make_table(c mut Cursor, parent int, key string, mode string) Result<int, error.Value> {
+    var entry = shape("table", node(c.arena, parent).depth + 1)
+    entry.mode = mode
+    let id = make_node(c, entry)?
+    insert(c, parent, key, id)?
+    return ok(id)
+}
+
+fn path_parent(c mut Cursor, start int, keys []string, header bool) Result<int, error.Value> {
+    var parent = start
+    for i in 0..len(keys) - 1 {
+        let key = keys[i]
+        var id = target(c.arena, parent, key)
+        if id < 0 {
+            var mode = "dotted"
+            if header { mode = "implicit" }
+            id = make_table(c, parent, key, mode)?
+        } else {
+            var existing = node(c.arena, id)
+            if header && existing.mode == "table-array" {
+                id = unwrap(list.get(c.arena.edges, existing.tail)).node
+                existing = node(c.arena, id)
+            }
+            if existing.tag != "table" || existing.mode == "inline" || (!header && existing.mode == "explicit") {
+                return err(located(c, failure("table_conflict", "key path crosses an incompatible value")))
+            }
+            if !header && existing.mode == "implicit" {
+                existing.mode = "dotted"
+                update(c.arena, id, existing)
+            }
+        }
+        parent = id
+    }
+    return ok(parent)
+}
+
+fn read_value(c mut Cursor, depth int) Result<int, error.Value> {
+    if depth > 64 { return err(located(c, failure("limit", "TOML nesting limit exceeded"))) }
+    whitespace(c)
+    let b = peek(c)
+    if b == 34 || b == 39 {
+        var entry = shape("string", depth)
+        entry.text = quoted(c, true)?
+        return make_node(c, entry)
+    }
+    if accept(c, 91) {
+        let id = make_node(c, shape("array", depth))?
+        skip_lines(c)?
+        var count = 0
+        while !accept(c, 93) {
+            let item = read_value(c, depth + 1)?
+            insert(c, id, str(count), item)?
+            count += 1
+            skip_lines(c)?
+            if accept(c, 93) { break }
+            if !accept(c, 44) { return err(invalid(c, "expected comma or closing array bracket")) }
+            skip_lines(c)?
+        }
+        return ok(id)
+    }
+    if accept(c, 123) {
+        var entry = shape("table", depth)
+        entry.mode = "inline"
+        let id = make_node(c, entry)?
+        whitespace(c)
+        if accept(c, 125) { return ok(id) }
+        while true {
+            assignment(c, id)?
+            whitespace(c)
+            if accept(c, 125) { break }
+            if !accept(c, 44) { return err(invalid(c, "expected comma or closing inline table brace")) }
+            whitespace(c)
+        }
+        return ok(id)
+    }
+    let entry = scalar(c, depth)?
+    return make_node(c, entry)
+}
+
+fn assignment(c mut Cursor, start int) Result<void, error.Value> {
+    let keys = path(c)?
+    let parent = path_parent(c, start, keys, false)?
+    let key = keys[len(keys)-1]
+    if target(c.arena, parent, key) >= 0 { return err(located(c, failure("duplicate_key", "duplicate TOML key"))) }
+    if !accept(c, 61) { return err(invalid(c, "expected = after key")) }
+    let value = read_value(c, node(c.arena, parent).depth + 1)?
+    return insert(c, parent, key, value)
+}
+
+fn read_table(c mut Cursor, root int) Result<int, error.Value> {
+    let repeated = accept(c, 91)
+    let keys = path(c)?
+    if !accept(c, 93) || (repeated && !accept(c, 93)) { return err(invalid(c, "unclosed table heading")) }
+    let parent = path_parent(c, root, keys, true)?
+    let key = keys[len(keys)-1]
+    var id = target(c.arena, parent, key)
+    if repeated {
+        if id < 0 {
+            var entry = shape("array", node(c.arena, parent).depth + 1)
+            entry.mode = "table-array"
+            id = make_node(c, entry)?
+            insert(c, parent, key, id)?
+        }
+        let array = node(c.arena, id)
+        if array.mode != "table-array" { return err(located(c, failure("table_conflict", "cannot redefine value as an array of tables"))) }
+        return make_table(c, id, str(array.count), "explicit")
+    }
+    if id < 0 { return make_table(c, parent, key, "explicit") }
+    var existing = node(c.arena, id)
+    if existing.mode != "implicit" {
+        return err(located(c, failure("table_conflict", "cannot redefine a TOML table or value")))
+    }
+    existing.mode = "explicit"
+    update(c.arena, id, existing)
+    return ok(id)
+}
+
+pub fn parse(text string) Result<Document, error.Value> {
+    let size = strings.len_bytes(text)
+    if size > 4194304 { return err(failure("limit", "TOML input exceeds 4 MiB")) }
+    var c = Cursor{text:text, raw:bytes.from_text(text), size:size, pos:0, line:1, column:1, arena:empty_arena()}
+    let root = make_node(c, shape("table", 0))?
+    var table = root
+    skip_lines(c)?
+    while peek(c) >= 0 {
+        if accept(c, 91) { table = read_table(c, root)? }
+        else { assignment(c, table)? }
+        finish_line(c)?
+        skip_lines(c)?
+    }
+    return ok(Document{root:freeze(c.arena, root)})
+}
+
+fn isolated(n Node) Value {
+    let edges []Edge = []
+    let value Value = View{nodes:[n], edges:edges, lookup:map[string]int{}, id:0}
+    return value
+}
+
+pub fn text(value string) Value {
+    var entry = shape("string", 0)
+    entry.text = value
+    return isolated(entry)
+}
+
+pub fn integer(value int) Value {
+    var entry = shape("integer", 0)
+    entry.integer = value
+    return isolated(entry)
+}
+
+pub fn boolean(value bool) Value {
+    var entry = shape("bool", 0)
+    entry.flag = value
+    return isolated(entry)
+}
+
+fn float_text(value float) Result<string, error.Value> {
+    let converted = json.from(value)
+    if is_err(converted) { return err(failure("invalid_value", "use special_float for non-finite values")) }
+    let encoded = json.encode(unwrap(converted))
+    if is_err(encoded) { return err(failure("invalid_value", unwrap_err(encoded))) }
+    return ok(unwrap(encoded))
+}
+
+pub fn floating(value float) Result<Value, error.Value> {
+    float_text(value)?
+    var entry = shape("float", 0)
+    entry.mode = "finite"
+    entry.decimal = value
+    return ok(isolated(entry))
+}
+
+pub fn special_float(value string) Result<Value, error.Value> {
+    let form = special(value)
+    if form == "" { return err(failure("invalid_value", "expected inf or nan")) }
+    var entry = shape("float", 0)
+    entry.mode = form
+    return ok(isolated(entry))
+}
+
+pub fn datetime(kind string, value string) Result<Value, error.Value> {
+    let stamp = temporal(value)?
+    if kind != stamp.kind { return err(mismatch(kind)) }
+    var entry = shape(kind, 0)
+    entry.text = stamp.text
+    return ok(isolated(entry))
+}
+
+fn read_node(value Value, depth int) Result<Node, error.Value> {
+    let kind = value.kind()
+    var entry = shape(kind, depth)
+    if kind == "string" { entry.text = value.as_string()? }
+    else if kind == "integer" { entry.integer = value.as_int()? }
+    else if kind == "bool" { entry.flag = value.as_bool()? }
+    else if kind == "float" {
+        let number = value.as_float()?
+        if number.kind == "finite" { float_text(number.value)? }
+        else if special(number.kind) != number.kind || number.kind == "" {
+            return err(failure("invalid_value", "invalid TOML floating value"))
+        }
+        entry.mode = number.kind
+        entry.decimal = number.value
+    } else if date_kind(kind) {
+        let stamp = temporal((value.as_datetime()?).text)?
+        if stamp.kind != kind { return err(mismatch(kind)) }
+        entry.text = stamp.text
+    } else if kind != "array" && kind != "table" {
+        return err(failure("wrong_type", "unsupported TOML value type"))
+    }
+    return ok(entry)
+}
+
+fn array_size(value Value) Result<int, error.Value> { return value.size() }
+fn array_item(value Value, index int) Result<Value?, error.Value> { return value.at(index) }
+fn table_keys(value Value) Result<[]string, error.Value> { return value.keys() }
+fn table_item(value Value, key string) Result<Value?, error.Value> { return value.get(key) }
+
+fn copy_tree(a mut Arena, value Value, depth int) Result<int, error.Value> {
+    let entry = read_node(value, depth)?
+    let id = add(a, entry)?
+    if entry.tag == "array" {
+        let count = array_size(value)?
+        if count < 0 || count >= 100000 { return err(failure("limit", "TOML array item limit exceeded")) }
+        for i in 0..count {
+            let item = array_item(value, i)?
+            if is_none(item) { return err(failure("invalid_value", "missing array item")) }
+            let child = copy_tree(a, unwrap(item), depth + 1)?
+            attach(a, id, str(i), child)?
+        }
+    } else if entry.tag == "table" {
+        for key in table_keys(value)? {
+            let item = table_item(value, key)?
+            if is_none(item) { return err(failure("invalid_value", "missing table item")) }
+            let child = copy_tree(a, unwrap(item), depth + 1)?
+            attach(a, id, key, child)?
+        }
+    }
+    return ok(id)
+}
+
+pub fn array(values []Value) Result<Value, error.Value> {
+    var a = empty_arena()
+    let root = add(a, shape("array", 0))?
+    for i in 0..len(values) {
+        let child = copy_tree(a, values[i], 1)?
+        attach(a, root, str(i), child)?
+    }
+    return ok(freeze(a, root))
+}
+
+pub fn table(keys []string, values []Value) Result<Value, error.Value> {
+    if len(keys) != len(values) { return err(failure("invalid_value", "TOML table keys and values must pair up")) }
+    var a = empty_arena()
+    let root = add(a, shape("table", 0))?
+    for i in 0..len(keys) {
+        let child = copy_tree(a, values[i], 1)?
+        attach(a, root, keys[i], child)?
+    }
+    return ok(freeze(a, root))
+}
+
+pub fn with_key(value Value, key string, item Value) Result<Value, error.Value> {
+    let keys = value.keys()?
+    let empty []Value = []
+    var values = list.from_slice(empty)
+    var names = list.from_slice(keys)
+    var replaced = false
+    for name in keys {
+        if name == key {
+            unwrap(list.append(values, item))
+            replaced = true
+        } else {
+            let old = value.get(name)?
+            if is_none(old) { return err(failure("invalid_value", "missing table item")) }
+            unwrap(list.append(values, unwrap(old)))
+        }
+    }
+    if !replaced {
+        unwrap(list.append(names, key))
+        unwrap(list.append(values, item))
+    }
+    return table(list.snapshot(names), list.snapshot(values))
+}
+
+pub fn document(root Value) Result<Document, error.Value> {
+    if root.kind() != "table" { return err(mismatch("table at the root")) }
+    return ok(Document{root:root})
+}
+
+fn emit(out mut Buffer, text string) Result<void, error.Value> {
+    if strings.len_bytes(text) > 4194304 - buffer.len(out) {
+        return err(failure("limit", "TOML output exceeds 4 MiB"))
+    }
+    buffer.write_str(out, text)
+    return ok()
+}
+
+fn quote(text string) Result<string, error.Value> {
+    if strings.len_bytes(text) > 4194304 { return err(failure("limit", "TOML string exceeds 4 MiB")) }
+    let value = json.from(text)
+    if is_err(value) { return err(failure("invalid_value", unwrap_err(value))) }
+    let encoded = json.encode(unwrap(value))
+    if is_err(encoded) { return err(failure("invalid_value", unwrap_err(encoded))) }
+    let del = unwrap(strings.from_codepoints([127]))
+    return ok(strings.replace(unwrap(encoded), del, "\\u007f"))
+}
+
+fn encode_value(out mut Buffer, value Value, depth int, remaining mut List<int>) Result<void, error.Value> {
+    let budget = unwrap(list.get(remaining, 0))
+    if depth > 64 || budget <= 0 { return err(failure("limit", "TOML output node or nesting limit exceeded")) }
+    unwrap(list.set(remaining, 0, budget - 1))
+    let kind = value.kind()
+    if kind == "table" || kind == "array" {
+        let table = kind == "table"
+        var left = "["
+        var right = "]"
+        if table {
+            left = "{"
+            right = "}"
+        }
+        emit(out, left)?
+        if table {
+            let keys = value.keys()?
+            for i in 0..len(keys) {
+                if i > 0 { emit(out, ", ")? }
+                let key = keys[i]
+                let entry = value.get(key)?
+                if is_none(entry) { return err(failure("invalid_value", "missing table item")) }
+                emit(out, quote(key)? + " = ")?
+                encode_value(out, unwrap(entry), depth + 1, remaining)?
+            }
+        } else {
+            let count = value.size()?
+            if count < 0 || count >= 100000 { return err(failure("limit", "TOML array item limit exceeded")) }
+            for i in 0..count {
+                if i > 0 { emit(out, ", ")? }
+                let entry = value.at(i)?
+                if is_none(entry) { return err(failure("invalid_value", "missing array item")) }
+                encode_value(out, unwrap(entry), depth + 1, remaining)?
+            }
+        }
+        return emit(out, right)
+    }
+    if kind == "string" { return emit(out, quote(value.as_string()?)?) }
+    if kind == "integer" { return emit(out, str(value.as_int()?)) }
+    if kind == "bool" { return emit(out, str(value.as_bool()?)) }
+    if kind == "float" {
+        let number = value.as_float()?
+        if number.kind == "finite" { return emit(out, float_text(number.value)?) }
+        if number.kind != "" && special(number.kind) == number.kind { return emit(out, number.kind) }
+        return err(failure("invalid_value", "invalid TOML floating value"))
+    }
+    if date_kind(kind) {
+        let stamp = value.as_datetime()?
+        let normalized = temporal(stamp.text)?
+        if normalized.kind != kind { return err(mismatch(kind)) }
+        return emit(out, normalized.text)
+    }
+    return err(failure("wrong_type", "unsupported TOML value type"))
+}
+
+pub fn encode(document Document) Result<string, error.Value> {
+    let root = document.root
+    if root.kind() != "table" { return err(mismatch("table at the root")) }
+    var out = buffer.new()
+    var remaining = list.from_slice([99999])
+    for key in root.keys()? {
+        let item = root.get(key)?
+        if is_none(item) { return err(failure("invalid_value", "missing table item")) }
+        emit(out, quote(key)? + " = ")?
+        encode_value(out, unwrap(item), 1, remaining)?
+        emit(out, "\n")?
+    }
+    let produced = buffer.take_text(out)
+    if is_err(produced) { return err(failure("invalid_value", unwrap_err(produced))) }
+    return ok(unwrap(produced))
+}
+

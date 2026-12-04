@@ -22,16 +22,20 @@ fn digit(c int) int {
 fn failure(code string, line int, column int) string {
     return code + "@" + str(line) + ":" + str(column)
 }
-pub fn scan(source string) Result<[]Token,string> { return scan_impl(source,0) }
+pub fn scan(source string) Result<[]Token,string> { return scan_impl(source,0,false) }
 pub fn scan_bounded(source string, limit int) Result<[]Token,string> {
     if limit < 1 { return err("E8202@1:1 token budget") }
-    return scan_impl(source,limit)
+    return scan_impl(source,limit,false)
+}
+pub fn scan_layout(source string, limit int) Result<[]Token,string> {
+    if limit < 1 { return err("E8202@1:1 token budget") }
+    return scan_impl(source,limit,true)
 }
 fn emit(tokens mut List<Token>, token Token, limit int) Result<int> {
     if limit > 0 && list.len(tokens) >= limit { return err(failure("E8202",token.line,token.column)+" token budget") }
     return list.append(tokens,token)
 }
-fn scan_impl(source string, limit int) Result<[]Token,string> {
+fn scan_impl(source string, limit int, layout bool) Result<[]Token,string> {
     var text = strings.replace(strings.replace(source, "\r\n", "\n"), "\r", "\n")
     var data = unwrap(bytes.to_ints(bytes.from_text(text)))
     if len(data) >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 {
@@ -94,7 +98,9 @@ column += width
                             i += width
 column += width
                         } else if data[i] == 10 {
-                            emit(tokens, Token{kind:"newline",text:"\n",line:line,column:column,start:i,end:i+1},limit)?
+                            if !layout {
+                                emit(tokens, Token{kind:"newline",text:"\n",line:line,column:column,start:i,end:i+1},limit)?
+                            }
                             i += 1
 line += 1
 column = 1
@@ -106,6 +112,10 @@ column += 1 }
             } else {
                 while i < n && data[i] != 10 { i += 1
 column += 1 }
+            }
+            if layout {
+                let raw = unwrap(strings.slice(text,start,i))
+                emit(tokens,Token{kind:"comment",text:raw,line:start_line,column:start_column,start:start,end:i},limit)?
             }
             continue
         }

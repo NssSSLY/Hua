@@ -24,7 +24,7 @@ def link_cpp(host, cpp, output, *, count_steps, timeout=None, runtime_dir=None):
          f"-DHUA_NATIVE_COUNT_STEPS={int(count_steps)}",
          "-I", str(ROOT / "include"), str(cpp), "-o", str(output),
          str(runtime / "libhua_semantics.a"), str(runtime / "libhua_frontend.a"),
-         "-lpthread", "-lbcrypt", str(WASMTIME), "-static", "-Wl,--stack,8388608"],
+         "-lpthread", "-lbcrypt", "-lws2_32", str(WASMTIME), "-static", "-Wl,--stack,8388608"],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
     )
 

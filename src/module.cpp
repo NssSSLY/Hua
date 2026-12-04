@@ -496,7 +496,12 @@ ModuleLoader::Module& ModuleLoader::visit(const std::filesystem::path& path,cons
         if(!text.empty() && !input.read(text.data(),size))error(site,"failed to read complete source file",entry?"E0001":"E5001");
     }
     auto owned=std::make_unique<Module>();owned->path=path;owned->package=owner_package;owned->prefix=entry?"":"$"+std::to_string(modules_.size())+"$";
-    if (!sdk_id.empty()) owned->prefix="$sdk$std$alg_integer$";
+    if (sdk_id == "@sdk/src/std/cli.hua") owned->prefix="$sdk$std$cli$";
+    else if (sdk_id == "@sdk/src/std/toml.hua") owned->prefix="$sdk$std$toml$";
+    else if (sdk_id == "@sdk/src/std/ini.hua") owned->prefix="$sdk$std$ini$";
+    else if (sdk_id == "@sdk/src/std/sse.hua") owned->prefix="$sdk$std$sse$";
+    else if (sdk_id == "@sdk/src/std/csv.hua") owned->prefix="$sdk$std$csv$";
+    else if (!sdk_id.empty()) owned->prefix="$sdk$std$alg_integer$";
     bool native=path.extension()==".huam",wasm=path.extension()==".wasm";
     std::string binary;std::vector<ExternalExport> wasm_exports;
     if(wasm) {
@@ -649,6 +654,9 @@ ModuleLoader::Module& ModuleLoader::standard(const std::string& name,const Sourc
     if (name == "std.alg_integer") return sdk_standard("std.alg_integer", "src/std/alg_integer.hua", site);
     if (name == "std.sse") return sdk_standard("std.sse", "src/std/sse.hua", site);
     if (name == "std.csv") return sdk_standard("std.csv", "src/std/csv.hua", site);
+    if (name == "std.cli") return sdk_standard("std.cli", "src/std/cli.hua", site);
+    if (name == "std.toml") return sdk_standard("std.toml", "src/std/toml.hua", site);
+    if (name == "std.ini") return sdk_standard("std.ini", "src/std/ini.hua", site);
     auto id="builtin:"+name;if(auto found=cache_.find(id);found!=cache_.end())return *found->second;
     if(!standard_module(name))error(site,"unknown standard module `"+name+"`");
     if(modules_.size()>=128)error(site,"module graph limit exceeded","E5005");
@@ -763,7 +771,14 @@ NodePtr ModuleLoader::link(Module& module) {
             for(std::size_t i=0;i<count;++i)locals.back().insert(n.children[i]->text);
             out->add(rewrite(*n.children.back(),false));locals.pop_back();return out;
         }
-        for(const auto& c:n.children)out->add(rewrite(*c,false));if(n.kind==N::Field&&n.text.starts_with('$')&&n.text.find('#')!=std::string::npos&&out->children.size()>1)out->text=n.text.substr(0,n.text.rfind('#')+1)+type_name(*out->children[1]);return out;
+        for (const auto& c : n.children) out->add(rewrite(*c, false));
+        if ((n.kind == N::Field || n.kind == N::FieldInit) &&
+            n.text.starts_with('$') && n.text.find('#') != std::string::npos &&
+            out->children.size() > 1) {
+            out->text = n.text.substr(0, n.text.rfind('#') + 1) + type_name(*out->children[1]);
+            if (n.kind == N::FieldInit) out->children.pop_back();
+        }
+        return out;
     };
     auto program=std::make_unique<Node>(N::Program,module.tree->span);
     for(const auto& n:module.tree->children)if(n->kind!=N::Import)program->add(rewrite(*n,true));return program;

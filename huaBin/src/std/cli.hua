@@ -1,0 +1,586 @@
+import std.buffer as buffer
+import std.bytes as bytes
+import std.error as error
+import std.list as list
+import std.strings as strings
+
+pub enum Kind {
+    Flag
+    Text
+    Integer
+    Float
+}
+
+pub struct OptionSpec {
+    name string
+    short_name string
+    description string
+    kind Kind
+    required bool
+    default_value string?
+}
+
+pub struct PositionalSpec {
+    name string
+    description string
+    kind Kind
+    required bool
+    variadic bool
+}
+
+pub struct CommandSpec {
+    name string
+    description string
+    options []OptionSpec
+    positionals []PositionalSpec
+    children []CommandSpec
+}
+
+pub interface Parser {
+    fn parse(args []string) Result<Outcome, error.Value>
+    fn help(path []string) Result<string, error.Value>
+}
+
+pub enum Outcome {
+    Run(Matches)
+    Help(string)
+}
+
+pub interface Matches {
+    fn at(path []string) Result<Matches, error.Value>
+    fn get_string(name string) Result<string?, error.Value>
+    fn get_bool(name string) Result<bool?, error.Value>
+    fn get_int(name string) Result<int?, error.Value>
+    fn get_float(name string) Result<float?, error.Value>
+    fn rest_string(name string) Result<[]string, error.Value>
+    fn rest_int(name string) Result<[]int, error.Value>
+    fn rest_float(name string) Result<[]float, error.Value>
+    fn provided(name string) Result<bool, error.Value>
+}
+
+struct Datum {
+    text string
+    flag bool
+    integer int
+    decimal float
+}
+
+struct Field {
+    name string
+    short_name string
+    description string
+    kind int
+    required bool
+    variadic bool
+    is_option bool
+    initial Datum?
+    default_text string?
+}
+
+struct Command {
+    name string
+    path string
+    description string
+    fields map[string]Field
+    shorts map[string]string
+    options []Field
+    positionals []Field
+    children map[string]int
+    child_names []string
+}
+
+struct Compiled {
+    commands []Command
+}
+
+struct Frame {
+    command Command
+    values map[string]Datum
+    rest []Datum
+}
+
+struct MatchView {
+    frames []Frame
+    layer int
+}
+
+struct Scan {
+    next int
+    help bool
+}
+
+fn failure(code string, message string, path string, index int) error.Value {
+    let value = error.with_origin(unwrap(error.make("cli", code, message)), path)
+    if index >= 0 {
+        return error.with_context(value, "argv[" + str(index) + "]")
+    }
+    return value
+}
+
+fn lower_alpha(byte int) bool {
+    return byte >= 97 && byte <= 122
+}
+
+fn digit(byte int) bool {
+    return byte >= 48 && byte <= 57
+}
+
+fn valid_name(name string) bool {
+    let raw = bytes.from_text(name)
+    let size = bytes.len(raw)
+    if size == 0 || size > 30 { return false }
+    if !lower_alpha(unwrap(bytes.at(raw, 0))) { return false }
+    for i in 1..size {
+        let byte = unwrap(bytes.at(raw, i))
+        if !lower_alpha(byte) && !digit(byte) && byte != 45 { return false }
+    }
+    return true
+}
+
+fn valid_short(name string) bool {
+    if name == "" { return true }
+    let raw = bytes.from_text(name)
+    if bytes.len(raw) != 1 || name == "h" { return false }
+    let byte = unwrap(bytes.at(raw, 0))
+    return lower_alpha(byte) || (byte >= 65 && byte <= 90) || digit(byte)
+}
+
+fn kind_id(kind Kind) int {
+    match kind {
+        Kind.Flag => { return 0 }
+        Kind.Text => { return 1 }
+        Kind.Integer => { return 2 }
+        Kind.Float => { return 3 }
+    }
+    return -1
+}
+
+fn decode(kind int, text string, path string, index int, code string) Result<Datum, error.Value> {
+    var value = Datum{text:"", flag:false, integer:0, decimal:0.0}
+    if kind == 0 {
+        if text != "true" && text != "false" {
+            return err(failure(code, "expected true or false", path, index))
+        }
+        value.flag = text == "true"
+    } else if kind == 1 {
+        value.text = text
+    } else if kind == 2 {
+        let number = strings.parse_int(text, 10)
+        if is_err(number) {
+            return err(failure(code, "expected a base-ten integer (" + unwrap_err(number) + ")", path, index))
+        }
+        value.integer = unwrap(number)
+    } else {
+        let number = strings.parse_float(text)
+        if is_err(number) {
+            return err(failure(code, "expected a float (" + unwrap_err(number) + ")", path, index))
+        }
+        value.decimal = unwrap(number)
+    }
+    return ok(value)
+}
+
+fn compile_command(spec CommandSpec, parent string, depth int, commands mut List<Command>) Result<int, error.Value> {
+    if depth >= 16 { return err(failure("invalid_spec", "command depth limit (16) exceeded", parent, -1)) }
+    if !valid_name(spec.name) { return err(failure("invalid_spec", "invalid command name", parent, -1)) }
+    var path = spec.name
+    if parent != "" { path = parent + " " + spec.name }
+    if list.len(commands) >= 2048 { return err(failure("invalid_spec", "command count limit (2048) exceeded", path, -1)) }
+    if len(spec.options) + len(spec.positionals) > 128 {
+        return err(failure("invalid_spec", "field count limit (128) exceeded", path, -1))
+    }
+    if len(spec.children) > 0 && len(spec.positionals) > 0 {
+        return err(failure("invalid_spec", "subcommands and positionals are mutually exclusive", path, -1))
+    }
+    var fields = map[string]Field{}
+    var shorts = map[string]string{}
+    let empty_options []Field = []
+    var options = list.from_slice(empty_options)
+    for option in spec.options {
+        if !valid_name(option.name) || option.name == "help" || has(fields, option.name) {
+            return err(failure("invalid_spec", "invalid, reserved or duplicate option name", path, -1))
+        }
+        if !valid_short(option.short_name) || has(shorts, option.short_name) {
+            return err(failure("invalid_spec", "invalid, reserved or duplicate short name", path, -1))
+        }
+        if option.short_name != "" { shorts[option.short_name] = option.name }
+        if option.required && is_some(option.default_value) {
+            return err(failure("invalid_spec", "required option cannot have a default", path, -1))
+        }
+        let kind = kind_id(option.kind)
+        var initial Datum? = nil
+        if is_some(option.default_value) {
+            initial = decode(kind, unwrap(option.default_value), path, -1, "invalid_spec")?
+        }
+        let field = Field{name:option.name, short_name:option.short_name, description:option.description, kind:kind,
+            required:option.required, variadic:false, is_option:true, initial:initial, default_text:option.default_value}
+        fields[field.name] = field
+        unwrap(list.append(options, field))
+    }
+    let empty_positionals []Field = []
+    var positionals = list.from_slice(empty_positionals)
+    var optional = false
+    for i in 0..len(spec.positionals) {
+        let positional = spec.positionals[i]
+        let kind = kind_id(positional.kind)
+        if !valid_name(positional.name) || has(fields, positional.name) || kind == 0 {
+            return err(failure("invalid_spec", "invalid or duplicate positional name or kind", path, -1))
+        }
+        if (positional.required && optional) || (positional.variadic && i + 1 != len(spec.positionals)) {
+            return err(failure("invalid_spec", "positionals must be ordered required, optional, then variadic", path, -1))
+        }
+        if !positional.required { optional = true }
+        let field = Field{name:positional.name, short_name:"", description:positional.description, kind:kind,
+            required:positional.required, variadic:positional.variadic, is_option:false, initial:nil, default_text:nil}
+        fields[field.name] = field
+        unwrap(list.append(positionals, field))
+    }
+    let id = list.len(commands)
+    var command = Command{name:spec.name, path:path, description:spec.description, fields:fields, shorts:shorts,
+        options:list.snapshot(options), positionals:list.snapshot(positionals), children:map[string]int{}, child_names:[]}
+    unwrap(list.append(commands, command))
+    let empty_child_names []string = []
+    var child_names = list.from_slice(empty_child_names)
+    for child in spec.children {
+        if has(command.children, child.name) {
+            return err(failure("invalid_spec", "duplicate subcommand name", path, -1))
+        }
+        let child_id = compile_command(child, path, depth + 1, commands)?
+        command.children[child.name] = child_id
+        unwrap(list.append(child_names, child.name))
+    }
+    command.child_names = list.snapshot(child_names)
+    unwrap(list.set(commands, id, command))
+    return ok(id)
+}
+
+pub fn compile(spec CommandSpec) Result<Parser, error.Value> {
+    let empty_commands []Command = []
+    var commands = list.from_slice(empty_commands)
+    compile_command(spec, "", 0, commands)?
+    let parser Parser = Compiled{commands:list.snapshot(commands)}
+    return ok(parser)
+}
+
+fn command_at(commands []Command, path []string) Result<int, error.Value> {
+    var index = 0
+    for name in path {
+        let command = commands[index]
+        let child = command.children[name]
+        if is_none(child) { return err(failure("unknown_command", "unknown subcommand in path", command.path, -1)) }
+        index = unwrap(child)
+    }
+    return ok(index)
+}
+
+fn kind_label(kind int) string {
+    if kind == 1 { return "string" }
+    if kind == 2 { return "int" }
+    return "float"
+}
+
+fn write_field(help mut Buffer, names string, field Field) {
+    buffer.write_str(help, "  " + names)
+    if field.kind != 0 { buffer.write_str(help, " <" + kind_label(field.kind) + ">") }
+    if field.variadic { buffer.write_str(help, "...") }
+    if field.required { buffer.write_str(help, " (required)") }
+    if is_some(field.default_text) { buffer.write_str(help, " (default: " + unwrap(field.default_text) + ")") }
+    if field.description != "" { buffer.write_str(help, "  " + field.description) }
+    buffer.write_str(help, "\n")
+}
+
+fn render_help(commands []Command, index int) Result<string, error.Value> {
+    let command = commands[index]
+    var output = buffer.new()
+    buffer.write_str(output, "Usage: " + command.path + " [options]")
+    if len(command.child_names) > 0 { buffer.write_str(output, " <command>") }
+    for field in command.positionals {
+        if field.required { buffer.write_str(output, " <" + field.name + ">") }
+        else { buffer.write_str(output, " [" + field.name + "]") }
+        if field.variadic { buffer.write_str(output, "...") }
+    }
+    buffer.write_str(output, "\n")
+    if command.description != "" { buffer.write_str(output, "\n" + command.description + "\n") }
+    buffer.write_str(output, "\nOptions:\n  -h, --help  Show help\n")
+    for field in command.options {
+        var names = "--" + field.name
+        if field.short_name != "" { names = "-" + field.short_name + ", " + names }
+        write_field(output, names, field)
+    }
+    if len(command.child_names) > 0 {
+        buffer.write_str(output, "\nCommands:\n")
+        for name in command.child_names {
+            let child = commands[unwrap(command.children[name])]
+            buffer.write_str(output, "  " + name)
+            if child.description != "" { buffer.write_str(output, "  " + child.description) }
+            buffer.write_str(output, "\n")
+        }
+    }
+    if len(command.positionals) > 0 {
+        buffer.write_str(output, "\nArguments:\n")
+        for field in command.positionals { write_field(output, field.name, field) }
+    }
+    let result = buffer.take_text(output)
+    if is_err(result) { return err(failure("invalid_spec", unwrap_err(result), command.path, -1)) }
+    return ok(unwrap(result))
+}
+
+pub fn Compiled.help(path []string) Result<string, error.Value> {
+    return render_help(self.commands, command_at(self.commands, path)?)
+}
+
+fn starts_option(command Command, token string) bool {
+    if token == "--" { return true }
+    if strings.starts_with(token, "--") {
+        var end = strings.index(token, "=")
+        if end < 0 { end = strings.len_bytes(token) }
+        let name = unwrap(strings.slice(token, 2, end))
+        if name == "help" { return true }
+        let field = command.fields[name]
+        return is_some(field) && unwrap(field).is_option
+    }
+    if !strings.starts_with(token, "-") || token == "-" { return false }
+    let short_name = strings.slice(token, 1, 2)
+    if is_err(short_name) { return false }
+    let name = unwrap(short_name)
+    return name == "h" || has(command.shorts, name)
+}
+
+fn is_negative_value(field Field, text string) bool {
+    if !strings.starts_with(text, "-") { return false }
+    if field.kind == 2 { return is_ok(strings.parse_int(text, 10)) }
+    if field.kind == 3 { return is_ok(strings.parse_float(text)) }
+    return false
+}
+
+fn scan_value(command Command, field Field, attached string?, args []string, index int, values mut map[string]Datum) Result<int, error.Value> {
+    let path = command.path
+    if has(values, field.name) {
+        return err(failure("duplicate_option", "duplicate option --" + field.name, path, index))
+    }
+    var next = index + 1
+    var value_index = index
+    var text = "true"
+    if field.kind == 0 {
+        if is_some(attached) { return err(failure("invalid_value", "flag does not accept a value", path, index)) }
+    } else if is_some(attached) {
+        text = unwrap(attached)
+    } else {
+        if next >= len(args) || (starts_option(command, args[next]) && !is_negative_value(field, args[next])) {
+            return err(failure("missing_value", "missing value for --" + field.name, path, index))
+        }
+        text = args[next]
+        value_index = next
+        next += 1
+    }
+    values[field.name] = decode(field.kind, text, path, value_index, "invalid_value")?
+    return ok(next)
+}
+
+fn scan_long(command Command, args []string, index int, values mut map[string]Datum) Result<Scan, error.Value> {
+    let token = args[index]
+    let split = strings.index(token, "=")
+    var end = strings.len_bytes(token)
+    var attached string? = nil
+    if split >= 0 {
+        attached = unwrap(strings.slice(token, split + 1, end))
+        end = split
+    }
+    let name = unwrap(strings.slice(token, 2, end))
+    if name == "help" && is_none(attached) { return ok(Scan{next:index+1, help:true}) }
+    if name == "help" { return err(failure("invalid_value", "help does not accept a value", command.path, index)) }
+    let candidate = command.fields[name]
+    if is_none(candidate) || !unwrap(candidate).is_option {
+        return err(failure("unknown_option", "unknown long option", command.path, index))
+    }
+    let next = scan_value(command, unwrap(candidate), attached, args, index, values)?
+    return ok(Scan{next:next, help:false})
+}
+
+fn scan_short(command Command, args []string, index int, values mut map[string]Datum) Result<Scan, error.Value> {
+    let token = args[index]
+    let raw = bytes.from_text(token)
+    let size = bytes.len(raw)
+    for i in 1..size {
+        if unwrap(bytes.at(raw, i)) >= 128 {
+            return err(failure("unknown_option", "short options must be ASCII", command.path, index))
+        }
+        let name = unwrap(strings.slice(token, i, i + 1))
+        if name == "h" { return ok(Scan{next:index+1, help:true}) }
+        let canonical = command.shorts[name]
+        if is_none(canonical) { return err(failure("unknown_option", "unknown short option", command.path, index)) }
+        let field = unwrap(command.fields[unwrap(canonical)])
+        var attached string? = nil
+        if field.kind != 0 && i + 1 < size { attached = unwrap(strings.slice(token, i + 1, size)) }
+        let next = scan_value(command, field, attached, args, index, values)?
+        if field.kind != 0 { return ok(Scan{next:next, help:false}) }
+    }
+    return ok(Scan{next:index+1, help:false})
+}
+
+fn check_required(frame Frame, index int) Result<void, error.Value> {
+    for field in frame.command.options {
+        if field.required && !has(frame.values, field.name) {
+            return err(failure("missing_option", "required option --" + field.name, frame.command.path, index))
+        }
+    }
+    for field in frame.command.positionals {
+        var present = has(frame.values, field.name)
+        if field.variadic { present = len(frame.rest) > 0 }
+        if field.required && !present {
+            return err(failure("missing_argument", "required argument " + field.name, frame.command.path, index))
+        }
+    }
+    return ok()
+}
+
+pub fn Compiled.parse(args []string) Result<Outcome, error.Value> {
+    let empty_frames []Frame = []
+    var frames = list.from_slice(empty_frames)
+    var current = 0
+    var command = self.commands[current]
+    var values = map[string]Datum{}
+    let empty_rest []Datum = []
+    var rest = list.from_slice(empty_rest)
+    var positional = 0
+    var options = true
+    var index = 0
+    while index < len(args) {
+        let token = args[index]
+        if options && token == "--" {
+            options = false
+            index += 1
+            continue
+        }
+        if options && token != "-" && strings.starts_with(token, "-") {
+            var scan = Scan{next:index, help:false}
+            if strings.starts_with(token, "--") { scan = scan_long(command, args, index, values)? }
+            else { scan = scan_short(command, args, index, values)? }
+            if scan.help { return ok(Outcome.Help(render_help(self.commands, current)?)) }
+            index = scan.next
+            continue
+        }
+        if options && len(command.child_names) > 0 {
+            let child = command.children[token]
+            if is_none(child) { return err(failure("unknown_command", "unknown subcommand", command.path, index)) }
+            unwrap(list.append(frames, Frame{command:command, values:values, rest:[]}))
+            current = unwrap(child)
+            command = self.commands[current]
+            values = map[string]Datum{}
+        } else {
+            if positional >= len(command.positionals) {
+                return err(failure("unexpected_argument", "unexpected positional argument", command.path, index))
+            }
+            let field = command.positionals[positional]
+            let value = decode(field.kind, token, command.path, index, "invalid_value")?
+            if field.variadic {
+                if is_err(list.append(rest, value)) {
+                    return err(failure("input_limit", "too many variadic arguments", command.path, index))
+                }
+            } else {
+                values[field.name] = value
+                positional += 1
+            }
+        }
+        index += 1
+    }
+    if len(command.child_names) != 0 {
+        return err(failure("missing_command", "expected a subcommand", command.path, index))
+    }
+    unwrap(list.append(frames, Frame{command:command, values:values, rest:list.snapshot(rest)}))
+    let snapshot = list.snapshot(frames)
+    for frame in snapshot { check_required(frame, index)? }
+    let result Matches = MatchView{frames:snapshot, layer:len(snapshot)-1}
+    return ok(Outcome.Run(result))
+}
+
+pub fn MatchView.at(path []string) Result<Matches, error.Value> {
+    var layer = 0
+    for name in path {
+        if layer + 1 >= len(self.frames) || self.frames[layer+1].command.name != name {
+            return err(failure("unknown_command", "path was not selected", self.frames[layer].command.path, -1))
+        }
+        layer += 1
+    }
+    let view Matches = MatchView{frames:self.frames, layer:layer}
+    return ok(view)
+}
+
+fn read_field(frame Frame, name string) Result<Field, error.Value> {
+    let field = frame.command.fields[name]
+    if is_none(field) { return err(failure("unknown_key", "unknown canonical key", frame.command.path, -1)) }
+    return ok(unwrap(field))
+}
+
+fn read_value(frame Frame, name string, kind int) Result<Datum?, error.Value> {
+    let field = read_field(frame, name)?
+    if field.kind != kind || field.variadic {
+        return err(failure("wrong_type", "key does not have the requested scalar type", frame.command.path, -1))
+    }
+    let value = frame.values[name]
+    if is_some(value) { return ok(value) }
+    return ok(field.initial)
+}
+
+fn read_rest(frame Frame, name string, kind int) Result<[]Datum, error.Value> {
+    let field = read_field(frame, name)?
+    if field.kind != kind || !field.variadic {
+        return err(failure("wrong_type", "key does not have the requested variadic type", frame.command.path, -1))
+    }
+    return ok(frame.rest)
+}
+
+pub fn MatchView.get_string(name string) Result<string?, error.Value> {
+    let value = read_value(self.frames[self.layer], name, 1)?
+    if is_none(value) { return ok(nil) }
+    return ok(unwrap(value).text)
+}
+
+pub fn MatchView.get_bool(name string) Result<bool?, error.Value> {
+    let value = read_value(self.frames[self.layer], name, 0)?
+    if is_none(value) { return ok(nil) }
+    return ok(unwrap(value).flag)
+}
+
+pub fn MatchView.get_int(name string) Result<int?, error.Value> {
+    let value = read_value(self.frames[self.layer], name, 2)?
+    if is_none(value) { return ok(nil) }
+    return ok(unwrap(value).integer)
+}
+
+pub fn MatchView.get_float(name string) Result<float?, error.Value> {
+    let value = read_value(self.frames[self.layer], name, 3)?
+    if is_none(value) { return ok(nil) }
+    return ok(unwrap(value).decimal)
+}
+
+pub fn MatchView.rest_string(name string) Result<[]string, error.Value> {
+    let values = read_rest(self.frames[self.layer], name, 1)?
+    let empty_result []string = []
+    var result = list.from_slice(empty_result)
+    for value in values { unwrap(list.append(result, value.text)) }
+    return ok(list.snapshot(result))
+}
+
+pub fn MatchView.rest_int(name string) Result<[]int, error.Value> {
+    let values = read_rest(self.frames[self.layer], name, 2)?
+    let empty_result []int = []
+    var result = list.from_slice(empty_result)
+    for value in values { unwrap(list.append(result, value.integer)) }
+    return ok(list.snapshot(result))
+}
+
+pub fn MatchView.rest_float(name string) Result<[]float, error.Value> {
+    let values = read_rest(self.frames[self.layer], name, 3)?
+    let empty_result []float = []
+    var result = list.from_slice(empty_result)
+    for value in values { unwrap(list.append(result, value.decimal)) }
+    return ok(list.snapshot(result))
+}
+
+pub fn MatchView.provided(name string) Result<bool, error.Value> {
+    let frame = self.frames[self.layer]
+    let field = read_field(frame, name)?
+    if field.variadic { return ok(len(frame.rest) > 0) }
+    return ok(has(frame.values, name))
+}

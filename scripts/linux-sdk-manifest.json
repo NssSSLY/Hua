@@ -3,11 +3,17 @@
   "source_modules": {
     "std.alg_integer": "src/std/alg_integer.hua",
     "std.sse": "src/std/sse.hua",
-    "std.csv": "src/std/csv.hua"
+    "std.csv": "src/std/csv.hua",
+    "std.cli": "src/std/cli.hua",
+    "std.toml": "src/std/toml.hua",
+    "std.ini": "src/std/ini.hua"
   },
   "files": {
     "src/std/alg_integer.hua": { "role": "stdlib_source" },
     "src/std/sse.hua": { "role": "stdlib_source" },
-    "src/std/csv.hua": { "role": "stdlib_source" }
+    "src/std/csv.hua": { "role": "stdlib_source" },
+    "src/std/cli.hua": { "role": "stdlib_source" },
+    "src/std/toml.hua": { "role": "stdlib_source" },
+    "src/std/ini.hua": { "role": "stdlib_source" }
   }
 }

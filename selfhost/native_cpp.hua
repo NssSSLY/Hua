@@ -40,7 +40,8 @@ struct Unit { module string
     end int }
 struct Program { e Emitter
     units []Unit
-    layouts map[int]RecordCode }
+    layouts map[int]RecordCode
+    task_records map[int]bool }
 pub struct BuildUnit { id string
     module string }
 pub struct Split { units []BuildUnit
@@ -190,7 +191,7 @@ fn used_types(e Emitter, t string, found mut map[int]bool) {
     if strings.ends_with(t,"?") { used_types(e,rules.cut(t,0,len(t)-1),found)
         return }
     if !strings.contains(t,"<") { return }
-    for family in ["List","map","Result","multi"] {
+    for family in ["List","map","Result","multi","Task"] {
         for argument in rules.arguments(t,family) { used_types(e,argument,found) }
     }
 }
@@ -1509,7 +1510,22 @@ fn prepare(core lower.Core) Result<Program> {
     }
     var layouts=map[int]RecordCode{}
     for id in list.snapshot(records) { layouts[id]=layout(e,id)? }
-    return ok(Program{e:e,units:list.snapshot(units),layouts:layouts})
+    var task_roots=map[int]bool{}
+    for n in nodes {
+        if n.kind!="Call" || len(n.children)==0 { continue }
+        let name=node(core,n.children[0]).text
+        if name=="$core$task_start" {
+            used_types(e,n.type_name,task_roots)
+            for i in 2..len(n.children) { used_types(e,node(core,n.children[i]).type_name,task_roots) }
+        } else if name=="$core$task_await" || strings.starts_with(name,"$core$$std$task$") {
+            used_types(e,n.type_name,task_roots)
+        }
+    }
+    var program=Program{e:e,units:list.snapshot(units),layouts:layouts,task_records:map[int]bool{}}
+    var task_records=map[int]bool{}
+    for id in sorted_ids(task_roots) { close_layouts(program,id,task_records) }
+    program.task_records=task_records
+    return ok(program)
 }
 
 struct Interface {
@@ -1602,6 +1618,51 @@ fn ordered_layout(p Program, id int, active mut map[int]bool, done mut map[int]b
     return ok()
 }
 
+# Only Task-facing records need typed snapshots and an unbox specialization.
+fn task_record(e Emitter, id int) Result<string> {
+    let decl=node(e.core,id)
+    let owner=enum_decl(decl)
+    let record=record_type(e,id)
+    let qualified="hua_generated::"+record
+    var storage=""
+    if has(e.pinned,owner) { storage="fields.get()." }
+    var unpack="inline "+qualified+" hn::From<"+qualified+">::get(const hn::Value& input){"+qualified+" out{};\n"
+    var snapshot="namespace hua_generated {inline "+record+" task_input(const "+record+"& input){using hn::task_input;"+record+" out{};\n"
+    let enumeration=decl.role=="enum-layout"
+    if enumeration {
+        snapshot+="out."+storage+"tag=input."+storage+"tag;\n"
+        unpack+=("const auto tag=hn::task_record_field(input,\"$case\");"
+            +"const auto* label=hua::string_data(&tag.data);"
+            +"if(!label)hn::bad_unbox(\"Task enum tag\");out."+storage+"tag=-1;\n")
+    }
+    var tags=map[string]bool{}
+    for field_id in decl.children {
+        let field=node(e.core,field_id)
+        var t=field.type_name
+        var guard=""
+        if enumeration {
+            if field.text=="$case" { continue }
+            let part=enum_part(field.text)[0]
+            let label=rules.cut(part,1,len(part))
+            let tag=str(unwrap(e.tags[owner+":"+label]))
+            if !has(tags,label) {
+                tags[label]=true
+                unpack+="if(*label=="+quote(label)+")out."+storage+"tag="+tag+";\n"
+            }
+            if t=="void" { continue }
+            guard="if(out."+storage+"tag=="+tag+")"
+        } else {
+            t=type_text(e.core,node(e.core,field.children[0]))
+        }
+        let field_access=storage+field_name(e,field_id)
+        snapshot+=guard+"out."+field_access+"=task_input(input."+field_access+");\n"
+        unpack+=(guard+"out."+field_access+"=hn::from_value<"+cpp_type(e,field,t)?
+            +">(hn::task_record_field(input,"+quote(field.text)+"));\n")
+    }
+    if enumeration { unpack+="if(out."+storage+"tag<0)hn::bad_unbox(\"Task enum tag\");\n" }
+    return ok(snapshot+"return out;}}\n"+unpack+"return out;}\n")
+}
+
 fn header(p Program, iface Interface, scalar bool) Result<string> {
     let e=p.e
     var needed=map[int]bool{}
@@ -1629,6 +1690,16 @@ fn header(p Program, iface Interface, scalar bool) Result<string> {
     for iid in sorted_ifaces {
         let iname=rules.cut(node(e.core,iid).text,0,len(node(e.core,iid).text)-10)
         list.append(output,"template<> struct hn::TypeName<hn::Interface<hua_generated::Tag_"+cpp_id(e,iid)+">>{static std::string get(){return "+quote(iname)+";}};\n")?
+    }
+    for id in records {
+        if !has(p.task_records,id) { continue }
+        let name=record_type(e,id)
+        let qualified="hua_generated::"+name
+        list.append(output,"namespace hua_generated {inline "+name+" task_input(const "+name+"&);}\n"
+            +"template<> struct hn::From<"+qualified+">{static "+qualified+" get(const hn::Value&);};\n")?
+    }
+    for id in records {
+        if has(p.task_records,id) { list.append(output,task_record(e,id)?)? }
     }
     list.append(output,"namespace hua_generated {\n")?
     for id in records { list.append(output,unwrap(p.layouts[id]).declarations)? }

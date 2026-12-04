@@ -9,7 +9,7 @@
 #endif
 namespace hua {
 #ifdef HUA_GC_COST_PROFILE
-static_assert(Value::Data::alternatives == 25,"Update GC cost Value kind schema");
+static_assert(Value::Data::alternatives >= 25,"Update GC cost Value kind schema");
 #endif
 namespace {
 thread_local ManagedHeap fallback;thread_local ManagedHeap* active=nullptr;

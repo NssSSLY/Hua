@@ -1,0 +1,269 @@
+import std.buffer as buffer
+import std.bytes as bytes
+import std.error as error
+import std.list as list
+import std.strings as strings
+
+pub interface Document {
+    fn get(section string, key string) string?
+    fn sections() []string
+    fn keys(section string) Result<[]string, error.Value>
+    mut fn add_section(section string) Result<bool, error.Value>
+    mut fn set(section string, key string, value string) Result<void, error.Value>
+    mut fn remove(section string, key string) bool
+}
+
+struct Section {
+    name string
+    first int
+    last int
+}
+
+struct Entry {
+    key string
+    value string
+    before int
+    next int
+}
+
+struct Data {
+    section_rows List<Section>
+    entries List<Entry>
+    index map[string]int
+    key_index map[string]int
+    free int
+}
+
+fn problem(code string, message string) error.Value {
+    return unwrap(error.make("ini", code, message))
+}
+
+fn at_line(value error.Value, line int, column int) error.Value {
+    return error.with_context(value, "line " + str(line) + ", column " + str(column))
+}
+
+fn trim(s string) string { return strings.trim_chars(s, " \t") }
+
+fn single_line(s string) bool {
+    return !strings.contains(s, "\r") && !strings.contains(s, "\n") && !strings.contains(s, "\0")
+}
+
+fn section_name(name string) bool {
+    return name != "" && trim(name) == name && single_line(name) &&
+        !strings.contains(name, "[") && !strings.contains(name, "]")
+}
+
+fn key_name(name string) bool {
+    return name != "" && trim(name) == name && single_line(name) && !strings.contains(name, "=") &&
+        !strings.starts_with(name, "#") && !strings.starts_with(name, ";") && !strings.starts_with(name, "[")
+}
+
+fn empty_data() Data {
+    let entries []Entry = []
+    return Data{section_rows:list.from_slice([Section{name:"", first:-1, last:-1}]),
+        entries:list.from_slice(entries), index:map[string]int{"":0}, key_index:map[string]int{}, free:-1}
+}
+
+pub fn new() Document {
+    var data Document = empty_data()
+    return data
+}
+
+fn address(section int, key string) string { return str(section) + ":" + key }
+
+fn lookup(data Data, section string, key string) string? {
+    let id = data.index[section]
+    if is_none(id) { return nil }
+    let position = data.key_index[address(unwrap(id), key)]
+    if is_none(position) { return nil }
+    return unwrap(list.get(data.entries, unwrap(position))).value
+}
+
+pub fn Data.get(section string, key string) string? { return lookup(self, section, key) }
+
+pub fn Data.sections() []string {
+    let empty []string = []
+    var names = list.from_slice(empty)
+    for i in 1..list.len(self.section_rows) {
+        unwrap(list.append(names, unwrap(list.get(self.section_rows, i)).name))
+    }
+    return list.snapshot(names)
+}
+
+pub fn Data.keys(section string) Result<[]string, error.Value> {
+    let id = self.index[section]
+    if is_none(id) { return err(problem("unknown_section", "unknown INI section")) }
+    let empty []string = []
+    var keys = list.from_slice(empty)
+    var position = unwrap(list.get(self.section_rows, unwrap(id))).first
+    while position >= 0 {
+        let entry = unwrap(list.get(self.entries, position))
+        unwrap(list.append(keys, entry.key))
+        position = entry.next
+    }
+    return ok(list.snapshot(keys))
+}
+
+fn append_section(d mut Data, section string) Result<int, error.Value> {
+    let id = list.len(d.section_rows)
+    if id >= 16384 { return err(problem("limit", "too many INI sections")) }
+    unwrap(list.append(d.section_rows, Section{name:section, first:-1, last:-1}))
+    d.index[section] = id
+    return ok(id)
+}
+
+pub fn Data.add_section(section string) Result<bool, error.Value> {
+    if !section_name(section) { return err(problem("unrepresentable", "invalid section name")) }
+    if has(self.index, section) { return ok(false) }
+    append_section(self, section)?
+    return ok(true)
+}
+
+fn store(data mut Data, section string, key string, value string) Result<void, error.Value> {
+    if (section != "" && !section_name(section)) || !key_name(key) || !single_line(value) || trim(value) != value {
+        return err(problem("unrepresentable", "value, key or section cannot be written as INI"))
+    }
+    if strings.len_bytes(key) + strings.len_bytes(value) + strings.len_bytes(section) > 4194304 {
+        return err(problem("limit", "INI entry exceeds the byte limit"))
+    }
+    let existing = data.index[section]
+    var id = list.len(data.section_rows)
+    if is_some(existing) { id = unwrap(existing) }
+    let key_index = address(id, key)
+    let prior = data.key_index[key_index]
+    if is_some(prior) {
+        let index = unwrap(prior)
+        var entry = unwrap(list.get(data.entries, index))
+        entry.value = value
+        unwrap(list.set(data.entries, index, entry))
+        return ok()
+    }
+    if data.free < 0 && list.len(data.entries) >= 100000 {
+        return err(problem("limit", "too many INI keys"))
+    }
+    if is_none(existing) { id = append_section(data, section)? }
+    var target = unwrap(list.get(data.section_rows, id))
+    let item = Entry{key:key, value:value, before:target.last, next:-1}
+    var position = list.len(data.entries)
+    if data.free >= 0 {
+        position = data.free
+        data.free = unwrap(list.get(data.entries, position)).next
+        unwrap(list.set(data.entries, position, item))
+    } else {
+        unwrap(list.append(data.entries, item))
+    }
+    if target.last >= 0 {
+        var last = unwrap(list.get(data.entries, target.last))
+        last.next = position
+        unwrap(list.set(data.entries, target.last, last))
+    } else {
+        target.first = position
+    }
+    target.last = position
+    unwrap(list.set(data.section_rows, id, target))
+    data.key_index[key_index] = position
+    return ok()
+}
+
+pub fn Data.set(section string, key string, value string) Result<void, error.Value> { return store(self, section, key, value) }
+
+pub fn Data.remove(section string, key string) bool {
+    let found = self.index[section]
+    if is_none(found) { return false }
+    let id = unwrap(found)
+    let key_index = address(id, key)
+    let slot = self.key_index[key_index]
+    if is_none(slot) { return false }
+    let position = unwrap(slot)
+    let entry = unwrap(list.get(self.entries, position))
+    var target = unwrap(list.get(self.section_rows, id))
+    if entry.before < 0 { target.first = entry.next }
+    else {
+        var prior = unwrap(list.get(self.entries, entry.before))
+        prior.next = entry.next
+        unwrap(list.set(self.entries, entry.before, prior))
+    }
+    if entry.next < 0 { target.last = entry.before }
+    else {
+        var next = unwrap(list.get(self.entries, entry.next))
+        next.before = entry.before
+        unwrap(list.set(self.entries, entry.next, next))
+    }
+    unwrap(list.set(self.section_rows, id, target))
+    unwrap(list.set(self.entries, position, Entry{key:"", value:"", before:-1, next:self.free}))
+    self.free = position
+    delete(self.key_index, key_index)
+    return true
+}
+
+pub fn parse(text string) Result<Document, error.Value> {
+    if strings.len_bytes(text) > 4194304 { return err(problem("limit", "INI input exceeds 4 MiB")) }
+    let bom = unwrap(strings.from_codepoints([65279]))
+    let input = unwrap_or(strings.strip_prefix(text, bom), text)
+    let raw = bytes.from_text(input)
+    let total = bytes.len(raw)
+    var data = empty_data()
+    var section = ""
+    var offset = 0
+    var row = 0
+    while offset <= total {
+        row += 1
+        var end = offset
+        while end < total && unwrap(bytes.at(raw, end)) != 10 { end += 1 }
+        var line_end = end
+        if line_end > offset && unwrap(bytes.at(raw, line_end - 1)) == 13 { line_end -= 1 }
+        let raw_line = unwrap(strings.slice(input, offset, line_end))
+        offset = end + 1
+        let line = trim(raw_line)
+        let first = strings.len_bytes(raw_line) - strings.len_bytes(strings.trim_start_chars(raw_line, " \t")) + 1
+        if !single_line(line) { return err(at_line(problem("syntax", "unexpected line break or NUL"), row, first)) }
+        if line == "" || strings.starts_with(line, "#") || strings.starts_with(line, ";") { continue }
+        if strings.starts_with(line, "[") {
+            if !strings.ends_with(line, "]") { return err(at_line(problem("syntax", "invalid section heading"), row, first)) }
+            let name = trim(unwrap(strings.slice(line, 1, strings.len_bytes(line) - 1)))
+            if !section_name(name) { return err(at_line(problem("syntax", "invalid section name"), row, first)) }
+            if has(data.index, name) { return err(at_line(problem("duplicate_section", "duplicate section heading"), row, first)) }
+            let next = append_section(data, name)
+            if is_err(next) { return err(at_line(unwrap_err(next), row, first)) }
+            section = name
+            continue
+        }
+        let key_part, value_part, found = strings.cut(line, "=")
+        let key = trim(key_part)
+        if !found || !key_name(key) { return err(at_line(problem("syntax", "expected a key and ="), row, first)) }
+        if is_some(lookup(data, section, key)) { return err(at_line(problem("duplicate_key", "duplicate key in section"), row, first)) }
+        let written = store(data, section, key, trim(value_part))
+        if is_err(written) { return err(at_line(unwrap_err(written), row, first)) }
+    }
+    var document Document = data
+    return ok(document)
+}
+
+fn emit(out mut Buffer, text string) Result<void, error.Value> {
+    if buffer.len(out) + strings.len_bytes(text) > 4194304 { return err(problem("limit", "INI output exceeds 4 MiB")) }
+    buffer.write_str(out, text)
+    return ok()
+}
+
+pub fn encode(document Document) Result<string, error.Value> {
+    var out = buffer.new()
+    let sections = [""]
+    var order = list.from_slice(sections)
+    for section in document.sections() { unwrap(list.append(order, section)) }
+    for section in list.snapshot(order) {
+        if section != "" {
+            if !section_name(section) { return err(problem("unrepresentable", "invalid section name")) }
+            emit(out, "[" + section + "]\n")?
+        }
+        for key in document.keys(section)? {
+            let value = document.get(section, key)
+            if !key_name(key) || is_none(value) { return err(problem("unrepresentable", "invalid or missing INI key")) }
+            let text = unwrap(value)
+            if !single_line(text) || trim(text) != text { return err(problem("unrepresentable", "invalid INI value")) }
+            emit(out, key + "=" + text + "\n")?
+        }
+    }
+    let result = buffer.take_text(out)
+    if is_err(result) { return err(problem("unrepresentable", unwrap_err(result))) }
+    return ok(unwrap(result))
+}

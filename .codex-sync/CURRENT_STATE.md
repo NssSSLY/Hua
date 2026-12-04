@@ -1,8 +1,24 @@
 # 当前状态
 
+## 2026-12-04 · 步骤 1.6 基准与格式化
+
+`@bench`／`hua bench` 和 `hua fmt` 已实现并同步到 Windows `huaBin`。定向 CTest 6/6，另验收普通运行时和 16 次聚焦词法差分。旧自举词法整组受 90 秒监督上限中止。Linux 验收继续暂停。下一项 2.1 `std.signal`。[本轮记录](knowledge/bootstrap-performance/runs/2026-12-04-step1-6-bench-fmt.md)
+
+## 2026-12-04 · 步骤 1.5 TOML 与 INI
+
+两种配置格式已作为纯 Hua SDK 模块交付。本地 Windows `huaBin` 五路径通过，TOML 官方用例有效 185/185、无效 371/371，定向 CTest 7/7。Linux 验收暂缓。[验收](knowledge/bootstrap-performance/runs/2026-12-04-step1-5-config.md) · [检查点](checkpoints/2026-12-04-step1-5-config.md)
+
+## 2026-12-04 · 1.1—1.4 P0／P1／P2 修复
+
+正则标量边界、零宽与累计工作量，时间 Task 快照、CLI 缺值，右拆分空串合同已修复并完成 Windows 五路径复验。本地 `huaBin` 已同步。[回归记录](knowledge/bootstrap-performance/runs/2026-12-04-stdlib-audit-fixes.md)
+
+## 2026-12-04 步骤 1.4 `std.cli`
+
+纯 Hua CLI 模块已实现。Windows 独立候选 SDK 的 AST、源码 VM、宿主 HUAB、自举 HUAB 和独立 EXE 全过，包括真实 argv、错误退出码及帮助顺序。重装配 `huaBin`，更新 24 项，SDK 清单 105 项与工具链清单 5043 项摘要一致。Linux 验证暂停。下一个路线项为 1.5 TOML／INI。[验收](knowledge/bootstrap-performance/runs/2026-12-04-step1-4-cli.md) · [检查点](checkpoints/2026-12-04-step1-4-cli.md)
+
 ## 2026-12-04 设计与实现审查
 
-[1.4 与 1.5 提案](knowledge/bootstrap-performance/designs/2026-12-04-cli-toml-ini.md)待冻结。[审查](knowledge/bootstrap-performance/runs/2026-12-04-cross-module-review.md)含 Windows 实测与源码发现，修复待选。[检查点](checkpoints/2026-12-04-design-review.md)。
+[1.4 与 1.5 提案](knowledge/bootstrap-performance/designs/2026-12-04-cli-toml-ini.md)保留原始方案，1.4 和 1.5 已实施。[审查](knowledge/bootstrap-performance/runs/2026-12-04-cross-module-review.md)含 Windows 实测与源码发现，修复待选。[检查点](checkpoints/2026-12-04-design-review.md)。
 
 ## 2026-12-03 步骤 1.3 `std.time`（HUAB 37）
 

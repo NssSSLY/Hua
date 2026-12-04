@@ -275,7 +275,8 @@ struct Emitter {
 
     bool task_payload(const std::string& type, unsigned depth = 0) {
         if (depth > 64) return false;
-        if (task_scalar(type) || type == "Bytes") return true;
+        if (task_scalar(type) || type == "Bytes" ||
+            type == "std.time.Zone" || type == "std.time.Layout") return true;
         if (is_sequence(type)) return task_payload(element_type(type), depth + 1);
         if (type.starts_with("List<")) {
             const auto parts = type_arguments(type, "List");

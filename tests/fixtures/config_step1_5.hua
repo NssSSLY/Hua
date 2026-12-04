@@ -1,0 +1,107 @@
+import std.toml as toml
+import std.ini as ini
+import std.error as error
+import std.strings as strings
+import std.test as test
+
+fn lookup(doc toml.Document, path []string) toml.Value {
+    return unwrap(unwrap(toml.get(doc, path)))
+}
+
+fn toml_cases() {
+    let source = ("\"a.b\" = \"literal\"\na.b = 12\n"
+        + "positive = 1.0\nnegative = -0.0\nsmall = 1e-100\nsub = 5e-324\n"
+        + "wide = 9223372036854775807\nbase = 0x7F_FF\n"
+        + "values = [true, [\"中\", 3], {k='v'}, inf, -inf, nan, -nan]\n"
+        + "zoned = 1979-05-27t07:32:00.000000001-07:00\nlocal = 1979-05-27 07:32:00\n"
+        + "date = 1979-05-27\ntime = 07:32:00.0123456789\n"
+        + "[[servers]]\nname = 'a'\n[servers.meta]\nport=80\n[[servers]]\nname = 'b'\n")
+    let doc = unwrap(toml.parse(source))
+    test.equal(unwrap(lookup(doc, ["a.b"]).as_string()), "literal")
+    test.equal(unwrap(lookup(doc, ["a","b"]).as_int()), 12)
+    test.assert(is_none(unwrap(toml.get(doc, ["none"]))), "missing key")
+    test.equal(error.code(unwrap_err(toml.get(doc, ["a.b","anything"]))), "wrong_type")
+    let date = unwrap(lookup(doc, ["date"]).as_datetime())
+    let zoned = unwrap(lookup(doc, ["zoned"]).as_datetime())
+    let local = unwrap(lookup(doc, ["local"]).as_datetime())
+    let clock = unwrap(lookup(doc, ["time"]).as_datetime())
+    test.equal(date.kind, "date-local")
+    test.equal(zoned.text, "1979-05-27T07:32:00.000000001-07:00")
+    test.equal(local.kind, "datetime-local")
+    test.equal(clock.text, "07:32:00.0123456789")
+    let servers = unwrap(unwrap(toml.get(doc, ["servers"])))
+    test.equal(unwrap(servers.size()), 2)
+    let second = unwrap(unwrap(servers.at(1)))
+    test.equal(unwrap(unwrap(unwrap(second.get("name"))).as_string()), "b")
+    test.assert(is_none(unwrap(servers.at(-1))), "out of range")
+    let values = unwrap(unwrap(toml.get(doc, ["values"])))
+    test.equal(unwrap(unwrap(unwrap(values.at(3))).as_float()).kind, "inf")
+    test.equal(unwrap(unwrap(unwrap(values.at(4))).as_float()).kind, "-inf")
+    test.equal(unwrap(unwrap(unwrap(values.at(6))).as_float()).kind, "-nan")
+    let encoded = unwrap(toml.encode(doc))
+    test.assert(strings.contains(encoded, "\"positive\" = 1.0"), "float identity")
+    test.assert(strings.contains(encoded, "\"negative\" = -0.0"), "signed zero")
+    test.equal(unwrap(toml.encode(unwrap(toml.parse(encoded)))), encoded)
+    let duplicate = unwrap_err(toml.parse("a=1\na=2\n"))
+    test.equal(error.code(duplicate), "duplicate_key")
+    test.assert(strings.contains(error.contexts(duplicate)[0], "line 2"), "error location")
+    let sealed = unwrap_err(toml.parse("a={x=1}\na.y=2\n"))
+    test.equal(error.code(sealed), "table_conflict")
+    test.assert(is_err(toml.parse("a=00.1")), "leading zero")
+    test.assert(is_err(toml.parse("a=9223372036854775808")), "int64 overflow")
+    test.assert(is_err(toml.parse("a={x=1,}")), "inline trailing comma")
+
+    let input []toml.Value = [toml.boolean(false), unwrap(toml.floating(-0.0)), unwrap(toml.special_float("inf"))]
+    let table = unwrap(toml.table(["a.b"], [unwrap(toml.array(input))]))
+    let added = unwrap(toml.with_key(table, "extra", unwrap(toml.datetime("time-local", "07:32:00.001"))))
+    test.assert(is_none(unwrap(table.get("extra"))), "table stays immutable")
+    let created = unwrap(toml.encode(unwrap(toml.document(added))))
+    test.assert(strings.contains(created, "[false, -0.0, inf]"), "constructed floats and array")
+    test.assert(strings.contains(created, "\"extra\" = 07:32:00.001"), "constructed local time")
+    let del = unwrap(strings.from_codepoints([127]))
+    let escaped = unwrap(toml.encode(unwrap(toml.document(unwrap(toml.table(["key"], [toml.text(del)]))))))
+    test.assert(strings.contains(escaped, "\\u007f"), "DEL escape")
+    test.equal(unwrap(lookup(unwrap(toml.parse(escaped)), ["key"]).as_string()), del)
+}
+
+fn ini_cases() {
+    let bom = unwrap(strings.from_codepoints([65279]))
+    var doc = unwrap(ini.parse(bom + "title=\r\n#注释\r\n;注释\r\n[服务]\r\npath = C:\\hua\\bin\r\nurl=https://example.test/a?a=b#frag;x\r\n[Empty]\r\n"))
+    test.equal(unwrap(doc.get("", "title")), "")
+    test.assert(is_none(doc.get("", "missing")), "missing INI key")
+    test.equal(unwrap(doc.get("服务", "path")), "C:\\hua\\bin")
+    test.equal(unwrap(doc.get("服务", "url")), "https://example.test/a?a=b#frag;x")
+    test.equal(strings.join(doc.sections(), ","), "服务,Empty")
+    test.equal(strings.join(unwrap(doc.keys("服务")), ","), "path,url")
+    test.equal(len(unwrap(doc.keys("Empty"))), 0)
+    test.assert(is_err(doc.keys("empty")), "section case")
+    test.assert(doc.remove("服务", "path"), "remove existing")
+    test.assert(!doc.remove("服务", "path"), "remove missing")
+    unwrap(doc.set("服务", "path", "C:\\temp"))
+    unwrap(doc.set("追加", "时区", "上海"))
+    unwrap(doc.set("", "TITLE", "case"))
+    let stable = unwrap(ini.encode(doc))
+    test.equal(strings.join(unwrap(doc.keys("服务")), ","), "url,path")
+    let bad = doc.set("new", "bad", "has newline\n")
+    test.equal(error.code(unwrap_err(bad)), "unrepresentable")
+    test.equal(unwrap(ini.encode(doc)), stable)
+    test.equal(unwrap(ini.encode(unwrap(ini.parse(stable)))), stable)
+    test.equal(error.code(unwrap_err(ini.parse("[a]\n[a]\n"))), "duplicate_section")
+    let duplicate = unwrap_err(ini.parse("[a]\nx=1\nx=2"))
+    test.equal(error.code(duplicate), "duplicate_key")
+    test.assert(strings.contains(error.contexts(duplicate)[0], "line 3"), "second line")
+    test.assert(is_err(ini.parse("x=1\ry=2")), "bare CR")
+    var other = ini.new()
+    test.assert(unwrap(other.add_section("fresh")), "empty section")
+    test.assert(!unwrap(other.add_section("fresh")), "existing section")
+    unwrap(other.set("fresh", "key", "some"))
+    test.assert(other.remove("fresh", "key"), "reuse slot")
+    unwrap(other.set("fresh", "next", "value"))
+    test.equal(unwrap(ini.encode(other)), "[fresh]\nnext=value\n")
+}
+
+fn main() {
+    toml_cases()
+    ini_cases()
+    print("config 1.5 OK")
+}

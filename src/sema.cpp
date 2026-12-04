@@ -230,12 +230,18 @@ SemanticModel SemanticAnalyzer::analyze_impl(const Node& program,std::shared_ptr
     for(const auto& n:program.children) {
         if(n->kind==N::Function) {
             auto name=declared_name(*n);define(name,{"fn:"+name,false,false,{}},n->span);model_.functions.emplace(name,n.get());
-            // hua test runs @test functions as zero-argument entries (2026-10-24).
-            if(n->text.find(" @test")!=std::string::npos){
-                if(!parameters(*n).empty())error(*n,"@test functions take no parameters","E3004");
-                auto result=result_type(*n);
-                if(n->text.find(" async")!=std::string::npos||!(result.empty()||result=="void"||(type_arguments(result,"Result").size()==2&&type_arguments(result,"Result")[0]=="void")))
-                    error(*n,"@test functions return void or Result<void,E> and are not async","E3004");
+            const bool benchmark = n->text.find(" @bench") != std::string::npos;
+            const bool test = n->text.find(" @test") != std::string::npos;
+            if (benchmark || test) {
+                const std::string attribute = benchmark ? "@bench" : "@test";
+                if (name.find('.') != std::string::npos)
+                    error(*n,attribute+" functions must be top-level","E3004");
+                if (!parameters(*n).empty()) error(*n,attribute+" functions take no parameters","E3004");
+                const auto result = result_type(*n);
+                const auto arguments = type_arguments(result,"Result");
+                if (n->text.find(" async") != std::string::npos ||
+                    !(result.empty() || result == "void" || (arguments.size() == 2 && arguments[0] == "void")))
+                    error(*n,attribute+" functions return void or Result<void,E> and are not async","E3004");
             }
         } else if(n->kind==N::Struct) {
             auto name=declared_name(*n);if(name=="Json"||name=="Bytes"||name=="Buffer"||name=="List"||name=="Deque")error(*n,"reserved standard value type","E3002");define(name,{"struct:"+name,false,false,{}},n->span);model_.structures.emplace(name,n.get());
@@ -546,6 +552,7 @@ void SemanticAnalyzer::statement(const Node& n) {
     case N::Function: {
         auto name=declared_name(n);model_.functions.emplace(name,&n);model_.nested[&n]=true;
         if(n.text.find(" @test")!=std::string::npos)error(n,"@test functions must be top-level","E3004");
+        if(n.text.find(" @bench")!=std::string::npos)error(n,"@bench functions must be top-level","E3004");
         define(name,{"fn:"+name,false,false,{}},n.span);
         auto outer=current_function_;auto saved=HUA_SEMA_SNAPSHOT(scopes_,closure);auto previous_return=pending_return_;auto previous_effects=pending_effects_;auto previous_exits=std::move(exit_views_);auto previous_roots=std::move(effect_roots_);bool previous_seen=saw_return_;pending_return_={};pending_effects_={};effect_roots_.clear();exit_views_.clear();saw_return_=false;current_function_=&n;
         // Closures capture readonly snapshots at declaration, rather than dangling stack environments.
@@ -586,7 +593,7 @@ SemanticAnalyzer::Info SemanticAnalyzer::expression(const Node& n) {
         out={symbol.type,symbol.writable,symbol.readonly_children,symbol.origins,symbol.deep_owned,symbol.record_copy};node_views_[&n]=symbol.views;break;
     }
     case N::Pack: {
-        std::string type="multi<";bool writable=true;for(std::size_t i=0;i<n.children.size();++i){auto x=expression(*n.children[i]);if(x.type=="void")error(n,"void cannot be packed as a value","E3004");if(!type_arguments(x.type,"multi").empty())error(n,"nested multiple values are not supported","E3006");if(i)type+=',';type+=x.type;if(x.type.starts_with('[')||x.type.starts_with("map<")||x.type.starts_with("Result<")||x.type.starts_with("List<")||x.type=="Buffer")writable=writable&&x.writable;}out={type+">",writable};break;
+        std::string type="multi<";bool writable=true;for(std::size_t i=0;i<n.children.size();++i){auto x=expression(*n.children[i]);if(x.type=="void")error(n,"void cannot be packed as a value","E3004");if(!type_arguments(x.type,"multi").empty())error(n,"nested multiple values are not supported","E3006");if(i)type+=',';type+=x.type;if(x.type.starts_with('[')||x.type.starts_with("map<")||x.type.starts_with("Result<")||x.type.starts_with("List<")||shared_handle(x.type))writable=writable&&x.writable;}out={type+">",writable};break;
     }
     case N::MapLiteral: {
         validate_type(*n.children[0]);auto type=type_name(*n.children[0]);auto ts=type_arguments(type,"map");
@@ -899,7 +906,7 @@ SemanticAnalyzer::Info SemanticAnalyzer::expression(const Node& n) {
             if(name!="print" && !(name=="ok"&&args.empty()) && args.size()!=arity)error(n,"builtin argument count mismatch","E3005");
             if(numeric_spec(name)&&name!="int"&&name!="float"){if(!args[0].type.empty()&&!numeric_spec(args[0].type)&&args[0].type!="string")error(n,"numeric conversion requires a number or string","E3004");out={name,false};break;}
             if(name=="ok"&&args.empty()){out={"Result<void,>",false};break;}
-            if(name=="ok"||name=="err"){out={name=="ok"?"Result<"+args[0].type+",>":"Result<,"+args[0].type+">",args[0].writable};if(args[0].type!="void"&&args[0].type!="nil"&&!args[0].type.starts_with('[')&&!args[0].type.starts_with("map<")&&!args[0].type.starts_with("List<")&&args[0].type!="Buffer"&&!args[0].type.starts_with("Result<")&&!record(args[0].type))out.writable=true;out.readonly_children=args[0].readonly_children;if(args[0].type=="void")error(n,"Result payload cannot be void","E3004");break;}
+            if(name=="ok"||name=="err"){out={name=="ok"?"Result<"+args[0].type+",>":"Result<,"+args[0].type+">",args[0].writable};if(args[0].type!="void"&&args[0].type!="nil"&&!args[0].type.starts_with('[')&&!args[0].type.starts_with("map<")&&!args[0].type.starts_with("List<")&&!shared_handle(args[0].type)&&!args[0].type.starts_with("Result<")&&!record(args[0].type))out.writable=true;out.readonly_children=args[0].readonly_children;if(args[0].type=="void")error(n,"Result payload cannot be void","E3004");break;}
             if(name=="is_some"||name=="is_none"){out={"bool",false};break;}
             if(name=="is_ok"||name=="is_err"||name=="unwrap_err"){auto ts=type_arguments(args[0].type,"Result");if(!args[0].type.empty()&&ts.size()!=2)error(n,"expected Result","E3004");out={name=="unwrap_err"?(ts.empty()?"":ts[1]):"bool",args[0].writable,args[0].readonly_children};break;}
             if(name=="unwrap"||name=="unwrap_or"){auto ts=type_arguments(args[0].type,"Result");std::string type=ts.size()==2?ts[0]:args[0].type;if(ts.empty()&&type.ends_with('?'))type.pop_back();if(type=="nil")type="";if(name=="unwrap_or"){if(type=="void")error(n,"Result<void> has no fallback value","E3004");require(type,args[1],*n.children[2]);if(type.empty())type=args[1].type;}out={type,args[0].writable&&(name=="unwrap"||args[1].writable),args[0].readonly_children||(name=="unwrap_or"&&args[1].readonly_children)};break;}
@@ -1106,7 +1113,7 @@ void SemanticAnalyzer::apply_effects(const Effects& effects,const Node& site){
         std::vector<std::pair<std::string,Info>> ordered(writes.begin(),writes.end());std::sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){return a.first.size()!=b.first.size()?a.first.size()<b.first.size():a.first<b.first;});
         for(auto [path,value]:ordered){if(defer_site_==&site&&index<params.size()&&record(actual_origins_.at(params[index]).type)&&path.find("[]")==std::string::npos)continue;auto key=prefix+path;value=instantiate(std::move(value),site);
             if(root){for(auto it=root->views.begin();it!=root->views.end();)if(key.empty()||it->first==key||it->first.starts_with(key+".")||it->first.starts_with(key+"[]"))it=root->views.erase(it);else ++it;
-            if(key.empty()){root->readonly_children=value.readonly_children;root->origins=value.origins;root->deep_owned=value.deep_owned;root->record_copy=value.record_copy;if(root->type.starts_with('[')||root->type.starts_with("map<")||root->type.starts_with("List<")||root->type.starts_with("Result<"))root->writable=value.writable;}
+            if(key.empty()){root->readonly_children=value.readonly_children;root->origins=value.origins;root->deep_owned=value.deep_owned;root->record_copy=value.record_copy;if(root->type.starts_with('[')||root->type.starts_with("map<")||root->type.starts_with("List<")||shared_handle(root->type)||root->type.starts_with("Result<"))root->writable=value.writable;}
             else root->views[key]=value;
             if(probing_&&effect_roots_.contains(root->declaration))pending_effects_.writes[root->declaration][key]=value;}
             if(auto index=path.find("[]");index!=std::string::npos&&argument){auto container=infos_.at(argument);auto ancestor=path.substr(0,index);

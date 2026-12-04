@@ -961,6 +961,7 @@ fn wait_inside(child Task<int>) int { return await child }
 fn main() { print(wait_inside(worker(0))) }
 ''')
 case('native_task_container_snapshot', (pathlib.Path(__file__).parent / 'fixtures/n2-task-container-snapshot.hua').read_text(encoding='utf-8'))
+case('native_task_zoned_time_payload', (pathlib.Path(__file__).parent / 'fixtures/time_task_payload.hua').read_text(encoding='utf-8'))
 case('native_task_container_results', (pathlib.Path(__file__).parent / 'fixtures/n2-task-container-results.hua').read_text(encoding='utf-8'))
 case('native_task_list_and_map_results', '''import std.list as list
 fn work(items List<string>) map[string][]bool {

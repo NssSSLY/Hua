@@ -1,0 +1,68 @@
+import std.toml as toml
+import std.os as os
+import std.fs as fs
+import std.path as path
+import std.error as error
+import std.strings as strings
+import std.json as json
+import std.list as list
+
+fn from_golden(data Json) Result<toml.Value, error.Value> {
+    let empty []toml.Value = []
+    var values = list.from_slice(empty)
+    if json.kind(data) == "array" {
+        for i in 0..unwrap(json.len(data)) {
+            unwrap(list.append(values, from_golden(unwrap(json.at(data, i)))?))
+        }
+        return toml.array(list.snapshot(values))
+    }
+    let tag = json.get(data, "type")
+    if is_ok(tag) {
+        let kind = json.as_string(unwrap(tag))
+        if is_ok(kind) {
+            let t = unwrap(kind)
+            let raw = unwrap(json.as_string(unwrap(json.get(data, "value"))))
+            if t == "string" { return ok(toml.text(raw)) }
+            if t == "integer" { return ok(toml.integer(unwrap(strings.parse_int(raw, 10)))) }
+            if t == "bool" { return ok(toml.boolean(raw == "true")) }
+            if t == "float" {
+                let numeric = strings.parse_float(raw)
+                if is_ok(numeric) { return toml.floating(unwrap(numeric)) }
+                return toml.special_float(raw)
+            }
+            return toml.datetime(t, raw)
+        }
+    }
+    let keys = unwrap(json.keys(data))
+    for key in keys {
+        unwrap(list.append(values, from_golden(unwrap(json.get(data, key)))?))
+    }
+    return toml.table(keys, list.snapshot(values))
+}
+
+fn main() Result<void, error.Value> {
+    let args = os.args()
+    let count = unwrap(strings.parse_int(args[1], 10))
+    for index in 0..count {
+        let name = str(index)
+        let input = fs.read_text(unwrap(path.join([args[0], name + ".toml"])))
+        if is_err(input) { print(name, "input") }
+        else {
+            let decoded = toml.parse(unwrap(input))
+            if is_err(decoded) { print(name, error.code(unwrap_err(decoded))) }
+            else {
+                let rendered = toml.encode(unwrap(decoded))?
+                unwrap(fs.write_text(unwrap(path.join([args[0], name + ".encoded"])), rendered))
+                let golden_path = unwrap(path.join([args[0], name + ".json"]))
+                if unwrap(fs.exists(golden_path)) {
+                    let golden = unwrap(json.decode(unwrap(fs.read_text(golden_path))))
+                    let value = from_golden(golden)?
+                    let constructed = toml.encode(toml.document(value)?)?
+                    unwrap(fs.write_text(unwrap(path.join([args[0], name + ".constructed"])), constructed))
+                }
+                print(name, "ok")
+            }
+        }
+    }
+    return ok()
+}

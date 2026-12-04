@@ -1,0 +1,24 @@
+import std.time as time
+
+struct Clock {
+    zone time.Zone
+    layout time.Layout
+}
+
+async fn keep_zone(zone time.Zone) time.Zone { return zone }
+async fn keep_layout(layout time.Layout) time.Layout { return layout }
+async fn keep_clock(clock Clock) Result<Clock> { return ok(clock) }
+
+fn main() {
+    let zone = time.utc()
+    let layout = unwrap(time.compile_layout("%Y-%m-%d %H:%M"))
+    let zone_child = keep_zone(zone)
+    let layout_child = keep_layout(layout)
+    let clock_child = keep_clock(Clock{zone:zone, layout:layout})
+    let zone_copy = await zone_child
+    let layout_copy = await layout_child
+    let clock_copy = unwrap(await clock_child)
+    print(unwrap(time.offset_seconds(0, zone_copy)))
+    print(unwrap(time.format_in(0, layout_copy, zone_copy)))
+    print(unwrap(time.format_in(-1, clock_copy.layout, clock_copy.zone)))
+}

@@ -1,5 +1,15 @@
 # Hua自举性能项目记忆索引
 
+- 2026-12-04 [步骤 1.6 基准、格式化和 SDK](runs/2026-12-04-step1-6-bench-fmt.md)。
+
+- 2026-12-04 [步骤 1.5 TOML／INI、Windows SDK 和规模基准](runs/2026-12-04-step1-5-config.md)。
+
+- 2026-12-04 [1.1—1.4 P0／P1／P2 修复、SDK 同步与验证](runs/2026-12-04-stdlib-audit-fixes.md)。
+
+- 2026-12-04 [1.1—1.4 Windows 标准库复审](runs/2026-12-04-step1-1-to-1-4-audit.md)。
+
+- 2026-12-04 [步骤 1.4 std.cli 实现、Windows 五路径和规模基准](runs/2026-12-04-step1-4-cli.md)。
+
 - 2026-12-04 [CLI、TOML 与 INI 提案](designs/2026-12-04-cli-toml-ini.md) · [跨模块实现审查](runs/2026-12-04-cross-module-review.md)。
 
 - 2026-12-03 [步骤 1.3 时间格式与时区](runs/2026-12-03-step1-3-time.md)。
