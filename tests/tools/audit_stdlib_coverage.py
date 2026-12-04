@@ -330,6 +330,7 @@ def native_cpp_supports_type(t: str) -> bool:
         "std.tcp.Listener",
         "std.tcp.Connection",
         "std.tcp.Acceptor",
+        "std.signal.Subscription",
         "std.random.Rng",
     }:
         return True

@@ -27,6 +27,12 @@ void bounded(const std::string& text,const SourceSpan& s){if(text.size()>max_tex
 const std::vector<StandardFunction>& standard_functions() {
     static const auto functions=[] {
         std::vector<StandardFunction> entries={
+        {"signal","close",{"std.signal.Subscription"},"Result<void,std.error.Value>",false,false,38},
+        {"signal","raise",{"string"},"Result<void,std.error.Value>",false,false,38},
+        {"signal","subscribe",{"[]string"},"Result<std.signal.Subscription,std.error.Value>",false,false,38},
+        {"signal","supported",{},"[]string",false,false,38},
+        {"signal","try_recv",{"std.signal.Subscription"},"Result<string?,std.error.Value>",false,false,38},
+        {"signal","wait",{"std.signal.Subscription","int"},"Result<string?,std.error.Value>",false,false,38},
         {"tcp","accept_shared",{"std.tcp.Acceptor","int","int"},"Result<std.tcp.Connection,std.error.Value>",false,false,34},
         {"tcp","share_listener",{"std.tcp.Listener"},"Result<std.tcp.Acceptor,std.error.Value>",false,false,34},
         {"tcp","accept",{"std.tcp.Listener","int","int"},"Result<std.tcp.Connection,std.error.Value>",false,false,34},
@@ -613,6 +619,7 @@ Value invoke_standard(const StandardFunction& f,const std::vector<Value>& input,
     if(mid==module_code("stream"))return invoke_stream_standard(f,args,s,context);
     if(mid==module_code("url"))return invoke_url_standard(f,args,s);
     if(mid==module_code("http"))return invoke_http_standard(f,args,s,context);
+    if(mid==module_code("signal"))return invoke_signal_standard(f,args,s,context);
     if(mid==module_code("tcp"))return invoke_tcp_standard(f,args,s,context);
     if(mid==module_code("file"))return invoke_file_standard(f,args,s,context);
     if(mid==module_code("error"))return invoke_error_standard(f,args,s);

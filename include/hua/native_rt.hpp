@@ -614,6 +614,7 @@ struct HttpIncomingTag{static constexpr const char* name="std.http.IncomingReque
 struct RegexTag{static constexpr const char* name="std.regex.Pattern";};
 struct RegexMatchTag{static constexpr const char* name="std.regex.Match";};
 struct TimeZoneTag{static constexpr const char* name="std.time.Zone";};
+struct SignalSubscriptionTag{static constexpr const char* name="std.signal.Subscription";};
 struct TimeLayoutTag{static constexpr const char* name="std.time.Layout";};
 struct ProcessChildTag{static constexpr const char* name="std.process.Child";};
 struct TcpListenerTag{static constexpr const char* name="std.tcp.Listener";};
@@ -1726,7 +1727,8 @@ template<class Tag> Opaque<Tag> task_input(const Opaque<Tag>& value) {
     if constexpr (std::is_same_v<Tag, FileTag> || std::is_same_v<Tag, NativeHandleTag> ||
                   std::is_same_v<Tag, ReaderTag> || std::is_same_v<Tag, WriterTag> ||
                   std::is_same_v<Tag, HttpStreamTag> || std::is_same_v<Tag, ProcessChildTag> ||
-                  std::is_same_v<Tag, TcpListenerTag> || std::is_same_v<Tag, TcpConnectionTag>) {
+                  std::is_same_v<Tag, TcpListenerTag> || std::is_same_v<Tag, TcpConnectionTag> ||
+                  std::is_same_v<Tag, SignalSubscriptionTag>) {
         hua::runtime_error({}, "live resource handle cannot cross Task boundary", "E4104");
     }
     return {hua::copy_value(value.v, true, 0, true)};

@@ -1,5 +1,7 @@
 # Hua自举性能项目记忆索引
 
+- 2026-12-04 [步骤 2.1 系统信号与优雅退出](runs/2026-12-04-step2-1-signal.md)。
+
 - 2026-12-04 [步骤 1.6 基准、格式化和 SDK](runs/2026-12-04-step1-6-bench-fmt.md)。
 
 - 2026-12-04 [步骤 1.5 TOML／INI、Windows SDK 和规模基准](runs/2026-12-04-step1-5-config.md)。

@@ -220,6 +220,7 @@ struct Emitter {
         if(t=="std.regex.Pattern")return "hn::RegexTag";
         if(t=="std.regex.Match")return "hn::RegexMatchTag";
         if(t=="std.time.Zone")return "hn::TimeZoneTag";
+        if(t=="std.signal.Subscription")return "hn::SignalSubscriptionTag";
         if(t=="std.time.Layout")return "hn::TimeLayoutTag";
         if(t=="std.process.Child")return "hn::ProcessChildTag";
         if(t=="std.tcp.Listener")return "hn::TcpListenerTag";
@@ -1801,7 +1802,7 @@ struct Emitter {
         // Any other builtin runs the VM's implementation on boxed copies: only for
         // value-like types, and never for functions that call back or may suspend.
         const auto& info=builtin_info(name);
-        if((info.standard&&info.standard->callback)||info.always_suspends||info.core==CoreBuiltin::task_start||info.core==CoreBuiltin::parallel_map||info.core==CoreBuiltin::task_await||info.core==CoreBuiltin::task_group_begin||info.core==CoreBuiltin::task_group_end)no(n,"builtin `"+name+"`");
+        if((info.standard&&info.standard->callback)||(info.always_suspends&&name!="$std$signal$wait")||info.core==CoreBuiltin::task_start||info.core==CoreBuiltin::parallel_map||info.core==CoreBuiltin::task_await||info.core==CoreBuiltin::task_group_begin||info.core==CoreBuiltin::task_group_end)no(n,"builtin `"+name+"`");
         const auto& out=ty(n);
         auto unboxable=[&](const std::string& t){if(value_like(t))return true;if(t.starts_with("List<")){const auto& a=type_arguments(t,"List");return a.size()==1&&value_like(a[0]);}return false;};
         if(!out.empty()&&!unboxable(out)&&name!="$std$os$parse_args")no(n,"builtin `"+name+"` returning `"+out+"`");

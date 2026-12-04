@@ -8530,6 +8530,148 @@
       ]
     },
     {
+      "module": "std.signal",
+      "short_name": "signal",
+      "exported_types": [
+        "Subscription"
+      ],
+      "selfhost_exported_types": [
+        "Subscription"
+      ],
+      "functions": [
+        {
+          "name": "close",
+          "host_parameters": [
+            "std.signal.Subscription"
+          ],
+          "host_result": "Result<void,std.error.Value>",
+          "selfhost_parameters": [
+            "std.signal.Subscription"
+          ],
+          "selfhost_result": "Result<void,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 38,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "raise",
+          "host_parameters": [
+            "string"
+          ],
+          "host_result": "Result<void,std.error.Value>",
+          "selfhost_parameters": [
+            "string"
+          ],
+          "selfhost_result": "Result<void,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 38,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "subscribe",
+          "host_parameters": [
+            "[]string"
+          ],
+          "host_result": "Result<std.signal.Subscription,std.error.Value>",
+          "selfhost_parameters": [
+            "[]string"
+          ],
+          "selfhost_result": "Result<std.signal.Subscription,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 38,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "supported",
+          "host_parameters": [],
+          "host_result": "[]string",
+          "selfhost_parameters": [],
+          "selfhost_result": "[]string",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 38,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "try_recv",
+          "host_parameters": [
+            "std.signal.Subscription"
+          ],
+          "host_result": "Result<string?,std.error.Value>",
+          "selfhost_parameters": [
+            "std.signal.Subscription"
+          ],
+          "selfhost_result": "Result<string?,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 38,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "wait",
+          "host_parameters": [
+            "std.signal.Subscription",
+            "int"
+          ],
+          "host_result": "Result<string?,std.error.Value>",
+          "selfhost_parameters": [
+            "std.signal.Subscription",
+            "int"
+          ],
+          "selfhost_result": "Result<string?,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 38,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        }
+      ]
+    },
+    {
       "module": "std.simd",
       "short_name": "simd",
       "exported_types": [],

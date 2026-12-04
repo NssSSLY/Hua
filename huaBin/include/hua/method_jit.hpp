@@ -98,6 +98,12 @@ struct LoadedMethodImage {
     std::vector<MethodPcLn> pclntab;
     std::vector<std::string> strings;
 
+    LoadedMethodImage() = default;
+    LoadedMethodImage(const LoadedMethodImage&) = delete;
+    LoadedMethodImage& operator=(const LoadedMethodImage&) = delete;
+    LoadedMethodImage(LoadedMethodImage&&) noexcept = default;
+    LoadedMethodImage& operator=(LoadedMethodImage&&) noexcept = default;
+
     bool valid() const noexcept { return code_base != nullptr; }
 
     // Runs the compiled native entry point. Returns 0 on success, non-zero trap_code on trap.

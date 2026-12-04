@@ -15,15 +15,16 @@ std::string result_type(const Node& fn) {
 std::vector<const Node*> parameters(const Node& fn) {
     std::vector<const Node*> out; for(const auto& c:fn.children) if(c->kind==N::Parameter)out.push_back(c.get());return out;
 }
-bool file_type(const std::string& type,const SemanticModel& model,std::set<std::string> seen={},bool allow_acceptor=false){
-    if (type == "std.tcp.Acceptor") return !allow_acceptor;
-    if(type=="std.file.File"||type=="NativeHandle"||type=="std.stream.Reader"||type=="std.stream.Writer"||type=="std.http.StreamResponse"||type=="std.process.Child"||type=="std.tcp.Listener"||type=="std.tcp.Connection")return true;
+bool file_type(const std::string& type,const SemanticModel& model,std::set<std::string> seen={},bool allow_acceptor=false,bool signal_only=false){
+    if(type=="std.signal.Subscription")return true;
+    if (!signal_only && type == "std.tcp.Acceptor") return !allow_acceptor;
+    if(!signal_only&&(type=="std.file.File"||type=="NativeHandle"||type=="std.stream.Reader"||type=="std.stream.Writer"||type=="std.http.StreamResponse"||type=="std.process.Child"||type=="std.tcp.Listener"||type=="std.tcp.Connection"))return true;
     if(!seen.insert(type).second)return false;
-    if(type.ends_with('?'))return file_type(type.substr(0,type.size()-1),model,seen,allow_acceptor);
-    if(type.starts_with('['))return file_type(type.substr(type.find(']')+1),model,seen,allow_acceptor);
-    for(auto c:{"map","List","Deque","Result","multi","Task"})for(const auto& t:type_arguments(type,c))if(file_type(t,model,seen,allow_acceptor))return true;
+    if(type.ends_with('?'))return file_type(type.substr(0,type.size()-1),model,seen,allow_acceptor,signal_only);
+    if(type.starts_with('['))return file_type(type.substr(type.find(']')+1),model,seen,allow_acceptor,signal_only);
+    for(auto c:{"map","List","Deque","Result","multi","Task"})for(const auto& t:type_arguments(type,c))if(file_type(t,model,seen,allow_acceptor,signal_only))return true;
     if(auto found=model.structures.find(type);found!=model.structures.end())
-        for(const auto& field:found->second->children)if(field->kind==N::Field&&!field->children.empty()&&file_type(type_name(*field->children[0]),model,seen,allow_acceptor))return true;
+        for(const auto& field:found->second->children)if(field->kind==N::Field&&!field->children.empty()&&file_type(type_name(*field->children[0]),model,seen,allow_acceptor,signal_only))return true;
     return false;
 }
 // Shared mutable handles whose write capability flows like a container.
@@ -76,7 +77,7 @@ void SemanticAnalyzer::define(const std::string& name,Symbol symbol,const Source
 void SemanticAnalyzer::validate_type(const Node& n,bool allow_void) {
     if(n.kind==N::TypeName&&n.text=="void"&&!allow_void)error(n,"void is only a no-value function/Result/Task success type","E3004");
     if(n.kind==N::ArrayType){auto count=fixed_extent(n.text);if(!count||*count>1000000)error(n,"fixed array size must be an integer literal in 0..1000000","E3004");}
-    static const std::unordered_set<std::string> types={"int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Result","std.error.Value","std.random.Rng","std.file.File","std.file.IOFailure","std.stream.Reader","std.stream.Writer","std.http.Response","std.http.StreamResponse","std.http.IncomingRequest","std.regex.Pattern","std.regex.Match","std.time.Zone","std.time.Layout","std.process.Child","std.tcp.Listener","std.tcp.Connection","std.tcp.Acceptor","Json","Bytes","Buffer","Task","NativeHandle"};
+    static const std::unordered_set<std::string> types={"int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Result","std.error.Value","std.random.Rng","std.file.File","std.file.IOFailure","std.stream.Reader","std.stream.Writer","std.http.Response","std.http.StreamResponse","std.http.IncomingRequest","std.regex.Pattern","std.regex.Match","std.time.Zone","std.time.Layout","std.signal.Subscription","std.process.Child","std.tcp.Listener","std.tcp.Connection","std.tcp.Acceptor","Json","Bytes","Buffer","Task","NativeHandle"};
     if(n.kind==N::TypeName&&n.text.empty())return;
     if(n.kind==N::TypeName && !types.contains(n.text) && !model_.structures.contains(n.text)) {
         if(n.text.find('.')==std::string::npos)error(n,"unknown type `"+n.text+"`","E3004");
@@ -692,7 +693,7 @@ SemanticAnalyzer::Info SemanticAnalyzer::expression(const Node& n) {
     }
     case N::StructLiteral: {
         if(n.text=="std.error.Value")error(n,"standard Error must be constructed through std.error","E3004");
-        if(n.text=="std.file.File"||n.text=="std.file.IOFailure"||n.text=="std.stream.Reader"||n.text=="std.stream.Writer"||n.text=="std.http.Response"||n.text=="std.http.StreamResponse"||n.text=="std.http.IncomingRequest"||n.text=="std.regex.Pattern"||n.text=="std.regex.Match"||n.text=="std.time.Zone"||n.text=="std.time.Layout"||n.text=="std.process.Child"||n.text=="std.tcp.Listener"||n.text=="std.tcp.Connection"||n.text=="std.tcp.Acceptor")error(n,"opaque standard resource/response must be constructed through its standard module","E3004");
+        if(n.text=="std.signal.Subscription"||n.text=="std.file.File"||n.text=="std.file.IOFailure"||n.text=="std.stream.Reader"||n.text=="std.stream.Writer"||n.text=="std.http.Response"||n.text=="std.http.StreamResponse"||n.text=="std.http.IncomingRequest"||n.text=="std.regex.Pattern"||n.text=="std.regex.Match"||n.text=="std.time.Zone"||n.text=="std.time.Layout"||n.text=="std.process.Child"||n.text=="std.tcp.Listener"||n.text=="std.tcp.Connection"||n.text=="std.tcp.Acceptor")error(n,"opaque standard resource/response must be constructed through its standard module","E3004");
         if(n.text=="std.random.Rng")error(n,"opaque Rng must be constructed through std.random","E3004");
         auto found=model_.structures.find(n.text);if(found==model_.structures.end())error(n,"unknown struct `"+n.text+"`","E3004");
         if(found->second->text.find(" interface")!=std::string::npos)error(n,"interface cannot be constructed directly","E3004");
@@ -761,8 +762,13 @@ SemanticAnalyzer::Info SemanticAnalyzer::expression(const Node& n) {
                 auto fn=model_.functions.at(args[0].type.substr(3));auto ps=parameters(*fn);if(ps.size()+1!=args.size())error(n,"spawn argument count mismatch","E3005");
                 if(fn->text.find(" external")!=std::string::npos||fn->text.find(" unsafe")!=std::string::npos)error(n,"Native/WASM functions cannot be spawned","E3008");
                 for(std::size_t i=0;i<ps.size();++i){if(mutable_parameter(*ps[i]))error(n,"spawn cannot pass mutable borrows","E3003");if(!ps[i]->children.empty())require(type_name(*ps[i]->children[0]),args[i+1],*n.children[i+2]);}
-                for(std::size_t i=1;i<args.size();++i)if(file_type(args[i].type,model_,{},true))error(n,"spawn arguments cannot contain File","E3008");
-                auto r=result_type(*fn);if(file_type(r,model_))error(n,"spawn results cannot contain File","E3008");if(r.empty()){bool value_return=false;std::function<void(const Node&)> scan=[&](const Node& c){if(c.kind==N::Function)return;if(c.kind==N::Return&&!c.children.empty())value_return=true;for(const auto& item:c.children)scan(*item);};scan(*fn->children.back());if(value_return)error(n,"spawned value functions require an explicit return type","E3004");}out={r.starts_with("Task<")&&!declared_name(*fn).starts_with("$async$")?r:"Task<"+(r.empty()?"void":r)+">",false};break;
+                for(std::size_t i=1;i<args.size();++i){
+                    if(file_type(args[i].type,model_,{},true,true))
+                        error(n,"signal subscriptions cannot cross a Task boundary","E4104");
+                    if(file_type(args[i].type,model_,{},true))
+                        error(n,"spawn arguments cannot contain File","E3008");
+                }
+                auto r=result_type(*fn);if(file_type(r,model_,{},false,true))error(n,"signal subscriptions cannot cross a Task boundary","E4104");if(file_type(r,model_))error(n,"spawn results cannot contain File","E3008");if(r.empty()){bool value_return=false;std::function<void(const Node&)> scan=[&](const Node& c){if(c.kind==N::Function)return;if(c.kind==N::Return&&!c.children.empty())value_return=true;for(const auto& item:c.children)scan(*item);};scan(*fn->children.back());if(value_return)error(n,"spawned value functions require an explicit return type","E3004");}out={r.starts_with("Task<")&&!declared_name(*fn).starts_with("$async$")?r:"Task<"+(r.empty()?"void":r)+">",false};break;
             }
             if(name=="task_await"){if(args.size()!=1)error(n,"await requires one task","E3005");auto types=type_arguments(args[0].type,"Task");if(types.size()!=1)error(n,"await requires Task<T>","E3004");out={types[0],true};break;}
             if(name=="task_group_begin"){if(!args.empty())error(n,"invalid taskgroup start","E3005");out={"int",false};break;}

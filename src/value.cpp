@@ -131,7 +131,7 @@ std::string value_type(const Value& v) {
     case 30:return "std.regex.Pattern";case 31:return "std.process.Child";
     case 32:return "std.tcp.Listener";case 33:return "std.tcp.Connection";
     case 34:return "std.http.IncomingRequest";case 35:return "std.tcp.Acceptor";case 36:return "std.regex.Match";
-    case 37:return "std.time.Zone";case 38:return "std.time.Layout";
+    case 37:return "std.time.Zone";case 38:return "std.time.Layout";case 39:return "std.signal.Subscription";
     case 16:return "Task<"+hua::get<TaskValue>(v.data).data->result_type+">";
     default: return "";
     }
@@ -153,7 +153,7 @@ bool value_type_is(const Value& v,std::string_view t){
     case 30:return t=="std.regex.Pattern";case 31:return t=="std.process.Child";
     case 32:return t=="std.tcp.Listener";case 33:return t=="std.tcp.Connection";
     case 34:return t=="std.http.IncomingRequest";case 35:return t=="std.tcp.Acceptor";case 36:return t=="std.regex.Match";
-    case 37:return t=="std.time.Zone";case 38:return t=="std.time.Layout";
+    case 37:return t=="std.time.Zone";case 38:return t=="std.time.Layout";case 39:return t=="std.signal.Subscription";
     case 14:return spelled(t,"List<",hua::get<ListValue>(v.data).data->element_type,">");
     case 23:return spelled(t,"Deque<",hua::get<DequeValue>(v.data).data->element_type,">");
     case 8:{const auto& m=*hua::get<MapValue>(v.data).data;return t.size()==m.key_type.size()+m.item_type.size()+6&&t.starts_with("map<")&&t.ends_with('>')&&t.substr(4,m.key_type.size())==m.key_type&&t[4+m.key_type.size()]==','&&t.substr(5+m.key_type.size(),m.item_type.size())==m.item_type;}
@@ -446,7 +446,7 @@ bool scan_file(const Value& v,unsigned depth,FileScan& scan){
     if(depth>128)runtime_error({},"value nesting limit exceeded","E4099");
     if(hua::holds_alternative<FileValue>(v.data)||hua::holds_alternative<NativeHandleValue>(v.data)||hua::holds_alternative<ReaderValue>(v.data)||hua::holds_alternative<WriterValue>(v.data)||hua::holds_alternative<HttpStreamValue>(v.data)||hua::holds_alternative<ProcessChildValue>(v.data)||
        hua::holds_alternative<TcpListenerValue>(v.data)||hua::holds_alternative<TcpConnectionValue>(v.data)||
-       hua::holds_alternative<TcpAcceptorValue>(v.data))return true;
+       hua::holds_alternative<TcpAcceptorValue>(v.data)||hua::holds_alternative<SignalSubscriptionValue>(v.data))return true;
     auto first=[&](const void* object,std::size_t start=0,std::size_t length=0){
         return scan.visited.insert({object,value_kind(v),start,length}).second;
     };
@@ -513,6 +513,8 @@ Value copy_value(const Value& v,bool deep,unsigned depth,bool resource_alias) {
     if(auto sp=hua::get_if<StructValue>(&v.data)){HUA_PROFILE_COUNT(copy_struct);if(!sp->writable&&!deep)HUA_PROFILE_COUNT(copy_struct_readonly);}
     if(holds<ResultValue>(v.data))HUA_PROFILE_COUNT(copy_result);
     if(auto p=cget_if<SliceValue>(&v.data);p&&p->fixed)HUA_PROFILE_COUNT(copy_fixed_array);
+    if (deep && !resource_alias && hua::holds_alternative<SignalSubscriptionValue>(v.data))
+        runtime_error({},"signal subscriptions cannot be cloned","E3008");
     if(deep&&!resource_alias&&depth==0&&contains_file(v))runtime_error({},"File cannot be cloned, including inside containers or closures","E4007");
     if(deep)if(auto p=hua::get_if<IOFailureValue>(&v.data)){
         auto d=*p->data;d.error=hua::get<ErrorValue>(copy_value(Value(d.error),true,depth+1,resource_alias).data);
@@ -725,6 +727,7 @@ std::string show(const Value& v) {
     if(hua::holds_alternative<RegexMatchValue>(v.data))return "<RegexMatch>";
     if(hua::holds_alternative<TimeZoneValue>(v.data))return "<TimeZone>";
     if(hua::holds_alternative<TimeLayoutValue>(v.data))return "<TimeLayout>";
+    if(hua::holds_alternative<SignalSubscriptionValue>(v.data))return "<SignalSubscription>";
     if(hua::holds_alternative<ProcessChildValue>(v.data))return "<ProcessChild>";
     if(hua::holds_alternative<TcpListenerValue>(v.data))return "<TcpListener>";
     if(hua::holds_alternative<TcpConnectionValue>(v.data))return "<TcpConnection>";

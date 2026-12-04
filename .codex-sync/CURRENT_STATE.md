@@ -1,5 +1,13 @@
 # 当前状态
 
+## 2026-12-05 · 步骤 2.2 并发设计
+
+已记录四语言对照、端点权限、Task 失败收尾、等待唤醒及跨堆载荷方案。接口和性能指标为候选。下一项先验证单 worker 下阻塞生产者能否在消费者失败后退出。[完整方案](knowledge/bootstrap-performance/designs/2026-12-05-step2-2-concurrency.md) · [检查点](checkpoints/2026-12-05-step2-2-design.md)
+
+## 2026-12-04 · 步骤 2.1 系统信号
+
+`std.signal` 六接口和 `Subscription` 已在 Windows 五路径验收并同步 `huaBin`。单 worker 投递和取消、真实 Ctrl+Break 以及最后一个订阅关闭后的旧行为恢复已验证。Linux 代码待验，当前 Ubuntu 恢复挂起状态受 Windows 分页文件不足阻塞。[验收](knowledge/bootstrap-performance/runs/2026-12-04-step2-1-signal.md) · [检查点](checkpoints/2026-12-04-step2-1-signal.md)
+
 ## 2026-12-04 · 步骤 1.6 基准与格式化
 
 `@bench`／`hua bench` 和 `hua fmt` 已实现并同步到 Windows `huaBin`。定向 CTest 6/6，另验收普通运行时和 16 次聚焦词法差分。旧自举词法整组受 90 秒监督上限中止。Linux 验收继续暂停。下一项 2.1 `std.signal`。[本轮记录](knowledge/bootstrap-performance/runs/2026-12-04-step1-6-bench-fmt.md)

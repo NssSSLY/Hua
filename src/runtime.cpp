@@ -21,6 +21,7 @@ const BuiltinInfo& builtin_info(const std::string& name){
     else if(numeric_spec(name))info.core=CoreBuiltin::numeric;
     info.standard=standard_function(name);
     info.always_suspends=(info.standard&&info.standard->callback)||name=="task_await"||name=="task_group_end"||(info.standard&&info.standard->module=="task"&&(info.standard->name=="timeout"||info.standard->name=="yield"||info.standard->name=="sleep"));
+    if(info.standard&&info.standard->module=="signal"&&info.standard->name=="wait")info.always_suspends=true;
     info.suspends_in_task=info.standard&&(blocking_standard(*info.standard)||
         (info.standard->module=="gc"&&info.standard->name=="collect"));
     return table.emplace(name,info).first->second;

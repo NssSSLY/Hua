@@ -77,6 +77,7 @@ STD_NATIVE_INLINE = {
 }
 
 MODULE_TYPE_EXPORTS: dict[str, list[str]] = {
+    "std.signal": ["Subscription"],
     "std.error": ["Value"],
     "std.file": ["File", "IOFailure"],
     "std.stream": ["Reader", "Writer"],
@@ -89,6 +90,7 @@ MODULE_TYPE_EXPORTS: dict[str, list[str]] = {
 }
 
 SELFHOST_TYPE_EXPORTS: dict[str, list[str]] = {
+    "std.signal": ["Subscription"],
     "std.error": ["Value"],
     "std.file": ["File", "IOFailure"],
     "std.stream": ["Reader", "Writer"],

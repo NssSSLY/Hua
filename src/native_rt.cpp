@@ -19,8 +19,16 @@ namespace hn {
 [[noreturn]] void bad_unbox(const char* expected){hua::runtime_error({},"native bridge: library result is not "+std::string(expected),"E8002");}
 [[noreturn]] void fail(const SourceSpan& span,const char* message,const char* code){hua::runtime_error(span,message,code);}
 
+#ifdef _WIN32
+static Value native_signal_wait(State&,std::vector<Value>,const SourceSpan&);
+#endif
+
 Value call_builtin(const char* name, const SourceSpan& span, std::vector<Value> args, const std::vector<bool>& contextual, const char* result_type) {
     auto& running = current_state();
+#ifdef _WIN32
+    if (running.fiber && std::string_view(name) == "$std$signal$wait")
+        return native_signal_wait(running,std::move(args),span);
+#endif
     return hua::invoke_builtin(name, args, span, *running.output, contextual, result_type, running.context);
 }
 
@@ -278,6 +286,13 @@ Value task_wait(const char* name, std::vector<Value> args, const SourceSpan& spa
     fail(span, "native Task requires Windows", "E4103");
 #endif
 }
+
+#ifdef _WIN32
+static Value native_signal_wait(State& running,std::vector<Value> args,const SourceSpan& span) {
+    return running.fiber->wait(hua::invoke_resumable("$std$signal$wait",std::move(args),span,
+                                                     *running.output,{},"",running.context));
+}
+#endif
 
 static Value resumable_bridge(const BridgeInfo& site,const SourceSpan& span,std::vector<Value> args){
 #ifdef _WIN32

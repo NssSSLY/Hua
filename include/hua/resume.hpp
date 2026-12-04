@@ -43,6 +43,8 @@ struct Blocking {
     void await_suspend(std::coroutine_handle<>);
     Value await_resume();
 };
+struct StandardFunction;
+Routine<Value> signal_wait(const StandardFunction&,const std::vector<Value>&,const SourceSpan&,RuntimeContext*);
 Value sync_wait(Routine<Value>,RuntimeContext&);
 void sync_wait(Routine<void>,RuntimeContext&);
 unsigned task_worker_count();

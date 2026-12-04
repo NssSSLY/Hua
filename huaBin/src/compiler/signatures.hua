@@ -438,6 +438,15 @@ pub fn signature(target string) Signature? {
         if name == "symmetric_difference" { return Signature{parameters:["",""],result:"",mutates:false,writable:true} }
         return nil
     }
+    if module == "builtin:std.signal" {
+        if name == "close" { return Signature{parameters:["std.signal.Subscription"],result:"Result<void,std.error.Value>",mutates:false,writable:false} }
+        if name == "raise" { return Signature{parameters:["string"],result:"Result<void,std.error.Value>",mutates:false,writable:false} }
+        if name == "subscribe" { return Signature{parameters:["[]string"],result:"Result<std.signal.Subscription,std.error.Value>",mutates:false,writable:false} }
+        if name == "supported" { return Signature{parameters:[],result:"[]string",mutates:false,writable:false} }
+        if name == "try_recv" { return Signature{parameters:["std.signal.Subscription"],result:"Result<string?,std.error.Value>",mutates:false,writable:false} }
+        if name == "wait" { return Signature{parameters:["std.signal.Subscription","int"],result:"Result<string?,std.error.Value>",mutates:false,writable:false} }
+        return nil
+    }
     if module == "builtin:std.simd" {
         if name == "backend" { return Signature{parameters:[],result:"string",mutates:false,writable:false} }
         if name == "add" { return Signature{parameters:["",""],result:"",mutates:false,writable:true} }

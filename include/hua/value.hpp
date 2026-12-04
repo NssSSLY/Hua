@@ -58,6 +58,8 @@ struct RegexData;
 struct RegexMatchData;
 struct TimeZoneData;
 struct TimeLayoutData;
+struct SignalSubscriptionData;
+struct SignalSubscriptionValue { std::shared_ptr<SignalSubscriptionData> data; };
 struct TimeZoneValue { std::shared_ptr<const TimeZoneData> data; };
 struct TimeLayoutValue { std::shared_ptr<const TimeLayoutData> data; };
 struct ProcessChildData;
@@ -191,7 +193,7 @@ public:
     const T& operator*()const{return get();}
 };
 struct Value {
-    using Data = Tagged<std::monostate, bool, std::int64_t, double, std::string, Cow<SliceValue>, StructValue, Callable, MapValue, MultiValue, Cow<ResultValue>, JsonValue, BytesValue, BufferValue, ListValue, NumericValue, TaskValue, ErrorValue, VoidValue, FileValue, IOFailureValue, PlainRecord, RngValue, DequeValue, StringValue, NativeHandleValue, ReaderValue, WriterValue, HttpResponseValue, HttpStreamValue, RegexValue, ProcessChildValue, TcpListenerValue, TcpConnectionValue, HttpIncomingValue, TcpAcceptorValue, RegexMatchValue, TimeZoneValue, TimeLayoutValue>;
+    using Data = Tagged<std::monostate, bool, std::int64_t, double, std::string, Cow<SliceValue>, StructValue, Callable, MapValue, MultiValue, Cow<ResultValue>, JsonValue, BytesValue, BufferValue, ListValue, NumericValue, TaskValue, ErrorValue, VoidValue, FileValue, IOFailureValue, PlainRecord, RngValue, DequeValue, StringValue, NativeHandleValue, ReaderValue, WriterValue, HttpResponseValue, HttpStreamValue, RegexValue, ProcessChildValue, TcpListenerValue, TcpConnectionValue, HttpIncomingValue, TcpAcceptorValue, RegexMatchValue, TimeZoneValue, TimeLayoutValue, SignalSubscriptionValue>;
     Data data;
     Value() = default;
     explicit Value(const char* text):Value(std::string(text)){}

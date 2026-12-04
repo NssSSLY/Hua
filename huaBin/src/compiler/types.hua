@@ -98,6 +98,7 @@ fn typename_context(m mut Model, e Environment, id ast.NodeId, allow_void bool) 
         if resolved == "builtin:std.regex#Pattern" { return ok("std.regex.Pattern") }
         if resolved == "builtin:std.regex#Match" { return ok("std.regex.Match") }
         if resolved == "builtin:std.time#Zone" { return ok("std.time.Zone") }
+        if resolved == "builtin:std.signal#Subscription" { return ok("std.signal.Subscription") }
         if resolved == "builtin:std.time#Layout" { return ok("std.time.Layout") }
         if resolved == "builtin:std.process#Child" { return ok("std.process.Child") }
         if resolved == "builtin:std.tcp#Listener" { return ok("std.tcp.Listener") }
@@ -711,6 +712,7 @@ fn core(m mut Model, e Environment, n ast.Node, name string, args []Info) Result
         return ok(info(method,false))
     }
     if method == "clone" {
+        if strings.contains(t,"std.signal.Subscription") { return err(fail(e,n,"E3008","signal subscriptions cannot be cloned")) }
         if strings.contains(t,"std.file.File") || strings.contains(t,"NativeHandle") || strings.contains(t,"std.stream.Reader") || strings.contains(t,"std.stream.Writer") || strings.contains(t,"std.http.StreamResponse") || strings.contains(t,"std.process.Child") || strings.contains(t,"std.tcp.") { return err(fail(e,n,"E3008","File, NativeHandle, Stream, HttpStreamResponse, or ProcessChild cannot be cloned")) }
         return ok(info(t,true))
     }
@@ -1059,10 +1061,12 @@ fn expression_body(m mut Model, e mut Environment, n ast.Node) Result<Info> {
             if !has(m.functions,callee_target) { return err(fail(e,n,"E8201","spawn requires a known function declaration")) }
             let signature = unwrap(m.functions[callee_target])
             for parameter in signature.parameters {
+                if strings.contains(parameter.type_name,"std.signal.Subscription") { return err(fail(e,n,"E4104","signal subscriptions cannot cross a Task boundary")) }
                 if parameter.writable || !task_payload(m,parameter.type_name) {
                     return err(fail(e,n,"E8201","spawn requires readonly snapshot-compatible parameters"))
                 }
             }
+            if strings.contains(signature.result,"std.signal.Subscription") { return err(fail(e,n,"E4104","signal subscriptions cannot cross a Task boundary")) }
             if signature.result!="void" && !task_payload(m,signature.result) {
                 return err(fail(e,n,"E8201","spawn result is outside the supported data profile"))
             }

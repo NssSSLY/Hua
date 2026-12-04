@@ -180,6 +180,8 @@ Routine<Value> invoke_resumable(std::string name,std::vector<Value> args,SourceS
     if(name=="task_await")co_return co_await c->tasks->await_async(args.at(0),span);
     if(name=="task_group_end"){co_await c->tasks->end_group_async(static_cast<std::size_t>(as_int(args.at(0),span)),span);co_return Value{};}
     auto f=standard_function(name);
+    if(f&&f->module=="signal"&&f->name=="wait")
+        co_return record_failure_source(co_await signal_wait(*f,args,span,c),span);
     if(f&&f->module=="task"){
         if(f->name=="timeout")co_return co_await c->tasks->await_async(args.at(0),span,duration(args.at(1),span));
         if(f->name=="yield"){task_checkpoint(c,span);co_await Yield{true};task_checkpoint(c,span);co_return Value{};}

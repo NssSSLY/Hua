@@ -91,6 +91,7 @@ fn code(mut out Buffer, value bc.Code, sites []bc.Site, ids map[string]int) Resu
 }
 fn type_format(t string) int {
     if t=="" { return 6 }
+    if strings.contains(t,"std.signal.Subscription") { return 38 }
     if strings.contains(t,"std.time.Zone") || strings.contains(t,"std.time.Layout") { return 37 }
     if strings.contains(t,"std.regex.Match") { return 36 }
     if strings.contains(t,"std.tcp.") || strings.contains(t,"std.http.IncomingRequest") { return 34 }
@@ -194,6 +195,7 @@ fn load_format(text string) int {
         if alg.contains(["symmetric_difference"],name) { return 21 }
         return 10
     }
+    if strings.starts_with(text,"$core$$std$signal$") { return 38 }
     if strings.starts_with(text,"$core$$std$stream$") { return 31 }
     if strings.starts_with(text,"$core$$std$strings$") {
         let name=rules.cut(text,19,len(text))
