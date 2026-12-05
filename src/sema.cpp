@@ -149,7 +149,7 @@ void SemanticAnalyzer::infer_return_capabilities(){
         std::map<std::string,bool> values;std::map<std::string,std::string> value_types;for(const auto* p:parameters(*fn)){values[declared_name(*p)]=mutable_parameter(*p);value_types[declared_name(*p)]=p->children.empty()?"":type_name(*p->children[0]);}values["self"]=model_.mutating[name];if(auto dot=name.find('.');dot!=std::string::npos)value_types["self"]=name.substr(0,dot);
         bool has_return=false,all=true;
         std::function<bool(const Node&)> capability=[&](const Node& n)->bool{
-            if(n.kind==N::Array||n.kind==N::MapLiteral||n.kind==N::StructLiteral)return true;
+            if(n.kind==N::Array||n.kind==N::MapLiteral||n.kind==N::ListLiteral||n.kind==N::StructLiteral)return true;
             if(n.kind==N::Name){auto found=values.find(n.text);return found!=values.end()&&found->second;}
             if(n.kind==N::Member||n.kind==N::Slice||n.kind==N::Index||n.kind==N::Propagate)return capability(*n.children[0]);
             if(n.kind==N::Pack){for(const auto& c:n.children)if(!capability(*c))return false;return true;}
@@ -596,6 +596,17 @@ SemanticAnalyzer::Info SemanticAnalyzer::expression(const Node& n) {
     case N::Pack: {
         std::string type="multi<";bool writable=true;for(std::size_t i=0;i<n.children.size();++i){auto x=expression(*n.children[i]);if(x.type=="void")error(n,"void cannot be packed as a value","E3004");if(!type_arguments(x.type,"multi").empty())error(n,"nested multiple values are not supported","E3006");if(i)type+=',';type+=x.type;if(x.type.starts_with('[')||x.type.starts_with("map<")||x.type.starts_with("Result<")||x.type.starts_with("List<")||shared_handle(x.type))writable=writable&&x.writable;}out={type+">",writable};break;
     }
+    case N::ListLiteral: {
+        validate_type(*n.children[0]);auto type=type_name(*n.children[0]);auto ts=type_arguments(type,"List");
+        Info item;Views views;bool first=true;
+        for(std::size_t i=1;i<n.children.size();++i){const auto& e=*n.children[i];auto value=expression(e);require(ts[0],value,e);
+            auto children=node_views_.contains(&e)?node_views_.at(&e):fields(value);
+            if(!value.writable)for(auto& [path,view]:children){view.writable=false;view.readonly_children=true;if(record(view.type))view=copied(view);}
+            for(auto& [_,view]:children){if(!value.writable){view.writable=false;view.readonly_children=true;}if(record(value.type)&&record(view.type))view=copied(view);}
+            value=copied(value);value.type=ts[0];if(first){item=value;views=children;first=false;}else{views=meet(std::move(views),children,item,value);item=meet(item,value);}}
+        if(!first){node_views_[&n]["[]"]=item;for(auto [path,view]:views)node_views_[&n]["[]"+path]=std::move(view);}
+        out={type,true};out.origins={{&n,"",false,false}};break;
+    }
     case N::MapLiteral: {
         validate_type(*n.children[0]);auto type=type_name(*n.children[0]);auto ts=type_arguments(type,"map");
         Info item;Views views;bool first=true;
@@ -941,7 +952,7 @@ SemanticAnalyzer::Info SemanticAnalyzer::expression(const Node& n) {
             if(node_views_.contains(&input))node_views_[&n]=node_views_.at(&input);
         }
     }
-    if(out.origins.empty()&&(n.kind==N::MapLiteral||n.kind==N::Array))out.origins={{&n,"",false,false}};
+    if(out.origins.empty()&&(n.kind==N::MapLiteral||n.kind==N::ListLiteral||n.kind==N::Array))out.origins={{&n,"",false,false}};
     if(!node_views_.contains(&n)&&record(out.type))node_views_[&n]=fields(out);
     if(node_views_.contains(&n))bound(node_views_[&n],out);
     infos_[&n]=out;model_.types[&n]=out.type;model_.writable[&n]=out.writable;return out;

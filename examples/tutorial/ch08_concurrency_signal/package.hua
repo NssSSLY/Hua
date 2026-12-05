@@ -1,0 +1,87 @@
+#**
+第 8 章：并发（async/await、spawn、taskgroup）、SIMD 与系统信号（std.signal）
+涵盖内容（截至当前 2.1 并发与信号阶段）：
+- `async fn` 与 `await`
+- `spawn` 派生并发子任务、`taskgroup` 结构化作用域（退出前等待并清理全部子任务）
+- `std.task`：`sleep`、`done`、`state`、`timeout`、`cancel`、`worker_id`
+- `parallel simd for` 数据并行循环与 `std.simd` 向量运算
+- `std.signal`：查询平台支持信号、订阅（`subscribe`）、进程内触发（`raise`）、非阻塞轮询（`try_recv`）、可恢复阻塞等待（`wait`）与优雅退订（`close`）
+**#
+
+import std.task as task
+import std.simd as vector       # 注意：simd 是保留关键字，导入别名用 vector
+import std.signal as sig
+
+## 异步计算任务：演示 sleep 与 defer 清理
+async fn compute_square(n int) int {
+    task.sleep(5)
+    defer print("  [Task defer] 计算任务结束:", n)
+    return n * n
+}
+
+## 信号监听子任务：等待 SIGTERM 到达后优雅退出
+fn signal_worker() string? {
+    let sub = unwrap(sig.subscribe(["SIGTERM"]))
+    defer sig.close(sub)
+    return unwrap(sig.wait(sub, 3000))
+}
+
+## 信号触发子任务：轮询等待监听者就绪后发送进程内 SIGTERM
+fn signal_trigger() {
+    for i in 0..200 {
+        if is_ok(sig.raise("SIGTERM")) {
+            return
+        }
+        task.sleep(1)
+    }
+}
+
+## 数据并行 SIMD 演示（独立函数，避免捕获外层 Task 句柄）
+fn demo_simd() {
+    let vec_a [4]f32 = [1.0, 2.0, 3.0, 4.0]
+    let vec_b [4]f32 = [10.0, 20.0, 30.0, 40.0]
+    var doubled [4]f32 = [0.0, 0.0, 0.0, 0.0]
+    parallel simd for i in 0..4 {
+        doubled[i] = vec_a[i] * f32(2.0)
+    }
+    print("parallel simd *2:", doubled)
+    print("std.simd.add:", unwrap(vector.add(vec_a, vec_b)))
+}
+
+pub fn run() {
+    print("========================================")
+    print("[第 8 章] 并发 Task、SIMD 与系统信号优雅退出")
+    print("========================================")
+
+    # 1. taskgroup + async/await + spawn 结构化并发
+    taskgroup {
+        let t1 = compute_square(6)
+        let t2 = spawn compute_square(9)
+        print("Task 并发结果:", await t1, await t2, "当前 worker:", task.worker_id())
+    }
+
+    # 2. task.timeout 与 task.done
+    let quick = spawn compute_square(4)
+    let waited = task.timeout(quick, 1000)
+    print("timeout 结果:", is_ok(waited), unwrap(waited), "已完成:", task.done(quick))
+
+    # 3. parallel simd for 与 std.simd 向量加法
+    demo_simd()
+
+    # 4. std.signal：进程内订阅、try_recv 与跨 Task 优雅退出
+    print("当前平台支持信号:", sig.supported())
+    let sub = unwrap(sig.subscribe(["SIGINT", "SIGTERM"]))
+    unwrap(sig.raise("SIGINT"))
+    let polled = unwrap(sig.try_recv(sub))
+    print("std.signal try_recv:", unwrap(polled))
+    unwrap(sig.close(sub))
+
+    # 5. 跨 Task 信号等待 + 触发优雅退出
+    taskgroup {
+        let watcher = spawn signal_worker()
+        let sender = spawn signal_trigger()
+        await sender
+        let got = await watcher
+        print("跨 Task 收到退出信号:", unwrap(got))
+    }
+}

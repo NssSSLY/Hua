@@ -1,0 +1,54 @@
+#**
+第 5 章：字符串、正则（PikeVM）、编码与 URL 处理
+涵盖标准库：
+- `std.strings`：裁剪、大小写、查找、分割、字节长度与 Unicode 字符数
+- `std.regex`：编译正则、全量匹配、命名捕获 `(?P<name>...)` / `(?<name>...)` 与替换展开
+- `std.encoding`：Hex、Base64、UTF-8 校验
+- `std.url`：URL 解析、百分号编解码与查询串构建
+**#
+
+import std.strings as s
+import std.regex as re
+import std.encoding as enc
+import std.bytes as bytes
+import std.url as url
+
+pub fn run() {
+    print("========================================")
+    print("[第 5 章] 字符串、正则、编码与 URL")
+    print("========================================")
+
+    # 1. std.strings 基础文本处理
+    let raw = "  Hello, Hua 语言!  "
+    let cleaned = s.trim(raw)
+    print("trim / upper / lower:", cleaned, "|", s.upper_ascii("hua"), "|", s.lower_ascii("HUA"))
+    print("contains / starts_with:", s.contains(cleaned, "Hua"), s.starts_with(cleaned, "Hello"))
+    print("字节数 vs Unicode 码点数:", s.len_bytes(cleaned), unwrap(s.rune_count(cleaned)))
+    print("split 分割:", s.split("red,green,blue", ","))
+
+    # 2. std.regex（线性时间 PikeVM，支持命名捕获与替换）
+    let pat = unwrap(re.compile("(?P<user>[a-z]+)@(?<host>[a-z]+\\.[a-z]+)"))
+    let text = "联系我们: alice@hua.dev 或 bob@example.org"
+    print("regex is_match:", re.is_match(pat, text))
+    print("regex find_all:", re.find_all(pat, text, 10))
+    let first = re.captures(pat, text)
+    if first != nil {
+        let m = unwrap(first)
+        print("命名捕获 user / host:", unwrap(re.match_name(m, "user")), unwrap(re.match_name(m, "host")))
+    }
+    print("正则替换展开:", re.replace_all_expand(pat, text, "${user}[at]${host}"))
+
+    # 3. std.encoding：Hex / Base64 / UTF-8
+    let payload = bytes.from_text("Hua-2026")
+    let hex_str = enc.hex_encode(payload)
+    let b64_str = enc.base64_encode(payload)
+    let back = unwrap(enc.base64_decode(b64_str))
+    print("Hex:", hex_str, "Base64:", b64_str, "UTF-8有效:", enc.utf8_valid(back))
+    print("解码还原文本:", unwrap(bytes.to_text(back)))
+
+    # 4. std.url：解析与百分号编码
+    let parsed = unwrap(url.parse("https://hua.dev:8080/docs/guide?lang=zh&v=2#intro"))
+    print("URL 解析:", parsed["scheme"], parsed["host"], parsed["port"], parsed["path"])
+    let encoded = url.encode("你好 Hua & 世界")
+    print("URL 编解码:", encoded, "->", unwrap(url.decode(encoded)))
+}

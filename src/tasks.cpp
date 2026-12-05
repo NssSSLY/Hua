@@ -92,7 +92,9 @@ Routine<Value> wait_task(TaskRuntime& runtime, Value value, SourceSpan span,
     notify_task_scheduler();
     // A soft deadline requests cancellation, then waits for cleanup and confirmed native completion.
     if(!done())co_await Suspend{done};
-    {std::lock_guard lock(state->mutex);state->observed=true;if(!state->emitted){runtime.output<<state->output;state->emitted=true;}}
+    bool emit=false;
+    {std::lock_guard lock(state->mutex);state->observed=true;emit=!std::exchange(state->emitted,true);}
+    if(emit)runtime.output<<state->output;
     if(canceled)runtime_error(span,"task canceled while awaiting a dependency","E4101");
     if(timed_out)co_return standard_result(Value(std::string("timeout")),false,state->result_type);
     if(state->error){if(timeout)co_return standard_result(Value(failure(state->error)),false,state->result_type);std::rethrow_exception(state->error);}
@@ -107,6 +109,81 @@ Routine<Value> wait_task(TaskRuntime& runtime, Value value, SourceSpan span,
     if (delivery == TaskResult::discard) co_return Value{};
     co_return timeout ? standard_result(std::move(result), true, state->result_type) : result;
 }
+Routine<void> settle_children_async(TaskRuntime& runtime, std::size_t start,
+                                    SourceSpan span, bool cancel_all, bool rethrow,
+                                    bool honor_parent_cancel) {
+    auto& children = runtime.children;
+    auto& context = runtime.context;
+    const std::size_t end = children.size();
+    bool parent_canceled = honor_parent_cancel && context.cancellation && context.cancellation->stopped();
+    bool broadcast = cancel_all || context.unwinding || parent_canceled;
+    bool canceled_sent = false;
+    auto trigger_cancel = [&] {
+        if (canceled_sent) return;
+        canceled_sent = true;
+        for (std::size_t i = start; i < end; ++i)
+            children[i]->cancellation->requested = true;
+        notify_task_scheduler();
+    };
+    if (broadcast) trigger_cancel();
+
+    for (;;) {
+        bool any_running = false;
+        std::size_t finished_count = 0;
+        for (std::size_t i = start; i < end; ++i) {
+            std::lock_guard lock(children[i]->mutex);
+            if (!children[i]->finished) {
+                any_running = true;
+            } else {
+                ++finished_count;
+                if (!broadcast && !children[i]->observed && children[i]->error)
+                    broadcast = true;
+            }
+        }
+        if (broadcast) trigger_cancel();
+        if (!any_running) break;
+        const std::size_t snapshot_finished = finished_count;
+        co_await Suspend{[&children, &context, start, end, snapshot_finished, broadcast, honor_parent_cancel] {
+            if (!broadcast && honor_parent_cancel && context.cancellation && context.cancellation->stopped())
+                return true;
+            std::size_t now_finished = 0;
+            for (std::size_t i = start; i < end; ++i) {
+                std::lock_guard lock(children[i]->mutex);
+                if (children[i]->finished) ++now_finished;
+            }
+            return now_finished > snapshot_finished;
+        }};
+        if (!broadcast && honor_parent_cancel && context.cancellation && context.cancellation->stopped()) {
+            parent_canceled = true;
+            broadcast = true;
+            trigger_cancel();
+        }
+    }
+
+    std::exception_ptr root_error;
+    std::exception_ptr cancel_error;
+    for (std::size_t i = start; i < end; ++i) {
+        bool is_canceled_failure = false;
+        {
+            std::lock_guard lock(children[i]->mutex);
+            is_canceled_failure = children[i]->canceled_failure;
+        }
+        try {
+            if (!observed(children[i]))
+                co_await wait_task(runtime, Value(TaskValue{children[i]}), span, TaskResult::discard);
+        } catch (...) {
+            if (is_canceled_failure) {
+                if (!cancel_error) cancel_error = std::current_exception();
+            } else {
+                if (!root_error) root_error = std::current_exception();
+            }
+        }
+    }
+    auto first = root_error ? root_error : cancel_error;
+    if (first && rethrow) std::rethrow_exception(first);
+    if (parent_canceled && rethrow)
+        runtime_error(span, "task canceled while awaiting a dependency", "E4101");
+}
 }
 
 Routine<Value> TaskRuntime::await_async(Value value, SourceSpan span,
@@ -115,17 +192,19 @@ Routine<Value> TaskRuntime::await_async(Value value, SourceSpan span,
 }
 Value TaskRuntime::await(const Value& value,const SourceSpan& span,std::optional<std::chrono::milliseconds> timeout){return sync_wait(await_async(value,span,timeout),context);}
 Routine<void> TaskRuntime::finish_async(bool cancel){
-    if(cancel)for(auto& child:children)child->cancellation->requested=true;
-    std::exception_ptr first;bool old=context.cleanup;context.cleanup=true;
-    for(const auto& child:children)try{if(!observed(child))co_await wait_task(*this, Value(TaskValue{child}), {}, TaskResult::discard);}catch(...){if(!first)first=std::current_exception();for(auto& other:children)other->cancellation->requested=true;}
-    context.cleanup=old;children.clear();groups.clear();if(first&&!cancel)std::rethrow_exception(first);
+    bool old=context.cleanup;context.cleanup=true;
+    std::exception_ptr first;
+    try{co_await settle_children_async(*this,0,{},cancel,!cancel,false);}catch(...){first=std::current_exception();}
+    context.cleanup=old;children.clear();groups.clear();
+    if(first&&!cancel)std::rethrow_exception(first);
 }
 std::size_t TaskRuntime::begin_group(){auto id=next_group++;groups.emplace_back(id,children.size());return id;}
 Routine<void> TaskRuntime::end_group_async(std::size_t id,SourceSpan span){
     if(groups.empty()||groups.back().first!=id)runtime_error(span,"invalid taskgroup scope","E4103");
-    auto start=groups.back().second;groups.pop_back();std::exception_ptr first;
-    if(context.unwinding||(context.cancellation&&context.cancellation->stopped()))for(std::size_t i=start;i<children.size();++i)children[i]->cancellation->requested=true;
-    for(std::size_t i=start;i<children.size();++i)try{if(!observed(children[i]))co_await wait_task(*this, Value(TaskValue{children[i]}), span, TaskResult::discard);}catch(...){if(!first)first=std::current_exception();for(std::size_t j=start;j<children.size();++j)children[j]->cancellation->requested=true;}
+    auto start=groups.back().second;groups.pop_back();
+    std::exception_ptr first;
+    try{co_await settle_children_async(*this,start,span,false,true,true);}catch(...){first=std::current_exception();}
+    if(children.size()>=start)children.resize(start);
     if(first)std::rethrow_exception(first);
 }
 void TaskRuntime::finish(bool cancel){sync_wait(finish_async(cancel),context);}
@@ -160,7 +239,22 @@ Value task_combine(std::string_view op,const std::vector<Value>& args,const Sour
     TaskResumeJob job=[args,op=std::string(op),span,type](RuntimeContext& child,std::ostream& out)->Routine<Value>{
         TaskRuntime runtime(child,out);child.tasks=&runtime;Value result;std::exception_ptr error;
         try{
-            if(op=="all"){auto values=managed<std::vector<Value>>();values->push_back(co_await runtime.await_async(args[0],span));values->push_back(co_await runtime.await_async(args[1],span));result=Value(SliceValue{values,0,2,true,type});}
+            if(op=="all"){
+                auto left_s=task_state(args[0],span),right_s=task_state(args[1],span);
+                auto ready=[&]{
+                    std::lock_guard l1(left_s->mutex);
+                    std::lock_guard l2(right_s->mutex);
+                    return (left_s->finished&&right_s->finished)||(left_s->finished&&left_s->error)||(right_s->finished&&right_s->error);
+                };
+                while(!ready()){task_checkpoint(&child,span);co_await Suspend{[&child,ready]{return ready()||(child.cancellation&&child.cancellation->stopped());}};}
+                bool fail_fast=false;
+                {std::lock_guard l1(left_s->mutex);std::lock_guard l2(right_s->mutex);fail_fast=bool(left_s->error||right_s->error);}
+                if(fail_fast){left_s->cancellation->requested=true;right_s->cancellation->requested=true;notify_task_scheduler();}
+                auto values=managed<std::vector<Value>>();
+                values->push_back(co_await runtime.await_async(args[0],span));
+                values->push_back(co_await runtime.await_async(args[1],span));
+                result=Value(SliceValue{values,0,2,true,type});
+            }
             else{
                 auto done=[args,span]{for(const auto& v:args){auto s=task_state(v,span);std::lock_guard lock(s->mutex);if(s->finished)return true;}return false;};
                 while(!done()){task_checkpoint(&child,span);co_await Suspend{[&child,done]{return done()||(child.cancellation&&child.cancellation->stopped());}};}
@@ -170,12 +264,66 @@ Value task_combine(std::string_view op,const std::vector<Value>& args,const Sour
             }
         }catch(...){error=std::current_exception();}
         child.cleanup=true;
-        if(error||op=="race")for(const auto& v:args)task_state(v,span)->cancellation->requested=true;
+        if(error||op=="race"){for(const auto& v:args)task_state(v,span)->cancellation->requested=true;notify_task_scheduler();}
         for(const auto& v:args)try{co_await wait_task(runtime, v, span, TaskResult::discard);}catch(...){if(!error&&op=="all")error=std::current_exception();}
         child.tasks=nullptr;if(error)std::rethrow_exception(error);co_return result;
     };
     return c->tasks->start_resumable(std::move(job),op=="all"?"[]"+type:type,span);
 }
+bool try_invoke_resumable_fast(const std::string& name,const std::vector<Value>& args,
+                               const SourceSpan& span,std::ostream& out,
+                               const std::vector<bool>& contextual,const std::string& inferred,
+                               RuntimeContext* c,Value& result) {
+    if (name == "task_await") {
+        if (!c || !c->tasks) return false;
+        auto state = task_state(args.at(0), span);
+        std::exception_ptr error;
+        bool emit = false;
+        {
+            std::lock_guard lock(state->mutex);
+            if (!state->finished) return false;
+            state->observed = true;
+            emit = !std::exchange(state->emitted, true);
+            error = state->error;
+            if (!error) result = copy_value(state->result, true);
+        }
+        if (emit) c->tasks->output << state->output;
+        if (error) std::rethrow_exception(error);
+        return true;
+    }
+    auto f = standard_function(name);
+    if (f && f->module == "signal" && f->name == "wait") {
+        if (!try_signal_wait_fast(*f, args, span, c, result)) return false;
+        result = record_failure_source(std::move(result), span);
+        return true;
+    }
+    if (f && f->module == "task" && f->name == "timeout") {
+        if (!c || !c->tasks) return false;
+        (void)duration(args.at(1), span);
+        auto state = task_state(args.at(0), span);
+        std::exception_ptr error;
+        Value copied;
+        bool emit = false;
+        {
+            std::lock_guard lock(state->mutex);
+            if (!state->finished) return false;
+            state->observed = true;
+            emit = !std::exchange(state->emitted, true);
+            error = state->error;
+            if (!error) copied = copy_value(state->result, true);
+        }
+        if (emit) c->tasks->output << state->output;
+        if (error) result = standard_result(Value(failure(error)), false, state->result_type);
+        else result = standard_result(std::move(copied), true, state->result_type);
+        return true;
+    }
+    if (!builtin_may_suspend(name, c)) {
+        result = invoke_builtin(name, args, span, out, contextual, inferred, c);
+        return true;
+    }
+    return false;
+}
+
 Routine<Value> invoke_resumable(std::string name,std::vector<Value> args,SourceSpan span,std::ostream& out,std::vector<bool> contextual,std::string inferred,RuntimeContext* c){
     if(name=="task_await")co_return co_await c->tasks->await_async(args.at(0),span);
     if(name=="task_group_end"){co_await c->tasks->end_group_async(static_cast<std::size_t>(as_int(args.at(0),span)),span);co_return Value{};}

@@ -160,10 +160,15 @@ NodePtr Parser::statement() {
         else if (at(K::Struct)) node = structure(true);
         else if(at(K::Interface))node=interface_declaration(true);
         else if(at(K::Enum))node=enum_declaration(true);
+        else if(at(K::Const)){
+            if(function_depth_)fail(peek(),"pub const requires module scope","E2002");
+            node=variable();
+            node->text+=" pub";
+        }
         else if (accept(K::Unsafe)) {
             if (!at(K::Fn)) fail(peek(), "expected fn after pub unsafe");
             node = function(true, true);
-        } else fail(peek(), "pub is supported only on struct and function declarations in Phase 1", "E2002");
+        } else fail(peek(), "pub requires function, struct, interface, enum, or const", "E2002");
         node->span.start_offset = modifier.span.start_offset;
         node->span.line = modifier.span.line; node->span.column = modifier.span.column;
     } else if (at(K::Unsafe)) {
@@ -479,6 +484,13 @@ NodePtr Parser::primary(bool multiline) {
     case K::True: case K::False: return make(N::Boolean, token, token.text);
     case K::Nil: return make(N::Nil, token);
     case K::Identifier: {
+        if(token.text=="List"&&at(K::Less)) {
+            auto list=make(N::ListLiteral,token);auto t=make(N::GenericType,token,"List");take();t->add(type());expect(K::Greater,"expected > after List element type");finish(*t);list->add(std::move(t));
+            Restore header(in_header_, false);
+            expect(K::LBrace,"expected { after List element type");newlines();
+            if(!at(K::RBrace))do{list->add(expression(1,true));newlines();}while(accept(K::Comma));
+            expect(K::RBrace,"expected } after List literal");finish(*list);return list;
+        }
         if(token.text=="map"&&at(K::LBracket)) {
             auto map=make(N::MapLiteral,token);auto t=make(N::GenericType,token,"map");take();t->add(type());expect(K::RBracket,"expected ] after map key type");t->add(type());finish(*t);map->add(std::move(t));
             Restore header(in_header_, false);

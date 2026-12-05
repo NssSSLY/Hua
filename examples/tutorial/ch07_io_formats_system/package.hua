@@ -1,0 +1,86 @@
+#**
+第 7 章：文件 I/O、路径、压缩、加密、JSON、时间时区与系统信息
+涵盖标准库：
+- `std.path`：路径拼接、归一化、文件名与扩展名
+- `std.fs`：临时文件、文本读写、状态查询（`stat`）与 `defer` 自动清理
+- `std.file`：同步句柄二进制/按行读写与关闭
+- `std.compress`：GZIP 压缩与解压
+- `std.crypto`：UUID v4、SHA-256 与常量时间比较
+- `std.json`：编码、解码与字段读取
+- `std.time`：单调计时、时长格式化/解析、RFC3339 与 IANA 时区/自定义 Layout
+- `std.os`、`std.log`、`std.gc`：平台信息、结构化日志与手动 GC
+**#
+
+import std.path as p
+import std.fs as fs
+import std.file as f
+import std.bytes as bytes
+import std.compress as comp
+import std.crypto as crypto
+import std.encoding as enc
+import std.json as json
+import std.time as time
+import std.os as os
+import std.log as log
+import std.gc as gc
+
+pub fn run() {
+    print("========================================")
+    print("[第 7 章] 文件 I/O、压缩、加密、JSON、时间与系统")
+    print("========================================")
+
+    # 1. std.path 纯词法路径处理
+    let joined = unwrap(p.join(["workspace", "docs", "..", "main.hua"]))
+    print("path normalize / basename / ext:", unwrap(p.normalize(joined)), unwrap(p.basename(joined)), unwrap(p.ext(joined)))
+
+    # 2. std.fs 文本读写 + defer 自动清理临时文件
+    let tmp = unwrap(fs.temp_file(".", "hua-tutorial-"))
+    defer fs.remove(tmp)
+    unwrap(fs.write_text(tmp, "第一行: Hello Hua\n第二行: File IO\n"))
+    let content = unwrap(fs.read_text(tmp))
+    let st = unwrap(fs.stat(tmp))
+    print("fs 写入文件大小(bytes):", unwrap(json.as_int(unwrap(json.get(st, "size_bytes")))))
+    print("fs 读取首行长度:", len(content))
+
+    # 3. std.file 同步不透明文件句柄按行读取
+    let fh = unwrap(f.open(tmp, "r"))
+    defer f.close(fh)
+    let line1 = unwrap(f.read_line(fh))
+    let line2 = unwrap(f.read_line(fh))
+    print("file.read_line:", unwrap(line1), "|", unwrap(line2))
+
+    # 4. std.compress GZIP 压缩与解压
+    let raw = bytes.from_text("Hua compression demo! Hua compression demo! Hua compression demo!")
+    let zipped = unwrap(comp.gzip_compress(raw))
+    let unzipped = unwrap(comp.gzip_decompress(zipped, 4096))
+    print("GZIP 压缩前后字节数:", bytes.len(raw), "->", bytes.len(zipped), "还原一致:", crypto.equal(raw, unzipped))
+
+    # 5. std.crypto UUID v4 与 SHA-256
+    let id = unwrap(crypto.uuid4())
+    let digest = enc.hex_encode(crypto.sha256(bytes.from_text("hua")))
+    print("UUID v4:", id)
+    print("SHA-256('hua'):", digest)
+
+    # 6. std.json 编解码
+    let doc = unwrap(json.decode("{\"lang\":\"Hua\",\"version\":38,\"features\":[\"vm\",\"native\",\"signal\"]}"))
+    let lang = unwrap(json.as_string(unwrap(json.get(doc, "lang"))))
+    let ver = unwrap(json.as_int(unwrap(json.get(doc, "version"))))
+    let feats = unwrap(json.get(doc, "features"))
+    print("JSON 解析:", lang, ver, "特性数量:", unwrap(json.len(feats)))
+
+    # 7. std.time 单调计时、时长、IANA 时区与自定义格式化 Layout
+    let t0 = time.monotonic_ns()
+    let dur_ns = unwrap(time.parse_duration("1m30s"))
+    let ts_ms = unwrap(time.parse_rfc3339("2026-12-05T08:00:00Z"))
+    let shanghai = unwrap(time.load_zone("Asia/Shanghai"))
+    let layout = unwrap(time.compile_layout("%Y-%m-%d %H:%M:%S %z"))
+    print("parse_duration('1m30s'):", time.format_duration(dur_ns))
+    print("上海时间格式化:", unwrap(time.format_in(ts_ms, layout, shanghai)))
+    print("本段耗时:", time.format_duration(time.since_ns(t0)))
+
+    # 8. std.os / std.log / std.gc
+    print("运行环境:", os.platform(), os.arch(), "CPU 核数:", os.cpu_count(), "PID:", os.pid())
+    log.info("tutorial chapter 7 completed")
+    gc.collect()
+    print("GC 回收完成")
+}

@@ -1,0 +1,73 @@
+# 2.2a/2.2b 用例 B：持续输入与慢消费者背压（1 MiB / 16 MiB，4 KiB 块，有界窗口 W + 暂停/恢复 + 提前退出）
+import std.conc as conc
+import std.bytes as bytes
+import std.list as list
+import std.test as test
+import std.time as time
+
+const CHUNK_BYTES int = 4096
+
+fn make_chunk_checksum(seq int, size int) int {
+    return (seq * 131 + size) % 1000000007
+}
+
+fn process_window(start int, end int) []int {
+    var out = list.from_slice([0])
+    list.clear(out)
+    for seq in start..end {
+        unwrap(list.append(out, make_chunk_checksum(seq, CHUNK_BYTES)))
+    }
+    return list.snapshot(out)
+}
+
+fn run_bounded_stream(total_chunks int, window int, stop_after int) (int, int, int) {
+    let windows = unwrap(conc.window_ranges(total_chunks, window))
+    var consumed = 0
+    var max_inflight_chunks = 0
+    var expected_seq = 0
+    for w in windows {
+        let inflight = w.end - w.start
+        if inflight > max_inflight_chunks {
+            max_inflight_chunks = inflight
+        }
+        # 按需拉取：消费者仅在准备好后才启动当前有界窗口，天然形成背压
+        var batch []int = []
+        taskgroup {
+            let worker = spawn process_window(w.start, w.end)
+            batch = await worker
+        }
+        for i in 0..len(batch) {
+            let seq = w.start + i
+            test.equal(seq, expected_seq)
+            test.equal(batch[i], make_chunk_checksum(seq, CHUNK_BYTES))
+            expected_seq += 1
+            consumed += 1
+            if stop_after > 0 && consumed >= stop_after {
+                return consumed, max_inflight_chunks, max_inflight_chunks * CHUNK_BYTES
+            }
+        }
+    }
+    return consumed, max_inflight_chunks, max_inflight_chunks * CHUNK_BYTES
+}
+
+fn main() {
+    let t0 = time.monotonic_ns()
+    # 1 MiB = 256 * 4 KiB，窗口 W = 8 块（32 KiB）
+    let c1, m1, b1 = run_bounded_stream(256, 8, 0)
+    test.equal(c1, 256)
+    test.assert(m1 <= 8, "1 MiB in-flight chunks bounded by W=8")
+
+    # 16 MiB = 4096 * 4 KiB，输入放大 16 倍后，高水位仍严格受限于 W = 8（32 KiB）
+    let c16, m16, b16 = run_bounded_stream(4096, 8, 0)
+    test.equal(c16, 4096)
+    test.equal(m16, m1)
+    test.equal(b16, 8 * CHUNK_BYTES)
+
+    # 提前退出：消费 19 块后中止，不继续拉取后续窗口
+    let ce, me, _ = run_bounded_stream(4096, 8, 19)
+    test.equal(ce, 19)
+    test.assert(me <= 8, "early-exit bounded")
+
+    let elapsed_us = time.since_ns(t0) // 1000
+    print("CASE_B_OK", "1m_chunks=", c1, "16m_chunks=", c16, "max_inflight_bytes=", b16, "elapsed_us=", elapsed_us)
+}

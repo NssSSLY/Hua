@@ -1364,6 +1364,11 @@ struct Emitter {
             for(const auto& c:n.children){auto f=types.find(c->text);if(f==types.end())no(*c,"unknown field");
                 s+=field_access(t,n.text,c->text)+"="+coerce(expr(*c->children[0]),ty(*c->children[0]),f->second,*c)+";";}
             return s+t+";})";}
+        case N::ListLiteral:{
+            const auto elem=type_name(*n.children[0]->children[0]);
+            auto v=fresh("ls");std::string s="({hn::Slice<"+ct(elem,n)+"> "+v+"=hn::new_slice<"+ct(elem,n)+">({";
+            for(std::size_t j=1;j<n.children.size();++j){if(j>1)s+=",";s+=coerce(expr(*n.children[j]),ty(*n.children[j]),elem,*n.children[j]);}
+            return s+"});hn::list_from_slice("+v+");})";}
         case N::MapLiteral:{
             const auto t=type_name(*n.children[0]);const auto a=map_parts(t);if(a.size()!=2)no(n,"map literal type");
             auto v=fresh("m");std::string s="({auto "+v+"=hn::new_map<"+ct(a[0],n)+","+ct(a[1],n)+">();";

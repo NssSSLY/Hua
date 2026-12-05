@@ -145,6 +145,14 @@ void BytecodeCompiler::expression(const Node& n) {
     switch(n.kind) {
     case N::Name:emit(Op::Load,n,n.text);break;
     case N::Pack:{for(const auto& c:n.children)expression(*c);auto i=emit(Op::MakeMulti,n);code_->instructions[i].argument=n.children.size();for(const auto& c:n.children)code_->instructions[i].contextual.push_back(contextual_literal(*c));break;}
+    case N::ListLiteral:{
+        emit(Op::Load,n,"$core$$std$list$from_slice");
+        auto arr=emit(Op::MakeArray,n);
+        code_->instructions[arr].type="[]"+type_name(*n.children[0]->children[0]);
+        for(std::size_t j=1;j<n.children.size();++j){expression(*n.children[j]);code_->instructions[emit(Op::ArrayAppend,*n.children[j])].flag=contextual_literal(*n.children[j]);}
+        auto c=emit(Op::Call,n);code_->instructions[c].argument=1;code_->instructions[c].type=type_name(*n.children[0]);code_->instructions[c].contextual.push_back(false);
+        break;
+    }
     case N::MapLiteral:{auto i=emit(Op::MakeMap,n);code_->instructions[i].type=type_name(*n.children[0]);for(std::size_t j=1;j<n.children.size();++j){expression(*n.children[j]->children[0]);expression(*n.children[j]->children[1]);code_->instructions[emit(Op::MapInsert,*n.children[j])].flag=contextual_literal(*n.children[j]->children[1]);}break;}
     case N::Propagate:expression(*n.children[0]);emit(Op::Propagate,n);break;
     case N::Unary:

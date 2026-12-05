@@ -1,0 +1,129 @@
+#**
+std.conc: 纯 Hua 并发批处理与有界流控帮手（2.2b）
+提供零运行时开销的分区计算、有界窗口切分与保序结果归并，
+配合语言内建 `spawn` / `await` / `taskgroup` 覆盖绝大多数服务端与 CLI 并发场景。
+**#
+
+import std.error as error
+import std.list as list
+
+const MAX_WORKERS int = 64
+
+pub fn max_workers() int {
+    return MAX_WORKERS
+}
+
+pub struct Range {
+    start int
+    end int
+}
+
+pub fn Range.len() int {
+    if self.start >= self.end {
+        return 0
+    }
+    return self.end - self.start
+}
+
+pub fn Range.is_empty() bool {
+    return self.start >= self.end
+}
+
+fn problem(code string, message string) error.Value {
+    return unwrap(error.make("conc", code, message))
+}
+
+## 将请求的 worker 数量安全裁剪到 [0, min(MAX_WORKERS, total)]。
+## 当 total <= 0 时返回 0；否则至少返回 1。
+pub fn clamp_workers(requested int, total int) int {
+    if total <= 0 {
+        return 0
+    }
+    var count = requested
+    if count < 1 {
+        count = 1
+    }
+    if count > MAX_WORKERS {
+        count = MAX_WORKERS
+    }
+    if count > total {
+        count = total
+    }
+    return count
+}
+
+## 将 [0, total) 均匀切分为不超过 min(workers, MAX_WORKERS, total) 个非空半开区间。
+## 供固定数量 worker 并行分区计算，父任务按分区下标直接保序汇总。
+pub fn partition_ranges(total int, workers int) Result<[]Range, error.Value> {
+    if total < 0 {
+        return err(problem("invalid_argument", "total must be non-negative"))
+    }
+    if workers < 1 {
+        return err(problem("invalid_argument", "workers must be at least 1"))
+    }
+    var out = list.from_slice([Range{start: 0, end: 0}])
+    list.clear(out)
+    if total == 0 {
+        return ok(list.snapshot(out))
+    }
+    let count = clamp_workers(workers, total)
+    let base = total // count
+    let rem = total % count
+    var cursor = 0
+    for i in 0..count {
+        var size = base
+        if i < rem {
+            size += 1
+        }
+        unwrap(list.append(out, Range{start: cursor, end: cursor + size}))
+        cursor += size
+    }
+    return ok(list.snapshot(out))
+}
+
+## 将 [0, total) 按固定有界窗口大小 window 顺序切分。
+## 适用于慢消费者按需拉取或按窗口分批 taskgroup 执行，严格约束在途规模与内存高水位。
+pub fn window_ranges(total int, window int) Result<[]Range, error.Value> {
+    if total < 0 {
+        return err(problem("invalid_argument", "total must be non-negative"))
+    }
+    if window < 1 {
+        return err(problem("invalid_argument", "window must be at least 1"))
+    }
+    var out = list.from_slice([Range{start: 0, end: 0}])
+    list.clear(out)
+    var cursor = 0
+    while cursor < total {
+        var next = total
+        if window < total - cursor {
+            next = cursor + window
+        }
+        unwrap(list.append(out, Range{start: cursor, end: next}))
+        cursor = next
+    }
+    return ok(list.snapshot(out))
+}
+
+## 按分区顺序合并各 worker 返回的整型切片，保证输出顺序与输入下标严格一致。
+pub fn merge_ordered_ints(parts [][]int) []int {
+    var out = list.from_slice([0])
+    list.clear(out)
+    for part in parts {
+        for item in part {
+            unwrap(list.append(out, item))
+        }
+    }
+    return list.snapshot(out)
+}
+
+## 按分区顺序合并各 worker 返回的字符串切片，保证输出顺序与输入下标严格一致。
+pub fn merge_ordered_strings(parts [][]string) []string {
+    var out = list.from_slice([""])
+    list.clear(out)
+    for part in parts {
+        for item in part {
+            unwrap(list.append(out, item))
+        }
+    }
+    return list.snapshot(out)
+}

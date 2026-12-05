@@ -273,6 +273,10 @@ TaskHandle start_task(TaskBody body, const char* type, const SourceSpan& span) {
 Value await_task(const TaskHandle& task, const SourceSpan& span) {
 #ifdef _WIN32
     auto& running = current_state();
+    Value fast;
+    std::vector<Value> args{task.value};
+    if (hua::try_invoke_resumable_fast("task_await", args, span, *running.output, {}, "", running.context, fast))
+        return fast;
     return running.fiber->wait(running.context->tasks->await_async(task.value, span));
 #else
     fail(span, "native Task requires Windows", "E4103");
@@ -281,6 +285,9 @@ Value await_task(const TaskHandle& task, const SourceSpan& span) {
 Value task_wait(const char* name, std::vector<Value> args, const SourceSpan& span) {
 #ifdef _WIN32
     auto& running = current_state();
+    Value fast;
+    if (hua::try_invoke_resumable_fast(name, args, span, *running.output, {}, "void", running.context, fast))
+        return fast;
     return running.fiber->wait(hua::invoke_resumable(name, std::move(args), span, *running.output, {}, "void", running.context));
 #else
     fail(span, "native Task requires Windows", "E4103");
@@ -289,6 +296,9 @@ Value task_wait(const char* name, std::vector<Value> args, const SourceSpan& spa
 
 #ifdef _WIN32
 static Value native_signal_wait(State& running,std::vector<Value> args,const SourceSpan& span) {
+    Value fast;
+    if (hua::try_invoke_resumable_fast("$std$signal$wait", args, span, *running.output, {}, "", running.context, fast))
+        return fast;
     return running.fiber->wait(hua::invoke_resumable("$std$signal$wait",std::move(args),span,
                                                      *running.output,{},"",running.context));
 }
@@ -297,6 +307,10 @@ static Value native_signal_wait(State& running,std::vector<Value> args,const Sou
 static Value resumable_bridge(const BridgeInfo& site,const SourceSpan& span,std::vector<Value> args){
 #ifdef _WIN32
     auto& running=current_state();
+    Value fast;
+    if (hua::try_invoke_resumable_fast(site.name, args, span, *running.output,
+                                       site.contextual, site.result_type, running.context, fast))
+        return fast;
     return running.fiber->wait(hua::invoke_resumable(site.name,std::move(args),span,*running.output,
                                                      site.contextual,site.result_type,running.context));
 #else

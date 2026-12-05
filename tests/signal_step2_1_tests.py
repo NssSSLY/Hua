@@ -86,8 +86,10 @@ fn main() {
     let alias = unwrap(sig.subscribe(["SIGNAL_NAME"]))
     unwrap(sig.close(alias))
     unwrap(fs.write_text("ready","yes"))
-    print(unwrap(unwrap(sig.wait(sub,8000))))
+    let received = unwrap(unwrap(sig.wait(sub,WAIT_MS)))
+    print(received)
     unwrap(sig.close(sub))
+    unwrap(fs.write_text("received",received))
     unwrap(fs.write_text("closed","yes"))
     if RESTORE { t.sleep(8000) }
 }
@@ -156,14 +158,18 @@ def marker(path, child):
 def os_case(hua, work, env):
     targets = [("SIGBREAK", signal.CTRL_BREAK_EVENT)] if os.name == "nt" else [
         ("SIGINT", signal.SIGINT), ("SIGTERM", signal.SIGTERM), ("SIGHUP", signal.SIGHUP)]
-    for name, number, restore in [(name, number, restore) for name, number in targets
-                                  for restore in ([False, True] if os.name == "nt" else [True])]:
+    cases = [(name, number, restore, "run", 8000) for name, number in targets
+             for restore in ([False, True] if os.name == "nt" else [True])]
+    # Exercise the synchronous non-task bridge with infinite wait (-1).
+    first_name, first_number = targets[0]
+    cases.append((first_name, first_number, False, "interpret", -1))
+    for name, number, restore, mode, wait_ms in cases:
         with tempfile.TemporaryDirectory(dir=work) as root:
             cwd = Path(root)
             source = cwd / "application.hua"
             source.write_text(OS_CASE.replace("SIGNAL_NAME", name).replace(
-                "RESTORE", str(restore).lower()), encoding="utf-8")
-            with subprocess.Popen([hua, "run", source], cwd=cwd, env=env,
+                "RESTORE", str(restore).lower()).replace("WAIT_MS", str(wait_ms)), encoding="utf-8")
+            with subprocess.Popen([hua, mode, source], cwd=cwd, env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
                                   encoding="utf-8") as child:
@@ -177,13 +183,17 @@ def os_case(hua, work, env):
                     expected = 0
                     if restore:
                         expected = 0xC000013A if os.name == "nt" else -number
-                    assert child.returncode == expected, (name, child.returncode, out, err)
-                    # On POSIX the second signal may kill before stdio flushes.
-                    assert (cwd / "closed").is_file() if restore else out.strip() == name, (out, err)
+                    assert child.returncode == expected, (name, mode, wait_ms, child.returncode, out, err)
+                    # The second signal can terminate the child before stdout is flushed.
+                    if restore:
+                        assert (cwd / "received").read_text(encoding="utf-8") == name, (out, err)
+                    else:
+                        assert out.strip() == name, (out, err)
                 finally:
                     if child.poll() is None:
                         child.kill()
-            print(f"PASS real OS {name}" + (" and handler restoration" if restore else ""), flush=True)
+            suffix = " and handler restoration" if restore else (f" ({mode} wait={wait_ms})" if wait_ms < 0 else "")
+            print(f"PASS real OS {name}{suffix}", flush=True)
 
 
 def main():
@@ -211,7 +221,13 @@ def main():
         run([hua, "build", app, "-o", archives[0]], work, env)
         if args.sdk:
             archives.append(work / "selfhost.huab")
-            run([sdk / "lib/compiler/hua-archive.exe", app, archives[1]], work, env, 600)
+            if os.name == "nt":
+                compiler = [sdk / "lib/compiler/hua-archive.exe"]
+            else:
+                bootstrap = Path(__file__).resolve().parents[1] / "huaBin/lib/bootstrap/compiler.huab"
+                compiler = [hua, "run", bootstrap,
+                            "--execution-profile", "compiler", "--"]
+            run([*compiler, app, archives[1]], work, env, 600)
             release = work / ("release.exe" if os.name == "nt" else "release")
             run([hua, "build", "--release", app, "-o", release], work, env, 600)
         app.unlink()

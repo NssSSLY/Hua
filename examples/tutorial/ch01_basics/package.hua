@@ -1,0 +1,66 @@
+#**
+第 1 章：词法、注释、变量与常量、基础类型、运算符与显式转换
+涵盖内容：
+- 注释：行注释 `#`、可嵌套块注释 `#* ... *#`、文档注释 `##` / `#** ... **#`
+- 绑定关键字：`const`（编译期常量）、`let`（只读绑定）、`var`（可变绑定）
+- 基础类型：`int`、`float`、`bool`、`string`，以及定宽整数 `i8/i16/i32/i64/u8/u16/u32/u64` 与 `f32/f64`
+- 算术运算：`+` `-` `*` `/`（真除法） `//`（向下整除） `%`（与除数同号余数） `**`（幂）
+- 位运算与移位：`&` `|` `^` `~` `<<` `>>`
+- 比较、逻辑与复合赋值：`==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` `+=` `-=` `*=` `/=` `//=` `%=` `**=` `++` `--`
+**#
+
+## 模块级编译期常量（const 在编译期求值）
+const APP_NAME string = "Hua Tutorial"
+const MAX_SCORE int = 100
+
+pub fn run() {
+    print("========================================")
+    print("[第 1 章] 基础语法、变量、类型与运算符")
+    print("========================================")
+
+    # 1. 注释演示：
+    #* 这是一个块注释
+       #* 块注释支持嵌套，内层会正确配对关闭 *#
+       外层块注释到这里才结束 *#
+
+    # 2. 变量绑定：let 只读，var 可修改
+    let readonly_num = 42
+    var counter = 10
+    counter += 5
+    counter++
+    counter--
+    print("const/let/var:", APP_NAME, MAX_SCORE, readonly_num, counter)
+
+    # 3. 定宽数值类型与显式类型转换（Hua 不做隐式缩窄或 int/float 混算）
+    let byte_val u8 = 255
+    let small_i16 i16 = -320
+    let single_f32 f32 = f32(3.5)
+    let truncated = i8(-2.9)   # 浮点转整数朝零截断 -> -2
+    let as_float = float(readonly_num) + 0.5
+    print("定宽类型与显式转换:", byte_val, small_i16, single_f32, truncated, as_float)
+
+    # 4. 算术运算符（重点：/ 真除法，// 向下整除，% 与除数同号，** 幂）
+    let true_div = 7 / 2        # 3.5（真除法返回 float）
+    let floor_div = -5 // 2     # -3（向下取整，区别于 C 的截断除法）
+    let mod_pos = -5 % 2        # 1（与除数 2 同号）
+    let mod_neg = 5 % -2        # -1（与除数 -2 同号）
+    let power_val = 2 ** 10     # 1024
+    print("算术运算(/, //, %, **):", true_div, floor_div, mod_pos, mod_neg, power_val)
+
+    # 5. 复合赋值演示
+    var acc = 3
+    acc **= 3                   # 27
+    acc //= 4                   # 6
+    acc %= 4                    # 2
+    print("复合赋值结果:", acc)
+
+    # 6. 位运算（按位与/或/异或/取反/左右移）
+    let mask_a u8 = 0b1010_1100
+    let mask_b u8 = 0b0000_1111
+    print("位运算(& | ^ << >>):", mask_a & mask_b, mask_a | mask_b, mask_a ^ mask_b, u8(1) << 4, mask_a >> 2)
+
+    # 7. 比较运算与布尔逻辑
+    let is_valid = (counter > 10) && (counter <= MAX_SCORE)
+    let either = (counter == 0) || !false
+    print("比较与逻辑:", is_valid, either, readonly_num != counter)
+}

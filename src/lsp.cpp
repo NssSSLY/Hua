@@ -1810,9 +1810,10 @@ private:
                 for (std::string_view mod : standard_modules) {
                     add_item(std::string(mod), 9, "standard library module");
                 }
-                for (std::string_view sdk_mod : {"alg_integer", "cli", "csv", "ini", "sse", "toml"}) {
-                    add_item(std::string(sdk_mod), 9, "SDK Hua standard module");
-                }
+#define HUA_SDK_MODULE(full_name, short_name, sdk_rel) \
+                add_item(std::string(short_name), 9, "SDK Hua standard module");
+#include "hua/generated_sdk_modules.inc"
+#undef HUA_SDK_MODULE
                 return JsonOut::array(items);
             }
 

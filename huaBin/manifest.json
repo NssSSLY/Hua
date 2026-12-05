@@ -539,9 +539,9 @@
       "source": "selfhost/format_main.hua"
     },
     "src/compiler/generics.hua": {
-      "bytes": 12726,
+      "bytes": 12728,
       "role": "compiler_source",
-      "sha256": "cbebe80e8e8ec0b7856e3d8b75a73d93d25dee5ed4db987e8b352b5deed62ebc",
+      "sha256": "56dbfdd1563e5c828c5b3787f07d44081d0361fd16d00b7e9a6d3e1dcb0ac5f9",
       "source": "selfhost/generics.hua"
     },
     "src/compiler/lexer.hua": {
@@ -557,9 +557,9 @@
       "source": "selfhost/lowering.hua"
     },
     "src/compiler/modules.hua": {
-      "bytes": 54136,
+      "bytes": 54503,
       "role": "compiler_source",
-      "sha256": "213fdbaaf96e9626203a08182dcedb2ffa08729dc922a7963ac58e7eb9f35f08",
+      "sha256": "bb1a9f84404d3a3f724f72859516e7cb3b1f1f2d1ba2eadf858e5e4a977ae2aa",
       "source": "selfhost/modules.hua"
     },
     "src/compiler/native_cpp.hua": {
@@ -605,9 +605,9 @@
       "source": "selfhost/signatures.hua"
     },
     "src/compiler/stdlib_manifest.json": {
-      "bytes": 316138,
+      "bytes": 316270,
       "role": "compiler_contract",
-      "sha256": "6600c1afac90dc619331ab59e42bbe4dcbf3ce2e11f436353eced62c8dcdf7f8",
+      "sha256": "376775f2800ce827f23a24df7d0ffb9ab15967c1964a4dbc1aff117d44a625ff",
       "source": "selfhost/stdlib_manifest.json"
     },
     "src/compiler/type_rules.hua": {
@@ -663,6 +663,12 @@
       "role": "toolchain_inventory",
       "sha256": "6bd66c4e8f536772d5e61406211bfa0fb30c7ef64f31e1579adbaad961e2c4fb",
       "source": "toolchain/windows-x86_64/bin/clang++.exe"
+    },
+    "src/std/conc.hua": {
+      "bytes": 3707,
+      "role": "stdlib_source",
+      "sha256": "8123b2377cd22bc6db5e533c75c1211e92b807881064e72e5f699a83cf43f2c7",
+      "source": "std/conc.hua"
     }
   },
   "host_runtime_dependencies": [
@@ -711,7 +717,8 @@
     "std.csv": "src/std/csv.hua",
     "std.ini": "src/std/ini.hua",
     "std.sse": "src/std/sse.hua",
-    "std.toml": "src/std/toml.hua"
+    "std.toml": "src/std/toml.hua",
+    "std.conc": "src/std/conc.hua"
   },
   "target": "windows-x86_64"
 }

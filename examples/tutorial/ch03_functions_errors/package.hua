@@ -1,0 +1,119 @@
+#**
+第 3 章：函数、多返回值、mut 借用、闭包、defer 与错误处理
+涵盖内容：
+- 普通函数与多返回值（`fn f() (int, int)`）
+- 参数默认只读，显式 `mut` 参数要求调用方拥有写能力
+- 局部函数/闭包（捕获外层变量快照）
+- `defer` 延迟清理（按后进先出 LIFO 顺序执行）
+- `Optional`（`T?`、`nil`、`is_some`/`is_none`）
+- `Result<T, E>`、`ok(...)`、`err(...)`、`?` 错误传播、`is_ok`/`is_err`/`unwrap`/`unwrap_err`
+- `std.error` 结构化错误链与 `std.result` 惰性恢复/错误映射
+**#
+
+import std.error as errkit
+import std.result as res
+
+## 多返回值函数：同时返回商和余数
+fn divmod(a int, b int) (int, int) {
+    return a // b, a % b
+}
+
+## 显式 mut 参数：原地修改传入切片的第一个元素
+fn bump_first(mut items []int, delta int) {
+    if len(items) > 0 {
+        items[0] += delta
+    }
+}
+
+## Optional 示例：查找正数，找不到返回 nil
+fn find_positive(nums []int) int? {
+    for x in nums {
+        if x > 0 {
+            return x
+        }
+    }
+    return nil
+}
+
+## Result<T, string> 与 ? 传播示例
+fn safe_divide(a int, b int) Result<int, string> {
+    if b == 0 {
+        return err("除数不能为 0")
+    }
+    return ok(a // b)
+}
+
+fn calc_ratio(a int, b int) Result<int, string> {
+    # ? 会在遇到 Err 时立即向上返回，否则自动解包出 Ok 的值
+    let q = safe_divide(a, b)?
+    return ok(q * 10)
+}
+
+## 结构化错误 std.error 示例
+fn load_setting(key string) Result<string, errkit.Value> {
+    if key == "" {
+        let base = unwrap(errkit.make("config", "empty_key", "配置键名不能为空"))
+        let tagged = errkit.with_origin(base, "tutorial.load_setting")
+        return err(tagged)
+    }
+    return ok("default-value")
+}
+
+fn demo_defer() {
+    print("  [defer] 进入函数")
+    defer print("  [defer] 第 1 个登记（最后执行）")
+    defer print("  [defer] 第 2 个登记（先执行）")
+    print("  [defer] 函数主体即将结束")
+}
+
+pub fn run() {
+    print("========================================")
+    print("[第 3 章] 函数、mut、闭包、defer 与错误处理")
+    print("========================================")
+
+    # 1. 多返回值
+    let q, r = divmod(23, 5)
+    print("divmod(23, 5):", q, r)
+
+    # 2. mut 借用修改
+    var nums = [10, 20, 30]
+    bump_first(nums, 5)
+    print("mut 修改后切片:", nums)
+
+    # 3. 局部闭包（按值快照捕获外层变量）
+    var base = 100
+    fn add_base(x int) int {
+        return x + base
+    }
+    base = 999                  # 不影响闭包内已捕获的快照 100
+    print("闭包快照调用 add_base(7):", add_base(7))
+
+    # 4. defer 逆序清理
+    demo_defer()
+
+    # 5. Optional (T?) 与 nil
+    let hit = find_positive([-3, -1, 8, 2])
+    let miss = find_positive([-3, -1])
+    if hit != nil {
+        print("Optional 命中:", hit, "miss 为空:", miss == nil)
+    }
+
+    # 6. Result 与 ? 传播
+    let ok_val = calc_ratio(20, 4)
+    let err_val = calc_ratio(20, 0)
+    print("Result Ok:", is_ok(ok_val), unwrap(ok_val))
+    print("Result Err:", is_err(err_val), unwrap_err(err_val))
+
+    # 7. std.result 工具：unwrap_or_else 惰性兜底
+    fn fallback(msg string) int {
+        return -1
+    }
+    print("std.result.unwrap_or_else:", res.unwrap_or_else(err_val, fallback))
+
+    # 8. std.error 结构化错误查询
+    let bad = load_setting("")
+    if is_err(bad) {
+        let e = unwrap_err(bad)
+        print("结构化错误:", errkit.domain(e), errkit.code(e), errkit.message(e))
+    }
+}

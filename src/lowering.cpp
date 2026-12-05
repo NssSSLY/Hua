@@ -28,10 +28,100 @@ struct Lower {
   std::size_t serial{};
   explicit Lower(Node &root) : program(root) {}
   std::map<std::string, const Node *> templates;
+  std::map<std::string, const Node *> fn_returns;
   std::map<std::string, std::string> instances;
   std::vector<NodePtr> generated;
+  std::vector<std::map<std::string, NodePtr>> var_types;
   std::vector<std::map<std::string, std::string>> names, types;
   std::set<std::string> recursive_async;
+
+  NodePtr lookup_var_type(const std::string &name) const {
+    for (auto it = var_types.rbegin(); it != var_types.rend(); ++it)
+      if (auto f = it->find(name); f != it->end())
+        return clone(*f->second);
+    return nullptr;
+  }
+
+  NodePtr infer_expr_type(const Node &e) const {
+    switch (e.kind) {
+    case N::Integer:
+      return std::make_unique<Node>(N::TypeName, e.span, "int");
+    case N::Float:
+      return std::make_unique<Node>(N::TypeName, e.span, "float");
+    case N::String:
+      return std::make_unique<Node>(N::TypeName, e.span, "string");
+    case N::Boolean:
+      return std::make_unique<Node>(N::TypeName, e.span, "bool");
+    case N::StructLiteral:
+      return std::make_unique<Node>(N::TypeName, e.span, e.text);
+    case N::MapLiteral:
+    case N::ListLiteral:
+      return e.children.empty() ? nullptr : clone(*e.children[0]);
+    case N::Array: {
+      if (e.children.empty())
+        return nullptr;
+      auto elem = infer_expr_type(*e.children[0]);
+      if (!elem)
+        return nullptr;
+      auto slice = std::make_unique<Node>(N::SliceType, e.span);
+      slice->add(std::move(elem));
+      return slice;
+    }
+    case N::Name:
+      return lookup_var_type(e.text);
+    case N::Call: {
+      if (e.children.empty() || e.children[0]->kind != N::Name)
+        return nullptr;
+      const auto &callee = e.children[0]->text;
+      if (callee == "int" || callee == "float" || callee == "bool" ||
+          callee == "byte" || callee == "i8" || callee == "i16" ||
+          callee == "i32" || callee == "i64" || callee == "u8" ||
+          callee == "u16" || callee == "u32" || callee == "u64" ||
+          callee == "f32" || callee == "f64" || callee == "isize" ||
+          callee == "usize")
+        return std::make_unique<Node>(N::TypeName, e.span, callee);
+      if (callee == "str")
+        return std::make_unique<Node>(N::TypeName, e.span, "string");
+      if (auto f = fn_returns.find(callee); f != fn_returns.end() && f->second)
+        return clone(*f->second);
+      return nullptr;
+    }
+    default:
+      return nullptr;
+    }
+  }
+
+  static bool unify_type(const Node &param_in, const Node &arg,
+                         const std::set<std::string> &tparams,
+                         std::map<std::string, NodePtr> &bound) {
+    const Node &param =
+        param_in.kind == N::MutableType && !param_in.children.empty()
+            ? *param_in.children[0]
+            : param_in;
+    if (param.kind == N::TypeName && tparams.contains(param.text)) {
+      if (auto f = bound.find(param.text); f != bound.end())
+        return type_name(*f->second) == type_name(arg);
+      bound[param.text] = clone(arg);
+      return true;
+    }
+    if (param.kind == N::SliceType &&
+        (arg.kind == N::SliceType || arg.kind == N::ArrayType) &&
+        !param.children.empty() && !arg.children.empty())
+      return unify_type(*param.children[0], *arg.children[0], tparams, bound);
+    if (param.kind == N::OptionalType && !param.children.empty()) {
+      if (arg.kind == N::OptionalType && !arg.children.empty())
+        return unify_type(*param.children[0], *arg.children[0], tparams, bound);
+      return unify_type(*param.children[0], arg, tparams, bound);
+    }
+    if (param.kind == N::GenericType && arg.kind == N::GenericType &&
+        param.text == arg.text && param.children.size() == arg.children.size()) {
+      for (std::size_t i = 0; i < param.children.size(); ++i)
+        if (!unify_type(*param.children[i], *arg.children[i], tparams, bound))
+          return false;
+      return true;
+    }
+    return true;
+  }
   std::string unique(const std::string &name) {
     return "$local" + std::to_string(++serial) + "$" + name;
   }
@@ -55,8 +145,8 @@ struct Lower {
     key += '>';
     if (auto f = instances.find(key); f != instances.end())
       return f->second;
-    if (instances.size() >= 128)
-      fail(site, "generic instantiation limit exceeded (128)");
+    if (instances.size() >= 1024)
+      fail(site, "generic instantiation limit exceeded (1024)");
     auto result = "$generic" + std::to_string(instances.size()) + "$" + name;
     instances[key] = result;
     auto instance = clone(*found->second);
@@ -79,13 +169,60 @@ struct Lower {
         substitute(*c);
     };
     substitute(*instance);
+    if (instance->kind == N::Function) {
+      for (const auto &c : instance->children)
+        if (c->kind == N::ReturnTypes && c->children.size() == 1)
+          fn_returns[result] = c->children[0].get();
+    }
+    auto saved_vars = std::move(var_types);
+    var_types.clear();
+    if (!saved_vars.empty()) {
+      var_types.emplace_back();
+      for (const auto &[k, v] : saved_vars.front())
+        var_types.back()[k] = clone(*v);
+    }
     specialize(*instance);
+    var_types = std::move(saved_vars);
     generated.push_back(std::move(instance));
     return result;
   }
   void specialize(Node &n) {
+    if (n.kind == N::Program || n.kind == N::Block) {
+      var_types.emplace_back();
+      for (auto &c : n.children)
+        specialize(*c);
+      var_types.pop_back();
+      return;
+    }
+    if (n.kind == N::Function) {
+      var_types.emplace_back();
+      for (auto &c : n.children) {
+        if (c->kind == N::Parameter && !c->children.empty()) {
+          specialize(*c);
+          const Node &pt =
+              c->children[0]->kind == N::MutableType && !c->children[0]->children.empty()
+                  ? *c->children[0]->children[0]
+                  : *c->children[0];
+          var_types.back()[declared_name(*c)] = clone(pt);
+        } else {
+          specialize(*c);
+        }
+      }
+      var_types.pop_back();
+      return;
+    }
     for (auto &c : n.children)
       specialize(*c);
+    if ((n.kind == N::Let || n.kind == N::Var || n.kind == N::Const) &&
+        !var_types.empty()) {
+      NodePtr vt;
+      if (n.children.size() >= 2)
+        vt = clone(*n.children[0]);
+      else if (n.children.size() == 1)
+        vt = infer_expr_type(*n.children[0]);
+      if (vt)
+        var_types.back()[declared_name(n)] = std::move(vt);
+    }
     if (n.kind == N::GenericType && templates.contains(n.text)) {
       std::vector<const Node *> args;
       for (const auto &c : n.children)
@@ -101,6 +238,41 @@ struct Lower {
       n.text = instantiate(n, name, args);
       n.kind = N::Name;
       n.children.clear();
+    } else if (n.kind == N::Call && !n.children.empty() &&
+               n.children[0]->kind == N::Name &&
+               templates.contains(n.children[0]->text)) {
+      const auto callee = n.children[0]->text;
+      const auto *tpl = templates.at(callee);
+      if (tpl->kind == N::Function) {
+        const auto &gp = *tpl->children[0];
+        std::set<std::string> tparams;
+        std::vector<std::string> ordered;
+        for (const auto &p : gp.children) {
+          tparams.insert(p->text);
+          ordered.push_back(p->text);
+        }
+        std::vector<const Node *> fparams;
+        for (std::size_t i = 1; i < tpl->children.size(); ++i)
+          if (tpl->children[i]->kind == N::Parameter && !tpl->children[i]->children.empty())
+            fparams.push_back(tpl->children[i].get());
+        std::map<std::string, NodePtr> bound;
+        const std::size_t arg_count = n.children.size() - 1;
+        for (std::size_t i = 0; i < fparams.size() && i < arg_count; ++i) {
+          if (auto arg_t = infer_expr_type(*n.children[i + 1])) {
+            if (!unify_type(*fparams[i]->children[0], *arg_t, tparams, bound))
+              fail(n, "conflicting inferred generic type arguments for `" + callee + "`");
+          }
+        }
+        std::vector<const Node *> inferred;
+        inferred.reserve(ordered.size());
+        for (const auto &p : ordered) {
+          auto f = bound.find(p);
+          if (f == bound.end())
+            fail(n, "cannot infer generic type argument `" + p + "` for `" + callee + "`; specify it explicitly");
+          inferred.push_back(f->second.get());
+        }
+        n.children[0]->text = instantiate(n, callee, inferred);
+      }
     } else if (n.kind == N::StructLiteral && !n.children.empty() &&
                n.children[0]->kind == N::TypeName) {
       n.text = n.children[0]->text;
@@ -216,12 +388,20 @@ struct Lower {
       names.back()[n.text] = n.text;
   }
   void run() {
-    for (const auto &n : program.children)
+    for (const auto &n : program.children) {
       if (!n->children.empty() && n->children[0]->kind == N::GenericParameters)
         templates.emplace(declared_name(*n), n.get());
+      else if (n->kind == N::Function) {
+        for (const auto &c : n->children)
+          if (c->kind == N::ReturnTypes && c->children.size() == 1)
+            fn_returns[declared_name(*n)] = c->children[0].get();
+      }
+    }
+    var_types.emplace_back();
     for (auto &n : program.children)
       if (!templates.contains(declared_name(*n)))
         specialize(*n);
+    var_types.clear();
     std::vector<NodePtr> kept;
     for (auto &n : program.children)
       if (!templates.contains(declared_name(*n)))

@@ -496,12 +496,17 @@ ModuleLoader::Module& ModuleLoader::visit(const std::filesystem::path& path,cons
         if(!text.empty() && !input.read(text.data(),size))error(site,"failed to read complete source file",entry?"E0001":"E5001");
     }
     auto owned=std::make_unique<Module>();owned->path=path;owned->package=owner_package;owned->prefix=entry?"":"$"+std::to_string(modules_.size())+"$";
-    if (sdk_id == "@sdk/src/std/cli.hua") owned->prefix="$sdk$std$cli$";
-    else if (sdk_id == "@sdk/src/std/toml.hua") owned->prefix="$sdk$std$toml$";
-    else if (sdk_id == "@sdk/src/std/ini.hua") owned->prefix="$sdk$std$ini$";
-    else if (sdk_id == "@sdk/src/std/sse.hua") owned->prefix="$sdk$std$sse$";
-    else if (sdk_id == "@sdk/src/std/csv.hua") owned->prefix="$sdk$std$csv$";
-    else if (!sdk_id.empty()) owned->prefix="$sdk$std$alg_integer$";
+    if (!sdk_id.empty()) {
+        constexpr std::string_view kSdkPrefix = "@sdk/src/std/";
+        std::string_view sv = sdk_id;
+        if (sv.starts_with(kSdkPrefix) && sv.ends_with(".hua")) {
+            sv.remove_prefix(kSdkPrefix.size());
+            sv.remove_suffix(4);
+            owned->prefix = "$sdk$std$" + std::string(sv) + "$";
+        } else {
+            error(site, "unrecognized SDK module id: " + sdk_id, "E5001");
+        }
+    }
     bool native=path.extension()==".huam",wasm=path.extension()==".wasm";
     std::string binary;std::vector<ExternalExport> wasm_exports;
     if(wasm) {
@@ -651,12 +656,10 @@ ModuleLoader::Module& ModuleLoader::sdk_standard(const std::string& module, cons
     return visit(resolved, site, false, id);
 }
 ModuleLoader::Module& ModuleLoader::standard(const std::string& name,const SourceSpan& site) {
-    if (name == "std.alg_integer") return sdk_standard("std.alg_integer", "src/std/alg_integer.hua", site);
-    if (name == "std.sse") return sdk_standard("std.sse", "src/std/sse.hua", site);
-    if (name == "std.csv") return sdk_standard("std.csv", "src/std/csv.hua", site);
-    if (name == "std.cli") return sdk_standard("std.cli", "src/std/cli.hua", site);
-    if (name == "std.toml") return sdk_standard("std.toml", "src/std/toml.hua", site);
-    if (name == "std.ini") return sdk_standard("std.ini", "src/std/ini.hua", site);
+#define HUA_SDK_MODULE(full_name, short_name, sdk_rel) \
+    if (name == full_name) return sdk_standard(full_name, sdk_rel, site);
+#include "hua/generated_sdk_modules.inc"
+#undef HUA_SDK_MODULE
     auto id="builtin:"+name;if(auto found=cache_.find(id);found!=cache_.end())return *found->second;
     if(!standard_module(name))error(site,"unknown standard module `"+name+"`");
     if(modules_.size()>=128)error(site,"module graph limit exceeded","E5005");
@@ -758,9 +761,10 @@ NodePtr ModuleLoader::link(Module& module) {
             if(!top&&!locals.empty())for(const auto& p:n.children[0]->children)if(p->text!="_")locals.back().insert(p->text);return out;
         }
         if(n.kind==N::Let || n.kind==N::Var || n.kind==N::Const) {
-            if(top)out->text=module.prefix+n.text;
+            auto base_name=declared_name(n);
+            if(top)out->text=module.prefix+base_name;
             for(const auto& c:n.children)out->add(rewrite(*c,false));
-            if(!top && !locals.empty())locals.back().insert(n.text);return out;
+            if(!top && !locals.empty())locals.back().insert(base_name);return out;
         }
         if(n.kind==N::Block) {
             locals.emplace_back();local_types.emplace_back();for(const auto& c:n.children)out->add(rewrite(*c,false));locals.pop_back();local_types.pop_back();return out;

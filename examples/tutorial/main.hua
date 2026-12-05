@@ -1,0 +1,52 @@
+#**
+Hua 语言新手全功能教学示例（总入口）
+涵盖从基础词法/运算符、控制流、函数/错误处理、结构体/接口/枚举/泛型，
+到字符串/正则、常用数据结构/算法、文件 I/O/JSON/时间，直到当前 2.1 阶段的并发 Task 与系统信号。
+
+运行方式（在仓库根目录执行）：
+  hua run examples/tutorial/main.hua
+  hua interpret examples/tutorial/main.hua
+  hua check examples/tutorial/main.hua
+**#
+
+import ch01_basics as ch01
+import ch02_control_flow as ch02
+import ch03_functions_errors as ch03
+import ch04_types_abstraction as ch04
+import ch05_strings_text as ch05
+import ch06_data_structures as ch06
+import ch07_io_formats_system as ch07
+import ch08_concurrency_signal as ch08
+
+fn main() {
+    print("开始运行 Hua 语言新手全功能教学示例（共 8 章）")
+    print("")
+
+    ch01.run()
+    print("")
+
+    ch02.run()
+    print("")
+
+    ch03.run()
+    print("")
+
+    ch04.run()
+    print("")
+
+    ch05.run()
+    print("")
+
+    ch06.run()
+    print("")
+
+    ch07.run()
+    print("")
+
+    ch08.run()
+    print("")
+
+    print("========================================")
+    print("全部 8 章教学示例执行完毕！")
+    print("========================================")
+}

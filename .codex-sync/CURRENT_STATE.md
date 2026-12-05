@@ -1,12 +1,12 @@
 # 当前状态
 
-## 2026-12-05 · 步骤 2.2 并发设计
+## 2026-12-05 · 2.2 整批撤回
 
-已记录四语言对照、端点权限、Task 失败收尾、等待唤醒及跨堆载荷方案。接口和性能指标为候选。下一项先验证单 worker 下阻塞生产者能否在消费者失败后退出。[完整方案](knowledge/bootstrap-performance/designs/2026-12-05-step2-2-concurrency.md) · [检查点](checkpoints/2026-12-05-step2-2-design.md)
+当前源码、运行时和 Windows SDK 已恢复至 2.1。新规划从应用用例验证开始。[路线](../docs/标准库设计与实现路线.md#concurrency-replan) · [撤回记录](checkpoints/2026-12-05-step2-2-withdrawal.md)
 
 ## 2026-12-04 · 步骤 2.1 系统信号
 
-`std.signal` 六接口和 `Subscription` 已在 Windows 五路径验收并同步 `huaBin`。单 worker 投递和取消、真实 Ctrl+Break 以及最后一个订阅关闭后的旧行为恢复已验证。Linux 代码待验，当前 Ubuntu 恢复挂起状态受 Windows 分页文件不足阻塞。[验收](knowledge/bootstrap-performance/runs/2026-12-04-step2-1-signal.md) · [检查点](checkpoints/2026-12-04-step2-1-signal.md)
+`std.signal` 六接口和 `Subscription` 已在 Windows 五路径验收并同步 `huaBin`。单 worker 投递和取消、真实 Ctrl+Break 以及最后一个订阅关闭后的旧行为恢复已验证。Linux 五路径验收入口已补齐，当前待可用 Linux 主机实跑。[最新检查点](checkpoints/2026-12-05-step2-1-linux-validation.md)。[验收](knowledge/bootstrap-performance/runs/2026-12-04-step2-1-signal.md) · [检查点](checkpoints/2026-12-04-step2-1-signal.md)
 
 ## 2026-12-04 · 步骤 1.6 基准与格式化
 

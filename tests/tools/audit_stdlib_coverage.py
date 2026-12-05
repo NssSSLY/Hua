@@ -630,10 +630,12 @@ def main() -> None:
     for r in rows:
         by_module.setdefault(str(r["module"]), []).append(r)
 
+    manifest_path = repo / "selfhost/stdlib_manifest.json"
+    sdk_mods = [sm["module"] for sm in json.loads(manifest_path.read_text(encoding="utf-8")).get("source_modules", [])] if manifest_path.is_file() else []
     summary = {
         "total_builtin_stdlib_functions": len(rows),
         "total_builtin_modules": len(by_module),
-        "sdk_source_modules": ["std.alg_integer", "std.sse", "std.csv", "std.cli", "std.toml", "std.ini"],
+        "sdk_source_modules": sdk_mods,
         "core_builtins": len(core_names),
         "host_supported": sum(1 for r in rows if r["host"]),
         "sh_check_supported": sum(1 for r in rows if r["sh_check"]),

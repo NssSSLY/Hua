@@ -1,0 +1,86 @@
+#**
+第 6 章：常用数据结构、序列算法、二进制缓冲与数学/随机数
+涵盖标准库：
+- `std.list`：动态列表（`from_slice`、`append`、`pop`、`snapshot`）
+- `std.maps`：字典（`map<K, V>`、`keys`、`get_or`、`merge`）
+- `std.sets`：集合运算（`from_slice`、`union`、`intersection`、`difference`）
+- `std.deque`：双端队列（两端 O(1) 入队出队）
+- `std.heap`：最小堆与 Top-K（`heapify`、`push`、`pop`、`smallest`）
+- `std.bytes` & `std.buffer`：不可变字节串与可写字节缓冲
+- `std.alg`：排序、去重、二分查找、求和、`map`/`filter`/`fold` 高阶算法
+- `std.math` & `std.random`：数学函数与可复现伪随机数生成器（`Rng`）
+**#
+
+import std.list as list
+import std.maps as maps
+import std.sets as sets
+import std.deque as deque
+import std.heap as heap
+import std.bytes as bytes
+import std.buffer as buf
+import std.alg as alg
+import std.math as math
+import std.random as rng
+
+fn is_even(x int) bool {
+    return x % 2 == 0
+}
+
+fn triple(x int) int {
+    return x * 3
+}
+
+pub fn run() {
+    print("========================================")
+    print("[第 6 章] 数据结构、算法、缓冲与数学/随机")
+    print("========================================")
+
+    # 1. std.list 动态列表
+    var nums = list.from_slice([10, 20])
+    unwrap(list.append(nums, 30))
+    unwrap(list.append(nums, 40))
+    let popped = unwrap(list.pop(nums))
+    print("List 长度/弹出/快照:", list.len(nums), popped, list.snapshot(nums))
+
+    # 2. map 与 std.maps
+    var scores = map[string]int{"alice": 95, "bob": 82}
+    let extra = map[string]int{"carol": 90}
+    maps.merge(scores, extra)
+    print("Map 键集合 / get_or:", maps.keys(scores), maps.get_or(scores, "dave", 0))
+
+    # 3. std.sets 集合（以 map<K, bool> 表示）
+    let sa = sets.from_slice(["a", "b", "c"])
+    let sb = sets.from_slice(["b", "c", "d"])
+    print("Set 交集/差集键:", maps.keys(sets.intersection(sa, sb)), maps.keys(sets.difference(sa, sb)))
+
+    # 4. std.deque 双端队列
+    var dq = deque.from_slice([2, 3])
+    unwrap(deque.push_front(dq, 1))
+    unwrap(deque.push_back(dq, 4))
+    print("Deque 队首/队尾弹出:", unwrap(deque.pop_front(dq)), unwrap(deque.pop_back(dq)), "剩余长度:", deque.len(dq))
+
+    # 5. std.heap 最小堆（作用于 List）
+    var h = list.from_slice([9, 3, 7, 1, 5])
+    heap.heapify(h)
+    unwrap(heap.push(h, 2))
+    print("最小堆堆顶 / 弹出 / 最小3项:", unwrap(heap.peek(h)), unwrap(heap.pop(h)), unwrap(heap.smallest([9, 3, 7, 1, 5, 2], 3)))
+
+    # 6. std.buffer 与 std.bytes
+    var b = buf.new()
+    unwrap(buf.write_text(b, "Hua"))
+    unwrap(buf.write_u8(b, 33))     # ASCII '!'
+    let raw = buf.bytes(b)
+    print("Buffer 字节长度与文本:", bytes.len(raw), unwrap(buf.text(b)))
+
+    # 7. std.alg 排序、二分查找与高阶函数（filter / map）
+    let raw_nums = [5, 2, 8, 2, 1, 4]
+    let sorted_nums = unwrap(alg.sorted(raw_nums))
+    let uniq_nums = unwrap(alg.unique(sorted_nums))
+    print("排序去重:", uniq_nums, "二分查找 4:", unwrap(alg.binary_search(uniq_nums, 4)), "求和:", unwrap(alg.sum(uniq_nums)))
+    print("filter 偶数 / map *3:", unwrap(alg.filter(uniq_nums, is_even)), unwrap(alg.map(uniq_nums, triple)))
+
+    # 8. std.math 与 std.random（固定种子可复现）
+    print("math floor/ceil/round:", unwrap(math.floor(3.7)), unwrap(math.ceil(3.2)), unwrap(math.round(3.5)))
+    var gen = rng.new(2026)     # 注意：Rng 状态会推进，必须用 var 绑定
+    print("可复现随机数(种子 2026):", rng.int(gen, 1, 100), rng.int(gen, 1, 100), rng.bool(gen))
+}

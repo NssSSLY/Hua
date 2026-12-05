@@ -292,6 +292,12 @@ def build_manifest_from_repo(repo: Path, enable_step2: bool = True) -> dict[str,
                 "sdk_path": "src/std/ini.hua",
                 "since": 37,
             },
+            {
+                "module": "std.conc",
+                "repo_path": "std/conc.hua",
+                "sdk_path": "src/std/conc.hua",
+                "since": 38,
+            },
         ],
         "modules": modules_out,
     }
@@ -464,6 +470,22 @@ def render_native_cpp_file(existing_text: str, manifest: dict[str, object]) -> s
     )
 
 
+def render_sdk_modules_inc(manifest: dict[str, object]) -> str:
+    lines = [
+        "// GENERATED FROM selfhost/stdlib_manifest.json BY tests/tools/sync_stdlib_contract.py --write.",
+        "// DO NOT EDIT BY HAND.",
+        "#ifndef HUA_SDK_MODULE",
+        '#error "Define HUA_SDK_MODULE(full_name, short_name, sdk_rel_path) before including this file."',
+        "#endif",
+    ]
+    for sm in manifest.get("source_modules", []):
+        full = str(sm["module"])
+        short = full[4:] if full.startswith("std.") else full
+        sdk_path = str(sm["sdk_path"])
+        lines.append(f'HUA_SDK_MODULE("{full}", "{short}", "{sdk_path}")')
+    return "\n".join(lines) + "\n"
+
+
 def validate_manifest_and_repo(repo: Path, check_sdk: bool) -> list[str]:
     errors: list[str] = []
     manifest_path = repo / "selfhost/stdlib_manifest.json"
@@ -529,11 +551,16 @@ def validate_manifest_and_repo(repo: Path, check_sdk: bool) -> list[str]:
         if key not in host_map:
             errors.append(f"Extra function in stdlib_manifest.json not in src/stdlib.cpp: {key[0]}.{key[1]}")
 
-    # 2. Check source_modules exist
+    # 2. Check source_modules exist and generated_sdk_modules.inc is in sync
     for sm in manifest.get("source_modules", []):
         repo_path = repo / sm["repo_path"]
         if not repo_path.is_file():
             errors.append(f"Source module {sm['module']} missing at {repo_path}")
+
+    inc_path = repo / "include/hua/generated_sdk_modules.inc"
+    expected_inc = render_sdk_modules_inc(manifest)
+    if not inc_path.is_file() or inc_path.read_text(encoding="utf-8") != expected_inc:
+        errors.append("Drift detected in include/hua/generated_sdk_modules.inc (run sync_stdlib_contract.py --write)")
 
     # 3. Byte-for-byte check of 4 generated selfhost files
     expected_catalog = render_catalog(manifest)
@@ -612,6 +639,8 @@ def run_negative_self_tests(repo: Path) -> None:
             "std/cli.hua",
             "std/toml.hua",
             "std/ini.hua",
+            "std/conc.hua",
+            "include/hua/generated_sdk_modules.inc",
             "selfhost/stdlib_manifest.json",
             "selfhost/catalog.hua",
             "selfhost/signatures.hua",
@@ -695,7 +724,8 @@ def main() -> None:
         archive_path.write_text(render_archive_file(archive_path.read_text(encoding="utf-8"), manifest), encoding="utf-8")
         native_path = repo / "selfhost/native_cpp.hua"
         native_path.write_text(render_native_cpp_file(native_path.read_text(encoding="utf-8"), manifest), encoding="utf-8")
-        print("Regenerated selfhost/catalog.hua, signatures.hua, archive.hua, native_cpp.hua")
+        (repo / "include/hua/generated_sdk_modules.inc").write_text(render_sdk_modules_inc(manifest), encoding="utf-8")
+        print("Regenerated selfhost/catalog.hua, signatures.hua, archive.hua, native_cpp.hua, include/hua/generated_sdk_modules.inc")
 
     if args.check:
         errs = validate_manifest_and_repo(repo, check_sdk=not args.skip_sdk)

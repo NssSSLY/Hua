@@ -178,8 +178,8 @@ fn instantiate(st mut State, pools mut []ast.Pool, caller_idx int, site ast.Node
     if has(st.instances,inst_key) {
         return ok(unwrap(st.instances[inst_key]))
     }
-    if st.count >= 128 {
-        return err(fail_node(pools[caller_idx],site,"generic instantiation limit exceeded (128)"))
+    if st.count >= 1024 {
+        return err(fail_node(pools[caller_idx],site,"generic instantiation limit exceeded (1024)"))
     }
     let gen_name = "$generic"+str(st.count)+"$"+tpl.base_name
     st.count += 1

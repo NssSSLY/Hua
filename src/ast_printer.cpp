@@ -7,6 +7,7 @@ std::string_view node_name(NodeKind kind) {
     case NodeKind::ExternalInit: return "ExternalInit";
     case NodeKind::MapLiteral: return "MapLiteral";
     case NodeKind::MapEntry: return "MapEntry";
+    case NodeKind::ListLiteral: return "ListLiteral";
     case NodeKind::Pack: return "Pack";
     case NodeKind::BindingList: return "BindingList";
     case NodeKind::MultiBinding: return "MultiBinding";

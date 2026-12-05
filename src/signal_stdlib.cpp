@@ -61,6 +61,7 @@ struct Subscription {
     }
 };
 
+std::atomic<bool> broker_alive{false};
 #if defined(_WIN32) || defined(__linux__)
 static_assert(std::atomic<unsigned>::is_always_lock_free);
 std::atomic<unsigned> pending{};
@@ -69,7 +70,7 @@ constexpr auto stopping = bit(7);
 constexpr auto crt_term = bit(6);
 HANDLE wake_event{};
 void post(unsigned mask) noexcept {
-    pending.fetch_or(mask, std::memory_order_relaxed);
+    pending.fetch_or(mask, std::memory_order_release);
     SetEvent(wake_event);
 }
 BOOL WINAPI console_signal(DWORD kind) {
@@ -81,10 +82,11 @@ BOOL WINAPI console_signal(DWORD kind) {
         default: return FALSE;
     }
     // Upper bits describe the installed interest for the shared console handler.
-    auto state = pending.load(std::memory_order_relaxed);
+    auto state = pending.load(std::memory_order_acquire);
     do {
         if (!(state & (mask << 8))) return FALSE;
-    } while (!pending.compare_exchange_weak(state, state | mask, std::memory_order_relaxed));
+    } while (!pending.compare_exchange_weak(state, state | mask,
+                                            std::memory_order_acq_rel, std::memory_order_acquire));
     SetEvent(wake_event);
     return TRUE;
 }
@@ -93,7 +95,7 @@ void crt_signal(int) { post(bit(3) | crt_term); }
 int wake_pipe[2]{-1,-1};
 void post(unsigned mask) noexcept {
     const auto saved = errno;
-    pending.fetch_or(mask, std::memory_order_relaxed);
+    pending.fetch_or(mask, std::memory_order_release);
     const unsigned char byte = 1;
     while (write(wake_pipe[1], &byte, 1) < 0 && errno == EINTR) {}
     errno = saved;
@@ -120,7 +122,10 @@ public:
     std::array<struct sigaction,names.size()> previous{};
 #endif
 
+    Broker() noexcept { broker_alive.store(true, std::memory_order_release); }
+
     ~Broker() {
+        broker_alive.store(false, std::memory_order_release);
 #if defined(_WIN32) || defined(__linux__)
         if (!dispatcher.joinable()) return;
         post(stopping);
@@ -186,7 +191,7 @@ public:
                 return {error,std::generic_category()};
             }
         }
-        pending.fetch_or(bit(id) << 8, std::memory_order_relaxed);
+        pending.fetch_or(bit(id) << 8, std::memory_order_release);
 #elif defined(__linux__)
         struct sigaction action{};
         action.sa_handler = posix_signal;
@@ -201,7 +206,7 @@ public:
     std::error_code uninstall(unsigned id) noexcept {
 #ifdef _WIN32
         pending.fetch_and(~((bit(id) << 8) | bit(id) | (id == 3 ? crt_term : 0)),
-                          std::memory_order_relaxed);
+                          std::memory_order_acq_rel);
         std::error_code error;
         if (id == 3 && std::signal(SIGTERM, previous_term) == SIG_ERR)
             error = {errno,std::generic_category()};
@@ -213,7 +218,7 @@ public:
 #elif defined(__linux__)
         if (sigaction(numbers[id], &previous[id], nullptr) < 0)
             return {errno,std::generic_category()};
-        pending.fetch_and(~bit(id),std::memory_order_relaxed);
+        pending.fetch_and(~bit(id),std::memory_order_acq_rel);
 #endif
         return {};
     }
@@ -256,7 +261,7 @@ private:
             bool delivered;
             {
                 std::lock_guard lock(mutex);
-                const auto mask = pending.fetch_and(~255u,std::memory_order_relaxed);
+                const auto mask = pending.fetch_and(~255u,std::memory_order_acq_rel);
                 if (mask & stopping) return;
 #ifdef _WIN32
                 // CRT handlers are one-shot. Re-arm only while subscribed.
@@ -279,7 +284,10 @@ Broker& broker() {
 
 struct SignalSubscriptionData {
     std::shared_ptr<Subscription> state = std::make_shared<Subscription>();
-    ~SignalSubscriptionData() { if (state->mask) broker().detach(*state); }
+    ~SignalSubscriptionData() {
+        if (state->mask && broker_alive.load(std::memory_order_acquire))
+            broker().detach(*state);
+    }
 };
 
 namespace {
@@ -305,6 +313,38 @@ bool canceled(RuntimeContext* context) {
 }
 }
 
+bool try_signal_wait_fast(const StandardFunction& f,const std::vector<Value>& args,
+                          const SourceSpan& span,RuntimeContext* context,Value& out) {
+    if (args.size() != f.parameters.size()) runtime_error(span,"standard function argument count mismatch","E4003");
+    const auto* handle = cget_if<SignalSubscriptionValue>(&args[0].data);
+    if (!handle || !handle->data) runtime_error(span,"expected std.signal.Subscription","E4003");
+    const auto timeout = f.name == "try_recv" ? 0 : as_int(args[1],span);
+    if (timeout > 86400000) {
+        out = failure("invalid_argument","timeout_ms exceeds 86400000","string?",f.name);
+        return true;
+    }
+    auto& service = broker();
+    auto& sub = *handle->data->state;
+    std::lock_guard lock(service.mutex);
+    if (sub.closed) {
+        out = failure("closed","subscription is closed","string?",f.name);
+        return true;
+    }
+    if (canceled(context)) {
+        out = failure("canceled","signal wait canceled","string?",f.name);
+        return true;
+    }
+    if (sub.size) {
+        out = success(Value(std::string(names[sub.pop()])),"string?");
+        return true;
+    }
+    if (timeout == 0) {
+        out = success({},"string?");
+        return true;
+    }
+    return false;
+}
+
 Routine<Value> signal_wait(const StandardFunction& f,const std::vector<Value>& args,
                            const SourceSpan& span,RuntimeContext* context) {
     if (args.size() != f.parameters.size()) runtime_error(span,"standard function argument count mismatch","E4003");
@@ -327,11 +367,12 @@ Routine<Value> signal_wait(const StandardFunction& f,const std::vector<Value>& a
             entered = true;
             if (canceled(context))
                 co_return failure("canceled","signal wait canceled","string?",f.name);
-            if (sub.closed) co_return success({},"string?");
             if (sub.size) co_return success(Value(std::string(names[sub.pop()])),"string?");
-            if (Clock::now() >= deadline) co_return success({},"string?");
+            if (sub.closed) co_return success({},"string?");
+            if (timeout >= 0 && Clock::now() >= deadline) co_return success({},"string?");
             if (!context) {
-                service.changed.wait_until(lock, deadline, ready_locked);
+                if (timeout < 0) service.changed.wait(lock, ready_locked);
+                else service.changed.wait_until(lock, deadline, ready_locked);
                 continue;
             }
         }

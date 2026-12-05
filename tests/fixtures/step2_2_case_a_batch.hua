@@ -1,0 +1,109 @@
+# 2.2a/2.2b 用例 A：有限输入保序批处理（0 / 1 / 257 / 4097 项 + 分区并发 vs 串行参照 + 4097 组回收）
+import std.conc as conc
+import std.list as list
+import std.test as test
+import std.time as time
+
+fn item_checksum(idx int) int {
+    # 确定性计算，模拟首项略慢与常规项
+    var acc = (idx + 1) * 31
+    var rounds = 3
+    if idx == 0 {
+        rounds = 24
+    }
+    for r in 0..rounds {
+        acc = (acc * 17 + idx + r) % 1000003
+    }
+    return acc
+}
+
+fn run_serial(total int) []int {
+    var out = list.from_slice([0])
+    list.clear(out)
+    for i in 0..total {
+        unwrap(list.append(out, item_checksum(i)))
+    }
+    return list.snapshot(out)
+}
+
+fn run_partition(start int, end int) []int {
+    var out = list.from_slice([0])
+    list.clear(out)
+    for i in start..end {
+        unwrap(list.append(out, item_checksum(i)))
+    }
+    return list.snapshot(out)
+}
+
+fn run_parallel_partitioned(total int, workers int) []int {
+    let ranges = unwrap(conc.partition_ranges(total, workers))
+    if len(ranges) == 0 {
+        return []
+    }
+    var parts = list.from_slice([[0]])
+    list.clear(parts)
+    taskgroup {
+        var handles = list.from_slice([spawn run_partition(0, 0)])
+        list.clear(handles)
+        for r in ranges {
+            unwrap(list.append(handles, spawn run_partition(r.start, r.end)))
+        }
+        let h_slice = list.snapshot(handles)
+        for h in h_slice {
+            unwrap(list.append(parts, await h))
+        }
+    }
+    return conc.merge_ordered_ints(list.snapshot(parts))
+}
+
+fn verify_scale(total int, workers int) {
+    let expected = run_serial(total)
+    let actual = run_parallel_partitioned(total, workers)
+    test.equal(len(actual), total)
+    for i in 0..total {
+        test.equal(actual[i], expected[i])
+    }
+}
+
+fn identity_task(x int) int {
+    return x * 2
+}
+
+fn main() {
+    # 1. 验证 0 / 1 / 257 / 4097 项在 1 与 4 分区下与串行参照逐项一致
+    verify_scale(0, 4)
+    verify_scale(1, 4)
+    verify_scale(257, 1)
+    verify_scale(257, 4)
+
+    let t0 = time.monotonic_ns()
+    let s4097 = run_serial(4097)
+    let serial_ns = time.since_ns(t0)
+
+    let t1 = time.monotonic_ns()
+    let p4097 = run_parallel_partitioned(4097, 4)
+    let par_ns = time.since_ns(t1)
+
+    test.equal(len(p4097), 4097)
+    for i in 0..4097 {
+        test.equal(p4097[i], s4097[i])
+    }
+
+    # 2. 验证 2.2a 结构化 taskgroup 退出回收：跨 4097 次分批 taskgroup 创建 >4096 任务不再触限 E4099
+    let windows = unwrap(conc.window_ranges(4097, 16))
+    var total_sum = 0
+    for w in windows {
+        taskgroup {
+            var hs = list.from_slice([spawn identity_task(0)])
+            list.clear(hs)
+            for i in w.start..w.end {
+                unwrap(list.append(hs, spawn identity_task(i)))
+            }
+            for h in list.snapshot(hs) {
+                total_sum += await h
+            }
+        }
+    }
+    test.equal(total_sum, 4096 * 4097)
+    print("CASE_A_OK", "serial_us=", serial_ns // 1000, "par4_us=", par_ns // 1000, "reclaimed_tasks=4097")
+}

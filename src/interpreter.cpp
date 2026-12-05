@@ -70,9 +70,15 @@ Routine<void> Interpreter::block(const Node& n,bool scope){
     co_return;
 }
 Callable Interpreter::closure(const Node& function){
+    std::unordered_set<std::string_view> used;
+    std::function<void(const Node&)> collect_names=[&](const Node& node){
+        if(node.kind==NodeKind::Name)used.insert(node.text);
+        for(const auto& child:node.children)collect_names(*child);
+    };
+    collect_names(function);
     auto captured=managed<Environment>();captured->parent=&global_;
     for(auto env=environment_;env&&env!=&global_;env=env->parent)for(const auto& [name,binding]:env->bindings)
-        if(!captured->bindings.contains(name))captured->bindings.emplace(name,Binding{read_only(copy_value(binding.value)),binding.type,false});
+        if(used.contains(name)&&!captured->bindings.contains(name))captured->bindings.emplace(name,Binding{read_only(copy_value(binding.value)),binding.type,false});
     Callable out{&function,"",{},captured};std::weak_ptr<Environment> weak=captured;
     out.set_resource_guard([weak](unsigned d){if(auto env=weak.lock())for(const auto& [_,b]:env->bindings)if(contains_file(b.value,d+1))return true;return false;});
     return out;
@@ -177,6 +183,14 @@ Routine<Value> Interpreter::evaluate(const Node& n) {
     case N::Integer:case N::Float:case N::String:case N::Boolean:case N::Nil:co_return literal(n);
     case N::Name:{auto& b=environment_->lookup(n.text,n.span);if(auto p=cget_if<PlainRecord>(&b.value.data);p&&p->writable)materialize_record(b.value);co_return b.value;}
     case N::Pack:{std::vector<Value> values;std::vector<bool> contextual;for(const auto& c:n.children){values.push_back((co_await evaluate(*c)));contextual.push_back(contextual_literal(*c));}for(auto& value:values)value=copy_value(std::move(value));co_return make_multi(std::move(values),std::move(contextual));}
+    case N::ListLiteral:{
+        auto elem_type=type_name(*n.children[0]->children[0]);
+        auto storage=managed<std::vector<Value>>();
+        storage->reserve(n.children.size()-1);
+        for(std::size_t i=1;i<n.children.size();++i)storage->push_back(copy_value((co_await evaluate(*n.children[i]))));
+        auto slice=Value(SliceValue{storage,0,storage->size(),true,elem_type});
+        co_return invoke_builtin("$std$list$from_slice",{std::move(slice)},n.span,output_,{false},type_name(*n.children[0]),context_);
+    }
     case N::MapLiteral:{auto value=make_map(type_name(*n.children[0]),n.span);auto& map=hua::get<MapValue>(value.data);for(std::size_t i=1;i<n.children.size();++i){auto key=(co_await evaluate(*n.children[i]->children[0]));auto item=(co_await evaluate(*n.children[i]->children[1]));map_put(map,key,std::move(item),n.children[i]->span,contextual_literal(*n.children[i]->children[1]));}co_return value;}
     case N::Propagate:{auto value=(co_await evaluate(*n.children[0]));auto r=cget_if<ResultValue>(&value.data);if(!r)runtime_error(n.span,"expected Result","E4003");if(!r->ok)throw Returned{propagated_error(value,n.span),false};co_return result_payload(value,true,n.span);}
     case N::Unary: {

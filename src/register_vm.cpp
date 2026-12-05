@@ -2592,7 +2592,7 @@ void VirtualMachine::register_value_op(const RegisterCode& c,std::size_t at,Regi
                 if(op.text!="=")value=binary_value(std::string_view(op.text).substr(0,op.text.size()-1),location_read(where,s),value,s,op.flag);
                 value=enforce_type(std::move(value),where.type,s,op.flag||op.text!="=");location_write(where,value,s);
                 v[i.a]=std::move(value);break;}
-            case R::VMakeArray:{auto storage=managed<std::vector<Value>>();v[i.a]=Value(SliceValue{storage,0,0,true,""});break;}
+            case R::VMakeArray:{const auto& op=*c.origin[at];std::string elem=op.type.starts_with("[]")?op.type.substr(2):"";auto storage=managed<std::vector<Value>>();v[i.a]=Value(SliceValue{storage,0,0,true,std::move(elem)});break;}
             case R::VAppend:{
                 const auto& op=*c.origin[at];const auto& s=op.span;
                 Value item=take(i,fb,i.x,i.b);popped(item,s);item=copy_value(std::move(item));

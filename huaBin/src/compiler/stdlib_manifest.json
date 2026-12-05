@@ -190,6 +190,12 @@
       "repo_path": "std/ini.hua",
       "sdk_path": "src/std/ini.hua",
       "since": 37
+    },
+    {
+      "module": "std.conc",
+      "repo_path": "std/conc.hua",
+      "sdk_path": "src/std/conc.hua",
+      "since": 38
     }
   ],
   "modules": [

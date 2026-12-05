@@ -734,8 +734,17 @@ fn visit(g mut Graph, filename string, site ast.Node, parent string, sdk_id stri
         else if first_line == "HUA_NATIVE 2" { abi_ver = 2 }
         else { return err(error(id,site,"E7002","native manifest requires HUA_NATIVE 1 or HUA_NATIVE 2 header")) }
         parse_source = "#" + rules_cut_local(parse_source,1,strings.len_bytes(parse_source))
-        let dll_path = rules_cut_local(normalized,0,strings.len_bytes(normalized)-5) + ".dll"
-        let dll_info = fs.stat(dll_path)
+        let base_path = rules_cut_local(normalized,0,strings.len_bytes(normalized)-5)
+        var dll_path = base_path + ".dll"
+        var dll_info = fs.stat(dll_path)
+        if is_err(dll_info) {
+            let so_path = base_path + ".so"
+            let so_info = fs.stat(so_path)
+            if is_ok(so_info) {
+                dll_path = so_path
+                dll_info = so_info
+            }
+        }
         if is_err(dll_info) {
             list.append(g.build_inputs,BuildInput{path:dll_path,kind:"unavailable",content:unwrap_err(dll_info)})?
             return err(error(parent,site,"E7001","native manifest binary is missing"))
@@ -796,13 +805,14 @@ fn visit(g mut Graph, filename string, site ast.Node, parent string, sdk_id stri
         if sdk_id != "" && !(strings.starts_with(name,"std.") || name == "std") {
             return err(error(id,n,"E5001","SDK source modules can only import standard modules"))
         }
-        if name == "std.alg_integer" || name == "std.sse" || name == "std.csv" || name == "std.cli" || name == "std.toml" || name == "std.ini" {
+        if name == "std.alg_integer" || name == "std.sse" || name == "std.csv" || name == "std.cli" || name == "std.toml" || name == "std.ini" || name == "std.conc" {
             var rel = "src/std/alg_integer.hua"
             if name == "std.sse" { rel = "src/std/sse.hua" }
             else if name == "std.csv" { rel = "src/std/csv.hua" }
             else if name == "std.cli" { rel = "src/std/cli.hua" }
             else if name == "std.toml" { rel = "src/std/toml.hua" }
             else if name == "std.ini" { rel = "src/std/ini.hua" }
+            else if name == "std.conc" { rel = "src/std/conc.hua" }
             let sdk_key = "@sdk/" + rel
             let loaded = unit_index(g,sdk_key)
             var source = ""

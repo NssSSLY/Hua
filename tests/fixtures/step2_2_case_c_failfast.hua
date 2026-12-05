@@ -1,0 +1,64 @@
+# 2.2a 用例 C：taskgroup 失败传播（fail-fast）、普通 Result.Err 隔离与 defer 清理验证
+import std.fs as fs
+import std.task as task
+import std.test as test
+import std.time as time
+
+fn mark_cleanup() {
+    print("CLEANUP_EXECUTED")
+}
+
+fn slow_waiter(ready_path string, wait_ms int) int {
+    defer mark_cleanup()
+    unwrap(fs.write_text(ready_path, "ready"))
+    task.sleep(wait_ms)
+    return 1
+}
+
+fn failing_sibling(ready_path string) int {
+    for i in 0..500 {
+        if is_ok(fs.read_text(ready_path)) {
+            break
+        }
+        task.sleep(1)
+    }
+    # 触发已知运行时错误 E4004（除零）
+    let zero = 0
+    return 1 // zero
+}
+
+fn business_err_sibling() Result<int, string> {
+    return err("expected business failure")
+}
+
+fn fast_ok_sibling() int {
+    task.sleep(10)
+    return 42
+}
+
+fn main() {
+    # 1. 普通 Result.Err 是普通值，不触发 fail-fast 取消
+    var ok_val = 0
+    var err_msg = ""
+    taskgroup {
+        let a = spawn fast_ok_sibling()
+        let b = spawn business_err_sibling()
+        ok_val = await a
+        err_msg = unwrap_err(await b)
+    }
+    test.equal(ok_val, 42)
+    test.equal(err_msg, "expected business failure")
+
+    # 2. 真实运行时错误：前序等待任务期限 2000ms，第二个任务立即失败
+    #    验证 fail-fast 在远小于 2000ms 内取消前序任务、完成 defer 清理并上报 E4004
+    let ready_file = unwrap(fs.temp_file(".", "hua-c-ready-"))
+    unwrap(fs.remove(ready_file))
+    defer fs.remove(ready_file)
+
+    let t0 = time.monotonic_ns()
+    taskgroup {
+        let slow = spawn slow_waiter(ready_file, 2000)
+        let boom = spawn failing_sibling(ready_file)
+    }
+    print("UNREACHABLE", time.since_ns(t0))
+}

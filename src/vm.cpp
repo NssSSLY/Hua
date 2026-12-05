@@ -670,7 +670,7 @@ Routine<void> VirtualMachine::call(const Callable& callable,const std::vector<Va
     if(callable.builtin=="task_start"){if(args.empty()||!holds<Callable>(args[0].data))runtime_error(site.span,"spawn requires a Hua function","E4104");auto nested=site;if(!nested.contextual.empty())nested.contextual.erase(nested.contextual.begin());stack_.emplace_back(co_await launch(cget<Callable>(args[0].data),std::vector<Value>(args.begin()+1,args.end()),nested));co_return;}
     if(callable.builtin=="parallel_map"){stack_.emplace_back(co_await parallel(args,site));co_return;}
     if(!callable.builtin.empty()){if(const auto& info=builtin_info(callable.builtin);info.standard&&info.standard->callback){Callbacks host(*this,site.span);stack_.emplace_back(co_await invoke_callback_standard(*info.standard,args,site.span,host,context_));co_return;}}
-    if(!callable.builtin.empty()){HUA_PROFILE_COUNT(builtin_calls);HUA_PROFILE_BUILTIN(callable.builtin);stack_.emplace_back(co_await invoke_resumable(callable.builtin,args,site.span,output_,site.contextual,site.type,context_));co_return;}
+    if(!callable.builtin.empty()){HUA_PROFILE_COUNT(builtin_calls);HUA_PROFILE_BUILTIN(callable.builtin);Value fast;if(try_invoke_resumable_fast(callable.builtin,args,site.span,output_,site.contextual,site.type,context_,fast)){stack_.emplace_back(std::move(fast));co_return;}stack_.emplace_back(co_await invoke_resumable(callable.builtin,args,site.span,output_,site.contextual,site.type,context_));co_return;}
     enter_function(callable,args,site);
     co_return;
 }
@@ -806,7 +806,7 @@ Routine<void> VirtualMachine::dispatch(std::size_t stop_depth) {
         ++pending_metric_steps_;if(++steps_>context_->execution_limits.steps){flush_metrics();runtime_error(s,"execution step limit exceeded ("+std::to_string(context_->execution_limits.steps)+")","E4099");}
         try{
         switch(op.op) {
-        case Op::Closure:{auto fn=model_.functions.find(op.text);if(fn==model_.functions.end())invalid(s);auto captured=managed<Environment>();captured->parent=global_;for(auto env=f.environment;env&&env!=global_;env=env->parent)env->each([&](const auto& name,const auto& binding){if(!captured->bindings.contains(name))captured->bindings.emplace(name,Binding{read_only(copy_value(binding.value)),binding.type,false});});Callable callable{fn->second,"",{},captured};std::weak_ptr<Environment> weak=captured;callable.set_resource_guard([weak](unsigned d){if(auto env=weak.lock())for(const auto& [_,b]:env->bindings)if(contains_file(b.value,d+1))return true;return false;});stack_.emplace_back(Value(std::move(callable)));break;}
+        case Op::Closure:{auto fn=model_.functions.find(op.text);if(fn==model_.functions.end())invalid(s);std::unordered_set<std::string> used;std::unordered_set<const Node*> visited;std::function<void(const Node*)> collect_reads=[&](const Node* target){if(!target||!visited.insert(target).second)return;auto bc=bytecode_->functions.find(target);if(bc==bytecode_->functions.end())return;for(const auto& ins:bc->second.instructions){if(ins.op==Op::Load)used.insert(ins.text);else if(ins.op==Op::Closure){if(auto nested=model_.functions.find(ins.text);nested!=model_.functions.end())collect_reads(nested->second);}}};collect_reads(fn->second);auto captured=managed<Environment>();captured->parent=global_;for(auto env=f.environment;env&&env!=global_;env=env->parent)env->each([&](const auto& name,const auto& binding){if(used.contains(name)&&!captured->bindings.contains(name))captured->bindings.emplace(name,Binding{read_only(copy_value(binding.value)),binding.type,false});});Callable callable{fn->second,"",{},captured};std::weak_ptr<Environment> weak=captured;callable.set_resource_guard([weak](unsigned d){if(auto env=weak.lock())for(const auto& [_,b]:env->bindings)if(contains_file(b.value,d+1))return true;return false;});stack_.emplace_back(Value(std::move(callable)));break;}
         case Op::Defer:{auto args=arguments(op.argument,s);auto value=pop(s);auto fn=cget_if<Callable>(&value.data);if(!fn)runtime_error(s,"defer requires a callable","E4003");for(auto& arg:args)arg=copy_value(arg);f.environment->deferred.push_back({*fn,std::move(args),op});break;}
         case Op::ExternalInit:if(context_&&context_->in_task)runtime_error(s,"Native/WASM initialization cannot run in tasks","E4104");model_.external->initialize(op.text,s);break;
         case Op::Constant:HUA_PROFILE_KIND(constant_kinds,op.constant);
@@ -950,7 +950,9 @@ Routine<void> VirtualMachine::dispatch(std::size_t stop_depth) {
             if(stack_.empty() || !hua::holds_alternative<Value>(stack_.back()))invalid(s);
             if(!holds<SliceValue>(hua::get<Value>(stack_.back()).data))runtime_error(s,"index/slice requires a slice or array","E4003");break;
         case Op::MakeArray: {
-            auto storage=managed<std::vector<Value>>();stack_.emplace_back(Value(SliceValue{storage,0,0,true,""}));break;
+            auto storage=managed<std::vector<Value>>();
+            std::string elem=op.type.starts_with("[]")?op.type.substr(2):"";
+            stack_.emplace_back(Value(SliceValue{storage,0,0,true,std::move(elem)}));break;
         }
         case Op::ArrayAppend: {
             auto item=copy_value(pop(s));
@@ -1030,8 +1032,15 @@ Routine<void> VirtualMachine::dispatch(std::size_t stop_depth) {
             const auto& info=*route.info;
             // L0-1 callback functions: run here with the resolved route (no call() frame or lookup).
             if(info.standard&&info.standard->callback){Callbacks host(*this,s,&access(f).function,&op.span);stack_.emplace_back(co_await invoke_callback_standard(*info.standard,std::move(args),s,host,context_));poll_countdown_=1;break;}
-            if(info.core!=CoreBuiltin::task_start&&info.core!=CoreBuiltin::parallel_map&&!builtin_may_suspend(info,context_)){
-                HUA_PROFILE_COUNT(builtin_calls);stack_.emplace_back(invoke_builtin(info,p->builtin,args,s,output_,op.contextual,op.type,context_));break;}
+            if(info.core!=CoreBuiltin::task_start&&info.core!=CoreBuiltin::parallel_map){
+                if(!builtin_may_suspend(info,context_)){
+                    HUA_PROFILE_COUNT(builtin_calls);stack_.emplace_back(invoke_builtin(info,p->builtin,args,s,output_,op.contextual,op.type,context_));break;
+                }
+                Value fast;
+                if(try_invoke_resumable_fast(p->builtin,args,s,output_,op.contextual,op.type,context_,fast)){
+                    HUA_PROFILE_COUNT(builtin_calls);stack_.emplace_back(std::move(fast));break;
+                }
+            }
             (co_await call(*p,args,op));poll_countdown_=1;break;
         }
         case Op::Return:{auto value=pop(s);if(!has_pending_defers(f)){complete_return(copy_value(std::move(value)),op,false);break;}co_await finish_return(std::move(value),op);poll_countdown_=1;break;}
