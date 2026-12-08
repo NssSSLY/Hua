@@ -1,48 +1,221 @@
-# Official optional CPython bridge package (4-path compatible: VM, Host/Selfhost HUAB, --release).
+#**
+Official CPython Native ABI v2.1 Bridge Package (`packages/python`).
+- Dynamic runtime `libpython` discovery (system Python 3.9+ & `.venv` / `VIRTUAL_ENV` auto-detection)
+- Generational type-safe `py.Object` handles with automatic GIL-guarded `Py_DecRef`
+- Zero-JSON scalar/slice/dict passing, keyword arguments (`**kwargs`), and Buffer Protocol zero-copy `Bytes`
+- Structured `std.error.Value` (`domain = "python"`, `code = <PythonExceptionClass>`)
+**#
+
 import python_native as native
+import std.error as error
 import std.json as json
+import std.list as list
 
-fn response(raw string) Result<Json, string> {
-    let message = json.decode(raw)?
-    let success = json.as_bool(json.get(message, "ok")?)?
-    if !success { return err(json.as_string(json.get(message, "error")?)?) }
-    return json.get(message, "value")
+pub struct Object {
+    raw NativeHandle
 }
 
-fn exchange(request string) Result<Json, string> { return response(native.request(request)) }
-fn number(request string) Result<int, string> { return json.as_int(exchange(request)?) }
-fn boolean(request string) Result<bool, string> { return json.as_bool(exchange(request)?) }
-fn text(request string) Result<string, string> { return json.as_string(exchange(request)?) }
+## 自动发现并初始化 Python 运行时（传 "" 自动探测 .venv / VIRTUAL_ENV / 系统 Python；也可传 .venv 目录或 python3XX.dll/.so 路径）
+pub fn init(target string) Result<string, error.Value> {
+    return native.init(target)
+}
 
-pub fn init(home string) Result<bool, string> { return json.as_bool(response(native.initialize(home))?) }
-pub fn version() Result<string, string> { return text("{\"op\":\"version\"}") }
-pub fn add_path(path string) Result<bool, string> {
-    return boolean("{\"op\":\"add_path\",\"path\":" + json.encode(path)? + "}")
+pub fn init_auto() Result<string, error.Value> {
+    return native.init("")
 }
-pub fn import_module(name string) Result<int, string> {
-    return number("{\"op\":\"import\",\"name\":" + json.encode(name)? + "}")
+
+pub fn version() Result<string, error.Value> {
+    return native.version()
 }
-pub fn getattr(object int, name string) Result<int, string> {
-    return number("{\"op\":\"getattr\",\"target\":" + str(object) + ",\"name\":" + json.encode(name)? + "}")
+
+pub fn shutdown() Result<void, error.Value> {
+    return ok()
 }
-pub fn from_json(value Json) Result<int, string> {
-    return number("{\"op\":\"from_json\",\"value\":" + json.encode(value)? + "}")
+
+pub fn add_path(path string) Result<void, error.Value> {
+    return native.add_path(path)
 }
-pub fn from_int(value int) Result<int, string> {
-    return number("{\"op\":\"from_json\",\"value\":" + str(value) + "}")
+
+pub fn import_module(name string) Result<Object, error.Value> {
+    let h = native.import_module(name)?
+    return ok(Object{raw: h})
 }
-pub fn from_string(value string) Result<int, string> {
-    return number("{\"op\":\"from_json\",\"value\":" + json.encode(value)? + "}")
+
+pub fn release(obj Object) Result<void, error.Value> {
+    return native.release(obj.raw)
 }
-pub fn call_kw(function int, args []int, kwargs map[string]int) Result<int, string> {
-    return number("{\"op\":\"call\",\"target\":" + str(function) + ",\"args\":" + json.encode(args)? + ",\"kwargs\":" + json.encode(kwargs)? + "}")
+
+pub fn Object.close() Result<void, error.Value> {
+    return native.release(self.raw)
 }
-pub fn call(function int, args []int) Result<int, string> {
-    var empty = map[string]int{}
-    return call_kw(function, args, empty)
+
+pub fn Object.kind() Result<string, error.Value> {
+    return native.kind_of(self.raw)
 }
-pub fn to_json(object int) Result<Json, string> { return exchange("{\"op\":\"to_json\",\"target\":" + str(object) + "}") }
-pub fn to_string(object int) Result<string, string> { return text("{\"op\":\"to_string\",\"target\":" + str(object) + "}") }
-pub fn release(object int) Result<bool, string> { return boolean("{\"op\":\"release\",\"target\":" + str(object) + "}") }
-pub fn active_handles() Result<int, string> { return number("{\"op\":\"count\"}") }
-pub fn shutdown() Result<bool, string> { return boolean("{\"op\":\"shutdown\"}") }
+
+pub fn none() Result<Object, error.Value> {
+    return ok(Object{raw: native.from_none()?})
+}
+
+pub fn from_bool(v bool) Result<Object, error.Value> {
+    return ok(Object{raw: native.from_bool(v)?})
+}
+
+pub fn from_int(v int) Result<Object, error.Value> {
+    return ok(Object{raw: native.from_int(v)?})
+}
+
+pub fn from_float(v float) Result<Object, error.Value> {
+    return ok(Object{raw: native.from_float(v)?})
+}
+
+pub fn from_string(v string) Result<Object, error.Value> {
+    return ok(Object{raw: native.from_string(v)?})
+}
+
+pub fn from_bytes(v Bytes) Result<Object, error.Value> {
+    return ok(Object{raw: native.from_bytes(v)?})
+}
+
+pub fn from_ints(v []int) Result<Object, error.Value> {
+    return ok(Object{raw: native.from_ints(v)?})
+}
+
+pub fn from_floats(v []float) Result<Object, error.Value> {
+    return ok(Object{raw: native.from_floats(v)?})
+}
+
+pub fn from_strings(v []string) Result<Object, error.Value> {
+    return ok(Object{raw: native.from_strings(v)?})
+}
+
+pub fn from_list(items []Object) Result<Object, error.Value> {
+    var raw_items = List<NativeHandle>{}
+    for item in items {
+        unwrap(std_append_handle(raw_items, item.raw))
+    }
+    return ok(Object{raw: native.from_list(raw_slice(raw_items))?})
+}
+
+pub fn from_dict(entries map[string]Object) Result<Object, error.Value> {
+    var raw_map = map[string]NativeHandle{}
+    for k, v in entries {
+        raw_map[k] = v.raw
+    }
+    return ok(Object{raw: native.from_dict(raw_map)?})
+}
+
+pub fn from_json(value Json) Result<Object, error.Value> {
+    let raw = json.encode(value)
+    if is_err(raw) {
+        return err(unwrap(error.make("python", "JsonEncodeError", unwrap_err(raw))))
+    }
+    return ok(Object{raw: native.from_json_str(unwrap(raw))?})
+}
+
+pub fn Object.is_none() Result<bool, error.Value> { return native.is_none(self.raw) }
+pub fn Object.to_bool() Result<bool, error.Value> { return native.to_bool(self.raw) }
+pub fn Object.to_int() Result<int, error.Value> { return native.to_int(self.raw) }
+pub fn Object.to_float() Result<float, error.Value> { return native.to_float(self.raw) }
+pub fn Object.to_string() Result<string, error.Value> { return native.to_string(self.raw) }
+pub fn Object.to_bytes() Result<Bytes, error.Value> { return native.to_bytes(self.raw) }
+pub fn Object.to_ints() Result<[]int, error.Value> { return native.to_ints(self.raw) }
+pub fn Object.to_floats() Result<[]float, error.Value> { return native.to_floats(self.raw) }
+pub fn Object.to_strings() Result<[]string, error.Value> { return native.to_strings(self.raw) }
+
+pub fn Object.to_json() Result<Json, error.Value> {
+    let raw = native.to_json_str(self.raw)?
+    let parsed = json.decode(raw)
+    if is_err(parsed) {
+        return err(unwrap(error.make("python", "JsonDecodeError", unwrap_err(parsed))))
+    }
+    return ok(unwrap(parsed))
+}
+
+pub fn to_json(obj Object) Result<Json, error.Value> {
+    return obj.to_json()
+}
+
+pub fn getattr(obj Object, name string) Result<Object, error.Value> {
+    return ok(Object{raw: native.getattr(obj.raw, name)?})
+}
+
+pub fn setattr(obj Object, name string, val Object) Result<void, error.Value> {
+    return native.setattr(obj.raw, name, val.raw)
+}
+
+pub fn hasattr(obj Object, name string) Result<bool, error.Value> {
+    return native.hasattr(obj.raw, name)
+}
+
+pub fn Object.attr(name string) Result<Object, error.Value> {
+    return ok(Object{raw: native.getattr(self.raw, name)?})
+}
+
+pub fn Object.set_attr(name string, val Object) Result<void, error.Value> {
+    return native.setattr(self.raw, name, val.raw)
+}
+
+pub fn Object.has_attr(name string) Result<bool, error.Value> {
+    return native.hasattr(self.raw, name)
+}
+
+pub fn Object.get_item(key Object) Result<Object, error.Value> {
+    return ok(Object{raw: native.getitem(self.raw, key.raw)?})
+}
+
+pub fn Object.set_item(key Object, val Object) Result<void, error.Value> {
+    return native.setitem(self.raw, key.raw, val.raw)
+}
+
+pub fn Object.len() Result<int, error.Value> {
+    return native.length(self.raw)
+}
+
+fn std_append_handle(mut xs List<NativeHandle>, h NativeHandle) Result<int, string> {
+    return list.append(xs, h)
+}
+
+fn raw_slice(xs List<NativeHandle>) []NativeHandle {
+    return list.snapshot(xs)
+}
+
+fn unwrap_args(args []Object) []NativeHandle {
+    var out = List<NativeHandle>{}
+    for a in args {
+        unwrap(list.append(out, a.raw))
+    }
+    return list.snapshot(out)
+}
+
+fn unwrap_kwargs(kwargs map[string]Object) map[string]NativeHandle {
+    var out = map[string]NativeHandle{}
+    for k, v in kwargs {
+        out[k] = v.raw
+    }
+    return out
+}
+
+pub fn call(callable Object, args []Object) Result<Object, error.Value> {
+    return ok(Object{raw: native.call(callable.raw, unwrap_args(args))?})
+}
+
+pub fn call_kw(callable Object, args []Object, kwargs map[string]Object) Result<Object, error.Value> {
+    return ok(Object{raw: native.call_kw(callable.raw, unwrap_args(args), unwrap_kwargs(kwargs))?})
+}
+
+pub fn Object.call(args []Object) Result<Object, error.Value> {
+    return ok(Object{raw: native.call(self.raw, unwrap_args(args))?})
+}
+
+pub fn Object.call_kw(args []Object, kwargs map[string]Object) Result<Object, error.Value> {
+    return ok(Object{raw: native.call_kw(self.raw, unwrap_args(args), unwrap_kwargs(kwargs))?})
+}
+
+pub fn Object.call_method(method string, args []Object) Result<Object, error.Value> {
+    return ok(Object{raw: native.call_method(self.raw, method, unwrap_args(args))?})
+}
+
+pub fn Object.call_method_kw(method string, args []Object, kwargs map[string]Object) Result<Object, error.Value> {
+    return ok(Object{raw: native.call_method_kw(self.raw, method, unwrap_args(args), unwrap_kwargs(kwargs))?})
+}

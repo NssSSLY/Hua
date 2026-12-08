@@ -1,5 +1,10 @@
 # 待办与下一次选择
 
+2026-12-08：模块组 4（Native ABI v2.1、动态 `packages/python` v2、`hua pkg bind python/cpp/--refresh`）已在本机 Windows x64 完成并实测通过（未提交推送，严格隔离于 `iede` 电脑未推送的 2.3 与第 3 批改动）。下一步待 `iede` 电脑推送 2.3 + 3.1–3.4 后拉取合流，并按需推进：
+- Linux x86_64 实机复验（2.1–2.2 与第 4 模块组 `.so` / `libpython3.XX.so`）；
+- `HUA-D047` 第二片：任意 Hua 结构体按 C 内存布局（`@repr(C)` / 显式布局合同）直接互传；
+- `HUA-D002`：独占句柄跨 Task 移交（move）以支撑纯 Hua 多线程连接池。[4.x 验收](knowledge/bootstrap-performance/runs/2026-12-08-step4-pkg-bind.md)
+
 2.1 `std.signal` 已完成 Windows 五路径和 `huaBin` 同步。Linux 五路径脚本已补齐，待在可用 Linux 主机实跑并核对 SIGINT／SIGTERM／SIGHUP 与默认处理器恢复。[接续步骤](checkpoints/2026-12-05-step2-1-linux-validation.md)。[信号验收](knowledge/bootstrap-performance/runs/2026-12-04-step2-1-signal.md)
 
 2.2 重新规划。下一项是用 2.1 API 验证有限批处理、持续输入背压和子任务失败收尾，提交用例与能力缺口后选型。[路线与验收](../docs/标准库设计与实现路线.md#concurrency-replan)

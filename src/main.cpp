@@ -11,6 +11,7 @@
 #include "hua/dap.hpp"
 #include "hua/profiler.hpp"
 #include "hua/pkg_lock.hpp"
+#include "hua/pkg_bind.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
@@ -272,6 +273,10 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
     }
     if (args.size() == 2 && args[1] == "lsp") return hua::run_lsp();
     if (args.size() == 2 && args[1] == "debug") return hua::run_dap();
+    if (args.size() >= 3 && args[1] == "pkg" && args[2] == "bind") {
+        std::vector<std::string> bind_args(args.begin() + 3, args.end());
+        return hua::pkg_bind_command(bind_args, std::filesystem::path(std::u8string(args[0].begin(), args[0].end())), output, std::cerr);
+    }
     if (args.size() >= 3 && args.size() <= 4 && args[1] == "pkg") {
         const auto dir = args.size() == 4
             ? std::filesystem::path(std::u8string(args[3].begin(), args[3].end()))

@@ -1,4 +1,39 @@
-HUA_NATIVE 1
-# Optional embedded CPython bridge; Python starts only on initialize().
-pub fn initialize(home string) string {}
-pub fn request(message string) string {}
+HUA_NATIVE 2
+pub fn init(target string) Result<string, std.error.Value> {}
+pub fn version() Result<string, std.error.Value> {}
+pub fn add_path(path string) Result<void, std.error.Value> {}
+pub fn import_module(name string) Result<NativeHandle, std.error.Value> {}
+pub fn release(obj NativeHandle) Result<void, std.error.Value> {}
+pub fn kind_of(obj NativeHandle) Result<string, std.error.Value> {}
+pub fn from_none() Result<NativeHandle, std.error.Value> {}
+pub fn from_bool(v bool) Result<NativeHandle, std.error.Value> {}
+pub fn from_int(v int) Result<NativeHandle, std.error.Value> {}
+pub fn from_float(v float) Result<NativeHandle, std.error.Value> {}
+pub fn from_string(v string) Result<NativeHandle, std.error.Value> {}
+pub fn from_bytes(v Bytes) Result<NativeHandle, std.error.Value> {}
+pub fn from_ints(v []int) Result<NativeHandle, std.error.Value> {}
+pub fn from_floats(v []float) Result<NativeHandle, std.error.Value> {}
+pub fn from_strings(v []string) Result<NativeHandle, std.error.Value> {}
+pub fn from_list(v []NativeHandle) Result<NativeHandle, std.error.Value> {}
+pub fn from_dict(v map[string]NativeHandle) Result<NativeHandle, std.error.Value> {}
+pub fn from_json_str(raw string) Result<NativeHandle, std.error.Value> {}
+pub fn is_none(obj NativeHandle) Result<bool, std.error.Value> {}
+pub fn to_bool(obj NativeHandle) Result<bool, std.error.Value> {}
+pub fn to_int(obj NativeHandle) Result<int, std.error.Value> {}
+pub fn to_float(obj NativeHandle) Result<float, std.error.Value> {}
+pub fn to_string(obj NativeHandle) Result<string, std.error.Value> {}
+pub fn to_bytes(obj NativeHandle) Result<Bytes, std.error.Value> {}
+pub fn to_ints(obj NativeHandle) Result<[]int, std.error.Value> {}
+pub fn to_floats(obj NativeHandle) Result<[]float, std.error.Value> {}
+pub fn to_strings(obj NativeHandle) Result<[]string, std.error.Value> {}
+pub fn to_json_str(obj NativeHandle) Result<string, std.error.Value> {}
+pub fn getattr(obj NativeHandle, name string) Result<NativeHandle, std.error.Value> {}
+pub fn setattr(obj NativeHandle, name string, val NativeHandle) Result<void, std.error.Value> {}
+pub fn hasattr(obj NativeHandle, name string) Result<bool, std.error.Value> {}
+pub fn getitem(obj NativeHandle, key NativeHandle) Result<NativeHandle, std.error.Value> {}
+pub fn setitem(obj NativeHandle, key NativeHandle, val NativeHandle) Result<void, std.error.Value> {}
+pub fn length(obj NativeHandle) Result<int, std.error.Value> {}
+pub fn call(callable NativeHandle, args []NativeHandle) Result<NativeHandle, std.error.Value> {}
+pub fn call_kw(callable NativeHandle, args []NativeHandle, kwargs map[string]NativeHandle) Result<NativeHandle, std.error.Value> {}
+pub fn call_method(obj NativeHandle, method string, args []NativeHandle) Result<NativeHandle, std.error.Value> {}
+pub fn call_method_kw(obj NativeHandle, method string, args []NativeHandle, kwargs map[string]NativeHandle) Result<NativeHandle, std.error.Value> {}

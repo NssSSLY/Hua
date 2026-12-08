@@ -216,26 +216,28 @@ bool collect_packages(const std::filesystem::path& root_dir,
         return false;
     }
 
-    if (auto it = obj->find("dependencies"); it != obj->end() && it->second) {
-        if (const auto* deps_obj = std::get_if<JsonData::Object>(&it->second->data)) {
-            for (const auto& [dep_name, dep_val] : *deps_obj) {
-                std::string dep_path;
-                if (dep_val) {
-                    if (const auto* s = std::get_if<std::string>(&dep_val->data)) {
-                        dep_path = *s;
-                    } else if (const auto* dobj = std::get_if<JsonData::Object>(&dep_val->data)) {
-                        if (auto pit = dobj->find("path"); pit != dobj->end() && pit->second) {
-                            if (const auto* ps = std::get_if<std::string>(&pit->second->data)) dep_path = *ps;
+    for (const char* deps_key : {"deps", "dependencies"}) {
+        if (auto it = obj->find(deps_key); it != obj->end() && it->second) {
+            if (const auto* deps_obj = std::get_if<JsonData::Object>(&it->second->data)) {
+                for (const auto& [dep_name, dep_val] : *deps_obj) {
+                    std::string dep_path;
+                    if (dep_val) {
+                        if (const auto* s = std::get_if<std::string>(&dep_val->data)) {
+                            dep_path = *s;
+                        } else if (const auto* dobj = std::get_if<JsonData::Object>(&dep_val->data)) {
+                            if (auto pit = dobj->find("path"); pit != dobj->end() && pit->second) {
+                                if (const auto* ps = std::get_if<std::string>(&pit->second->data)) dep_path = *ps;
+                            }
                         }
                     }
+                    if (dep_path.empty()) {
+                        error_msg = "dependency `" + dep_name + "` in `" + name + "` has no local path";
+                        return false;
+                    }
+                    lp.deps[dep_name] = dep_path;
+                    const auto dep_dir = canon / std::filesystem::path(std::u8string(dep_path.begin(), dep_path.end()));
+                    if (!collect_packages(root_dir, dep_dir, out, visiting, error_msg)) return false;
                 }
-                if (dep_path.empty()) {
-                    error_msg = "dependency `" + dep_name + "` in `" + name + "` has no local path";
-                    return false;
-                }
-                lp.deps[dep_name] = dep_path;
-                const auto dep_dir = canon / std::filesystem::path(std::u8string(dep_path.begin(), dep_path.end()));
-                if (!collect_packages(root_dir, dep_dir, out, visiting, error_msg)) return false;
             }
         }
     }

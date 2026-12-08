@@ -1,5 +1,16 @@
 # 当前状态
 
+## 2026-12-08 · 模块组 4：外部库生态对接（Native ABI v2.1、`packages/python` v2 与 `hua pkg bind`）
+
+在不递增 `HUAB` 版本号、不触碰 `selfhost/stdlib_manifest.json`/`src/stdlib.cpp`/`src/parser.cpp`/`src/sema.cpp`（与另一台电脑 2.3 和 3.1–3.4 工作严格物理隔离）的前提下，完成第 4 模块组三切片并完成 Windows x64 端到端验证：
+- **Slice 1（Native ABI v2.1，`HUA-D047`）**：`hua_api_v2` 尾部追加 `bytes_uninit` 零二次拷贝写入、同构 `[]T` 切片与 `map[string]T` 字典（`HUA_API_HAS_V2_1`），旧 `HUA_NATIVE 2` 动态库免重编兼容。
+- **Slice 2（`packages/python` v2，`HUA-D020`）**：动态加载 `libpython`（零 `<Python.h>`/`.lib` 构建依赖）、`.venv`/`pyvenv.cfg` 自动发现、`Py_InitializeEx(0)` 信号隔离、代次化 `py.Object`、`**kwargs`、Buffer Protocol `Bytes` 与结构化异常映射。
+- **Slice 3（`hua pkg bind`，`HUA-D045`）**：落地 `hua pkg bind python <module>`（`inspect` + 类型注解自动反射）、`hua pkg bind cpp <header>`（随包 Clang AST 流式 O(1) 过滤解析 `namespace`/`enum`/函数/`class`/重载/C++ 异常并自动编译动态库）与 `hua pkg bind --refresh`，打通 `hua pkg lock/check`；`step4_pkg_bind` 与 6 项核心 CTest 全过，未提交推送。[验收记录](knowledge/bootstrap-performance/runs/2026-12-08-step4-pkg-bind.md) · [检查点](checkpoints/2026-12-08-step4-pkg-bind.md)
+
+## 2026-12-05 · 步骤 2.2 与三大短板修复（`main@1d35244` 已推送）
+
+已完成 2.1 三项并发边界修复、8 章入门教程 `examples/tutorial/`、步骤 2.2（`2.2a` fail-fast/`taskgroup` 组回收、`2.2b` 纯 Hua `std.conc`、`2.2c-1` `TryFastSync`）及语言人体工学三大短板（单源生成 SDK 模块表、`parallel` 自由变量捕获、泛型上限 `128→1024` + 调用点类型推断、`List<T>{}` 空字面量、`pub const`），并已推送至 `origin/main@1d35244`。[实施记录](knowledge/bootstrap-performance/runs/2026-12-05-step2-2-execution.md)
+
 ## 2026-12-05 · 2.2 整批撤回
 
 当前源码、运行时和 Windows SDK 已恢复至 2.1。新规划从应用用例验证开始。[路线](../docs/标准库设计与实现路线.md#concurrency-replan) · [撤回记录](checkpoints/2026-12-05-step2-2-withdrawal.md)

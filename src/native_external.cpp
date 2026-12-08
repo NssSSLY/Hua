@@ -160,15 +160,43 @@ std::uint32_t native_type_v1(const std::string& t, const SourceSpan& s) {
     if (t == "string") return HUA_STRING;
     fail(s, "native ABI v1 supports only nil/bool/int/float/string/void signatures");
 }
+std::string normalize_native_v2_type(std::string_view raw) {
+    while (!raw.empty() && raw.front() == ' ') raw.remove_prefix(1);
+    while (!raw.empty() && raw.back() == ' ') raw.remove_suffix(1);
+    if (raw.starts_with("map[string]")) {
+        auto val = normalize_native_v2_type(raw.substr(11));
+        return "map<string," + val + ">";
+    }
+    if (raw.starts_with("Result<") && raw.ends_with(">")) {
+        auto inner = raw.substr(7, raw.size() - 8);
+        auto comma = inner.rfind(',');
+        if (comma != std::string_view::npos) {
+            auto ok_t = normalize_native_v2_type(inner.substr(0, comma));
+            auto err_t = normalize_native_v2_type(inner.substr(comma + 1));
+            return "Result<" + ok_t + "," + err_t + ">";
+        }
+    }
+    return std::string(raw);
+}
 bool native_v2_base(const std::string& t) {
     return t == "nil" || t == "bool" || t == "int" || t == "float" || t == "string" ||
            t == "Bytes" || t == "NativeHandle";
+}
+bool native_v2_non_nil_base(const std::string& t) {
+    return t != "nil" && native_v2_base(t);
 }
 bool native_v2_value_type(const std::string& t) {
     if (native_v2_base(t)) return true;
     if (t.size() > 1 && t.ends_with('?')) {
         auto inner = t.substr(0, t.size() - 1);
-        return inner != "nil" && native_v2_base(inner);
+        return native_v2_non_nil_base(inner);
+    }
+    if (t.size() > 2 && t.starts_with("[]")) {
+        return native_v2_non_nil_base(t.substr(2));
+    }
+    auto map_args = type_arguments(t, "map");
+    if (map_args.size() == 2 && map_args[0] == "string" && native_v2_non_nil_base(map_args[1])) {
+        return true;
     }
     return false;
 }
@@ -301,6 +329,8 @@ hua_value n_error(hua_env e, const char* p) {
 std::uint32_t n_kind(hua_env e, hua_value h) {
     auto p = ctx(e).get(h);
     if (!p) return HUA_VOID;
+    if (cget_if<SliceValue>(&p->data)) return HUA_SLICE;
+    if (cget_if<MapValue>(&p->data)) return HUA_MAP;
     auto k = value_kind(*p);
     if (k <= 4) return static_cast<std::uint32_t>(k);
     if (k == 12) return HUA_BYTES;
@@ -388,6 +418,159 @@ int n_handle_close(hua_env e, hua_value handle, std::uint32_t expected_type_tag,
     if (st == HUA_HANDLE_INVALID) c.failure = "invalid, stale, or wrong-type NativeHandle on close";
     return st;
 }
+hua_value n_bytes_uninit(hua_env e, std::size_t n, std::uint8_t** out_writable) {
+    if (n > 64 * 1024 * 1024 || (!out_writable && n > 0)) {
+        ctx(e).failure = "invalid native bytes_uninit length/output pointer";
+        return nullptr;
+    }
+    auto data = std::make_shared<std::string>(n, '\0');
+    if (out_writable) {
+        *out_writable = n ? reinterpret_cast<std::uint8_t*>(data->data()) : nullptr;
+    }
+    return ctx(e).put(Value(BytesValue{std::move(data)}));
+}
+int n_slice_len(hua_env e, hua_value slice, std::size_t* out_len) {
+    auto* p = ctx(e).get(slice);
+    const auto* sv = p ? cget_if<SliceValue>(&p->data) : nullptr;
+    if (!sv || !out_len) {
+        ctx(e).failure = "native slice_len requires a Slice argument";
+        return 0;
+    }
+    *out_len = sv->length;
+    return 1;
+}
+int n_slice_get(hua_env e, hua_value slice, std::size_t index, hua_value* out_item) {
+    auto& c = ctx(e);
+    auto* p = c.get(slice);
+    const auto* sv = p ? cget_if<SliceValue>(&p->data) : nullptr;
+    if (!sv || !out_item || index >= sv->length) {
+        c.failure = "native slice_get invalid slice or index out of bounds";
+        return 0;
+    }
+    *out_item = c.put(sequence_copy_source(*sv, index));
+    return 1;
+}
+hua_value n_slice_new(hua_env e, const char* elem_type, const hua_value* items, std::size_t len) {
+    auto& c = ctx(e);
+    std::string et = elem_type ? normalize_native_v2_type(elem_type) : "";
+    if (!native_v2_non_nil_base(et) || len > 4 * 1024 * 1024 || (len > 0 && !items)) {
+        c.failure = "invalid native slice_new element type or length";
+        return nullptr;
+    }
+    auto storage = managed<std::vector<Value>>();
+    storage->reserve(len);
+    for (std::size_t i = 0; i < len; ++i) {
+        auto* item = c.get(items[i]);
+        if (!item) return nullptr;
+        try {
+            storage->push_back(enforce_type(*item, et, {}));
+        } catch (const Diagnostic& d) {
+            c.failure = d.what();
+            return nullptr;
+        }
+    }
+    return c.put(Value(SliceValue{storage, 0, len, true, std::move(et)}));
+}
+hua_value n_slice_ints_new(hua_env e, const std::int64_t* items, std::size_t len) {
+    auto& c = ctx(e);
+    if (len > 4 * 1024 * 1024 || (len > 0 && !items)) {
+        c.failure = "invalid native slice_ints_new length/pointer";
+        return nullptr;
+    }
+    auto storage = managed<std::vector<Value>>();
+    storage->reserve(len);
+    for (std::size_t i = 0; i < len; ++i) storage->emplace_back(items[i]);
+    return c.put(Value(SliceValue{storage, 0, len, true, "int"}));
+}
+hua_value n_slice_floats_new(hua_env e, const double* items, std::size_t len) {
+    auto& c = ctx(e);
+    if (len > 4 * 1024 * 1024 || (len > 0 && !items)) {
+        c.failure = "invalid native slice_floats_new length/pointer";
+        return nullptr;
+    }
+    auto storage = managed<std::vector<Value>>();
+    storage->reserve(len);
+    for (std::size_t i = 0; i < len; ++i) {
+        if (!std::isfinite(items[i])) {
+            c.failure = "native slice_floats_new contains non-finite float";
+            return nullptr;
+        }
+        storage->emplace_back(items[i]);
+    }
+    return c.put(Value(SliceValue{storage, 0, len, true, "float"}));
+}
+int n_map_len(hua_env e, hua_value map, std::size_t* out_len) {
+    auto* p = ctx(e).get(map);
+    const auto* mv = p ? cget_if<MapValue>(&p->data) : nullptr;
+    if (!mv || !mv->data || !out_len) {
+        ctx(e).failure = "native map_len requires a map argument";
+        return 0;
+    }
+    *out_len = mv->data->entries.size();
+    return 1;
+}
+int n_map_keys_str(hua_env e, hua_value map, hua_value* out_keys_slice) {
+    auto& c = ctx(e);
+    auto* p = c.get(map);
+    const auto* mv = p ? cget_if<MapValue>(&p->data) : nullptr;
+    if (!mv || !mv->data || mv->data->key_type != "string" || !out_keys_slice) {
+        c.failure = "native map_keys_str requires a map[string]T argument";
+        return 0;
+    }
+    auto storage = managed<std::vector<Value>>();
+    storage->reserve(mv->data->entries.size());
+    for (const auto& [k, _] : mv->data->entries) {
+        if (const auto* s = std::get_if<std::string>(&k)) storage->emplace_back(*s);
+    }
+    const auto count = storage->size();
+    *out_keys_slice = c.put(Value(SliceValue{storage, 0, count, true, "string"}));
+    return 1;
+}
+int n_map_get_str(hua_env e, hua_value map, const char* key, std::size_t key_len, hua_value* out_val) {
+    auto& c = ctx(e);
+    auto* p = c.get(map);
+    const auto* mv = p ? cget_if<MapValue>(&p->data) : nullptr;
+    if (!mv || !mv->data || mv->data->key_type != "string" || !out_val || (!key && key_len > 0)) {
+        c.failure = "native map_get_str invalid map or key";
+        return 0;
+    }
+    std::string k(key ? key : "", key_len);
+    auto it = map_find(*mv, Value(std::move(k)), {});
+    if (it == mv->data->entries.end()) return 0;
+    *out_val = c.put(it->second);
+    return 1;
+}
+hua_value n_map_new_str(hua_env e, const char* val_type) {
+    auto& c = ctx(e);
+    std::string vt = val_type ? normalize_native_v2_type(val_type) : "";
+    if (!native_v2_non_nil_base(vt)) {
+        c.failure = "invalid native map_new_str value type";
+        return nullptr;
+    }
+    return c.put(make_map("map<string," + vt + ">", {}));
+}
+int n_map_put_str(hua_env e, hua_value map, const char* key, std::size_t key_len, hua_value val) {
+    auto& c = ctx(e);
+    auto* mp = c.get(map);
+    auto* vp = c.get(val);
+    auto* mv = mp ? hua::get_if<MapValue>(&mp->data) : nullptr;
+    if (!mv || !mv->data || mv->data->key_type != "string" || !vp || (!key && key_len > 0)) {
+        c.failure = "native map_put_str invalid map, key, or value";
+        return 0;
+    }
+    std::string k(key ? key : "", key_len);
+    if (!string_utf8(k)) {
+        c.failure = "native map_put_str key is not valid UTF-8";
+        return 0;
+    }
+    try {
+        map_put(*mv, Value(std::move(k)), enforce_type(*vp, mv->data->item_type, {}), {});
+    } catch (const Diagnostic& d) {
+        c.failure = d.what();
+        return 0;
+    }
+    return 1;
+}
 const hua_api_v1 api_v1 = {
     HUA_NATIVE_ABI, sizeof(hua_api_v1),
     n_nil, n_bool, n_int, n_float, n_string, n_error,
@@ -398,7 +581,10 @@ const hua_api_v2 api_v2 = {
     n_nil, n_bool, n_int, n_float, n_string, n_bytes,
     n_ok_value, n_ok_void, n_err_value, n_error,
     n_kind, n_as_bool, n_as_int, n_as_float, n_as_string, n_as_bytes,
-    n_handle_new, n_handle_get, n_handle_close
+    n_handle_new, n_handle_get, n_handle_close,
+    n_bytes_uninit,
+    n_slice_len, n_slice_get, n_slice_new, n_slice_ints_new, n_slice_floats_new,
+    n_map_len, n_map_keys_str, n_map_get_str, n_map_new_str, n_map_put_str
 };
 } // namespace
 
@@ -544,11 +730,11 @@ void NativeExternalHost::initialize(const std::string& id, const SourceSpan& sit
                 }
             if (!actual || !actual->invoke || !actual->result_type ||
                 actual->parameter_count != expected.parameters.size() ||
-                expected.result != actual->result_type ||
+                expected.result != normalize_native_v2_type(actual->result_type) ||
                 (actual->parameter_count && !actual->parameter_types))
                 fail(site, "native export signature differs from manifest", "E7003");
             for (std::size_t j = 0; j < expected.parameters.size(); ++j)
-                if (!actual->parameter_types[j] || expected.parameters[j] != actual->parameter_types[j])
+                if (!actual->parameter_types[j] || expected.parameters[j] != normalize_native_v2_type(actual->parameter_types[j]))
                     fail(site, "native parameter signature differs from manifest", "E7003");
             instance->native_v2.emplace(expected.name, actual->invoke);
         }

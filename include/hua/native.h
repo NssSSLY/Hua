@@ -22,7 +22,9 @@ enum hua_kind {
     HUA_STRING = 4,
     HUA_VOID = 5,
     HUA_BYTES = 6,
-    HUA_HANDLE = 7
+    HUA_HANDLE = 7,
+    HUA_SLICE = 8,
+    HUA_MAP = 9
 };
 enum hua_handle_status {
     HUA_HANDLE_OK = 0,
@@ -84,7 +86,20 @@ typedef struct hua_api_v2 {
     int (*handle_get)(hua_env, hua_value handle, uint32_t expected_type_tag, void **out_payload);
     int (*handle_close)(hua_env, hua_value handle, uint32_t expected_type_tag,
                         hua_handle_closer closer, char *err_buf, size_t err_cap);
+    /* Native ABI v2.1 extensions (available when HUA_API_HAS_V2_1(api) is true). */
+    hua_value (*bytes_uninit)(hua_env, size_t len, uint8_t **out_writable);
+    int (*slice_len)(hua_env, hua_value slice, size_t *out_len);
+    int (*slice_get)(hua_env, hua_value slice, size_t index, hua_value *out_item);
+    hua_value (*slice_new)(hua_env, const char *elem_type, const hua_value *items, size_t len);
+    hua_value (*slice_ints_new)(hua_env, const int64_t *items, size_t len);
+    hua_value (*slice_floats_new)(hua_env, const double *items, size_t len);
+    int (*map_len)(hua_env, hua_value map, size_t *out_len);
+    int (*map_keys_str)(hua_env, hua_value map, hua_value *out_keys_slice);
+    int (*map_get_str)(hua_env, hua_value map, const char *key, size_t key_len, hua_value *out_val);
+    hua_value (*map_new_str)(hua_env, const char *val_type);
+    int (*map_put_str)(hua_env, hua_value map, const char *key, size_t key_len, hua_value val);
 } hua_api_v2;
+#define HUA_API_HAS_V2_1(api) ((api) != NULL && (api)->struct_size >= sizeof(hua_api_v2))
 typedef hua_value (*hua_native_function_v2)(const hua_api_v2 *, hua_env, const hua_value *, uint32_t);
 typedef struct hua_export_v2 {
     const char *name;

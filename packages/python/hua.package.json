@@ -1,10 +1,13 @@
 {
   "schema": "hua.package.v1",
   "name": "python",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "native_libs": {
     "windows-x86_64": [
       "python_native.dll"
+    ],
+    "linux-x86_64": [
+      "python_native.so"
     ]
   }
 }
