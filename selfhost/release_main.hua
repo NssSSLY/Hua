@@ -290,8 +290,19 @@ fn build(args []string) Result<BuildReceipt> {
         if is_ok(created) { cache_dir = unwrap(cache_root) }
     } else if is_err(cache_root) { detail = unwrap_err(cache_root) }
 
+    # Only opt-in SDK compiler builds need a larger Windows stack reserve.
+    # Ordinary applications and the language execution limits are unchanged.
+    var stack_flag = "-Wl,--stack,8388608"
+    var policy = "native-units-v2"
+    if unwrap_or(unwrap_or(os.getenv("HUA_SDK_COMPILER_BUILD"),nil),"") == "1" {
+        let entry = path.basename(source)?
+        if entry == "native_main.hua" || entry == "archive_main.hua" {
+            stack_flag = "-Wl,--stack,67108864"
+            policy = policy + ":sdk-compiler-64m"
+        }
+    }
     let compile_identity = json.encode([tool_path,json.encode(flags)?,json_string(release,"generator_mode"),json_string(release,"release_policy"),
-        pch_identity,"native-units-v2"])?
+        pch_identity,policy])?
     var keys = cache.Keys{compile:"",link:"",build:""}
     if cache_dir != "" {
         let fingerprint = cache.keys(sdk,source,generator,headers,clang,linker,semantics,frontend,scalar,compile_identity,started)
@@ -368,7 +379,7 @@ fn build(args []string) Result<BuildReceipt> {
     var unit_receipts = list.from_slice(empty_receipts)
     let empty_text []string = []
     var digests = list.from_slice(empty_text)
-    var link_arguments = list.from_slice(["--ld-path="+linker,"-static","-Wl,--stack,8388608","-Wl,--no-insert-timestamp"])
+    var link_arguments = list.from_slice(["--ld-path="+linker,"-static",stack_flag,"-Wl,--no-insert-timestamp"])
     if portable {
         for arg in ["-s","-Wl,--gc-sections","-Wl,--icf=safe","-Wl,--build-id=none"] { list.append(link_arguments,arg)? }
     }

@@ -157,6 +157,7 @@ pub fn signature(target string) Signature? {
         if name == "read_all" { return Signature{parameters:["std.file.File"],result:"Result<Bytes,std.file.IOFailure>",mutates:false,writable:false} }
         if name == "read_exact" { return Signature{parameters:["std.file.File","int"],result:"Result<Bytes?,std.file.IOFailure>",mutates:false,writable:false} }
         if name == "write_all" { return Signature{parameters:["std.file.File","Bytes"],result:"Result<void,std.file.IOFailure>",mutates:false,writable:false} }
+        if name == "give_back" { return Signature{parameters:["std.file.File"],result:"Result<void,std.error.Value>",mutates:false,writable:false} }
         return nil
     }
     if module == "builtin:std.fs" {
@@ -544,6 +545,8 @@ pub fn signature(target string) Signature? {
         if name == "timeout" { return Signature{parameters:["","int"],result:"",mutates:false,writable:true} }
         if name == "all" { return Signature{parameters:["",""],result:"",mutates:false,writable:true} }
         if name == "race" { return Signature{parameters:["",""],result:"",mutates:false,writable:true} }
+        if name == "take_file" { return Signature{parameters:[""],result:"Result<std.file.File,std.error.Value>",mutates:false,writable:false} }
+        if name == "take_connection" { return Signature{parameters:[""],result:"Result<std.tcp.Connection,std.error.Value>",mutates:false,writable:false} }
         return nil
     }
     if module == "builtin:std.tcp" {
@@ -557,6 +560,7 @@ pub fn signature(target string) Signature? {
         if name == "writer" { return Signature{parameters:["std.tcp.Connection"],result:"Result<std.stream.Writer,std.error.Value>",mutates:false,writable:false} }
         if name == "accept_shared" { return Signature{parameters:["std.tcp.Acceptor","int","int"],result:"Result<std.tcp.Connection,std.error.Value>",mutates:false,writable:false} }
         if name == "share_listener" { return Signature{parameters:["std.tcp.Listener"],result:"Result<std.tcp.Acceptor,std.error.Value>",mutates:false,writable:false} }
+        if name == "give_back" { return Signature{parameters:["std.tcp.Connection"],result:"Result<void,std.error.Value>",mutates:false,writable:false} }
         return nil
     }
     if module == "builtin:std.test" {

@@ -1,5 +1,6 @@
 # B3: AST-level monomorphization for explicit user generics (struct/fn).
 import ast_pool as ast
+import catalog as catalog
 import std.list as list
 import std.strings as strings
 
@@ -28,7 +29,7 @@ struct State {
 }
 
 fn is_builtin_generic(name string) bool {
-    return name == "Result" || name == "List" || name == "Deque" || name == "Task" || name == "map"
+    return name == "Result" || name == "List" || name == "Deque" || name == "Task" || name == "map" || name == "fn"
 }
 
 fn scan_node(p ast.Pool, id ast.NodeId) bool {
@@ -54,20 +55,20 @@ fn fail_node(p ast.Pool, id ast.NodeId, msg string) string {
     return "E3010@"+str(n.span.line)+":"+str(n.span.column)+" "+msg
 }
 
-fn type_key(p ast.Pool, id ast.NodeId) string {
+fn type_key(p ast.Pool, id ast.NodeId, caller ModuleMeta, dst_id string) string {
     let n = unwrap(ast.get(p,id))
     let k = ast.kind(n.payload)
     let text = ast.payload_text(n.payload)
-    if k == "TypeName" { return text }
-    if k == "OptionalType" { return type_key(p,n.children[0])+"?" }
-    if k == "MutableType" { return "mut "+type_key(p,n.children[0]) }
-    if k == "SliceType" { return "[]"+type_key(p,n.children[0]) }
-    if k == "ArrayType" { return "["+text+"]"+type_key(p,n.children[0]) }
+    if k == "TypeName" { return remap_type_name(caller,dst_id,text) }
+    if k == "OptionalType" { return type_key(p,n.children[0],caller,dst_id)+"?" }
+    if k == "MutableType" { return "mut "+type_key(p,n.children[0],caller,dst_id) }
+    if k == "SliceType" { return "[]"+type_key(p,n.children[0],caller,dst_id) }
+    if k == "ArrayType" { return "["+text+"]"+type_key(p,n.children[0],caller,dst_id) }
     if k == "GenericType" {
         var out = text+"<"
         for i in 0..len(n.children) {
             if i > 0 { out += "," }
-            out += type_key(p,n.children[i])
+            out += type_key(p,n.children[i],caller,dst_id)
         }
         return out+">"
     }
@@ -75,18 +76,17 @@ fn type_key(p ast.Pool, id ast.NodeId) string {
 }
 
 fn remap_type_name(caller ModuleMeta, dst_id string, text string) string {
-    let dot = strings.index(text,".")
-    if dot > 0 {
-        let alias = strings.slice(text,0,dot)
-        let member = strings.slice(text,dot+1,len(text))
-        if is_ok(alias) && is_ok(member) {
-            let a = unwrap(alias)
-            if has(caller.imports,a) && unwrap(caller.imports[a]) == dst_id {
-                return unwrap(member)
-            }
+    # 跨模块特化必须保留类型参数在调用方的身份，不能拿模板模块的同名类型代替。
+    # $own$ 和 $pub$ 仅由编译器生成。后者在名称解析时仍须校验导出权限。
+    if caller.id == dst_id || catalog.primitive(text) || strings.starts_with(text,"$own$") ||
+        strings.starts_with(text,"$pub$") || text == "std.error.Value" { return text }
+    for alias, target in caller.imports {
+        if strings.starts_with(text,alias+".") {
+            let member = unwrap(strings.slice(text,len(alias)+1,len(text)))
+            return "$pub$"+target+"#"+member
         }
     }
-    return text
+    return "$own$"+caller.id+"#"+text
 }
 
 fn clone_type_cross(src ast.Pool, id ast.NodeId, dst mut ast.Pool, sp ast.SourceSpan, caller ModuleMeta, dst_id string) Result<ast.NodeId> {
@@ -170,7 +170,7 @@ fn instantiate(st mut State, pools mut []ast.Pool, caller_idx int, site ast.Node
     var arg_texts = list.from_slice(empty_s)
     var inst_key = tpl_key+"<"
     for a in args {
-        let tk = type_key(pools[caller_idx],a)
+        let tk = type_key(pools[caller_idx],a,st.metas[caller_idx],st.metas[tpl.unit_idx].id)
         inst_key += tk+","
         list.append(arg_texts,tk)?
     }

@@ -7,7 +7,7 @@ namespace hua {
 const std::unordered_set<std::string>& builtin_names();
 // Resolved once per builtin name (and cached per call site by the VM): the core
 // builtin id, the standard function, and when the call may suspend.
-enum class CoreBuiltin : std::uint8_t { other, numeric, print, str, int_, float_, len, clone, sqrt, min, max, abs, clamp, type, has, delete_, ok, err, is_ok, is_err, unwrap, unwrap_err, unwrap_or, is_some, is_none, sizeof_, alignof_, task_start, task_await, task_group_begin, task_group_end, parallel_map, simd_check };
+enum class CoreBuiltin : std::uint8_t { other, numeric, print, str, int_, float_, len, clone, sqrt, min, max, abs, clamp, type, has, delete_, ok, err, is_ok, is_err, unwrap, unwrap_err, unwrap_or, is_some, is_none, sizeof_, alignof_, cstruct_pack, cstruct_bytes, cstruct_unpack, task_start, task_await, task_group_begin, task_group_end, parallel_map, simd_check };
 inline bool blocking_standard(const StandardFunction& f) {
     return f.module=="file"||f.module=="fs"||f.module=="io"||f.module=="process"||
            f.module=="stream"||f.module=="http"||f.module=="tcp";

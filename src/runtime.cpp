@@ -1,4 +1,5 @@
 #include "hua/runtime.hpp"
+#include "hua/c_layout.hpp"
 #include "hua/tasks.hpp"
 #include <charconv>
 #include <cmath>
@@ -9,13 +10,13 @@
 namespace hua {
 using I=std::int64_t;
 const std::unordered_set<std::string>& builtin_names() {
-    static const std::unordered_set<std::string> names=[] {std::unordered_set<std::string> out={"print","str","int","float","len","clone","sqrt","min","max","abs","clamp","type","has","delete","ok","err","is_ok","is_err","unwrap","unwrap_err","unwrap_or","is_some","is_none","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","sizeof","alignof","task_start","task_await","task_group_begin","task_group_end","parallel_map","simd_check"};for(const auto& f:standard_functions())out.insert(standard_name(f));return out;}();return names;
+    static const std::unordered_set<std::string> names=[] {std::unordered_set<std::string> out={"print","str","int","float","len","clone","sqrt","min","max","abs","clamp","type","has","delete","ok","err","is_ok","is_err","unwrap","unwrap_err","unwrap_or","is_some","is_none","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","sizeof","alignof","cstruct_pack","cstruct_bytes","cstruct_unpack","task_start","$task_move","task_await","task_group_begin","task_group_end","parallel_map","simd_check"};for(const auto& f:standard_functions())out.insert(standard_name(f));return out;}();return names;
 }
 const BuiltinInfo& builtin_info(const std::string& name){
     static std::mutex mutex;static std::unordered_map<std::string,BuiltinInfo> table; // node-based: references stay valid
     std::lock_guard lock(mutex);
     if(auto found=table.find(name);found!=table.end())return found->second;
-    static const std::unordered_map<std::string_view,CoreBuiltin> core={{"print",CoreBuiltin::print},{"str",CoreBuiltin::str},{"int",CoreBuiltin::int_},{"float",CoreBuiltin::float_},{"len",CoreBuiltin::len},{"clone",CoreBuiltin::clone},{"sqrt",CoreBuiltin::sqrt},{"min",CoreBuiltin::min},{"max",CoreBuiltin::max},{"abs",CoreBuiltin::abs},{"clamp",CoreBuiltin::clamp},{"type",CoreBuiltin::type},{"has",CoreBuiltin::has},{"delete",CoreBuiltin::delete_},{"ok",CoreBuiltin::ok},{"err",CoreBuiltin::err},{"is_ok",CoreBuiltin::is_ok},{"is_err",CoreBuiltin::is_err},{"unwrap",CoreBuiltin::unwrap},{"unwrap_err",CoreBuiltin::unwrap_err},{"unwrap_or",CoreBuiltin::unwrap_or},{"is_some",CoreBuiltin::is_some},{"is_none",CoreBuiltin::is_none},{"sizeof",CoreBuiltin::sizeof_},{"alignof",CoreBuiltin::alignof_},{"task_start",CoreBuiltin::task_start},{"task_await",CoreBuiltin::task_await},{"task_group_begin",CoreBuiltin::task_group_begin},{"task_group_end",CoreBuiltin::task_group_end},{"parallel_map",CoreBuiltin::parallel_map},{"simd_check",CoreBuiltin::simd_check}};
+    static const std::unordered_map<std::string_view,CoreBuiltin> core={{"print",CoreBuiltin::print},{"str",CoreBuiltin::str},{"int",CoreBuiltin::int_},{"float",CoreBuiltin::float_},{"len",CoreBuiltin::len},{"clone",CoreBuiltin::clone},{"sqrt",CoreBuiltin::sqrt},{"min",CoreBuiltin::min},{"max",CoreBuiltin::max},{"abs",CoreBuiltin::abs},{"clamp",CoreBuiltin::clamp},{"type",CoreBuiltin::type},{"has",CoreBuiltin::has},{"delete",CoreBuiltin::delete_},{"ok",CoreBuiltin::ok},{"err",CoreBuiltin::err},{"is_ok",CoreBuiltin::is_ok},{"is_err",CoreBuiltin::is_err},{"unwrap",CoreBuiltin::unwrap},{"unwrap_err",CoreBuiltin::unwrap_err},{"unwrap_or",CoreBuiltin::unwrap_or},{"is_some",CoreBuiltin::is_some},{"is_none",CoreBuiltin::is_none},{"sizeof",CoreBuiltin::sizeof_},{"alignof",CoreBuiltin::alignof_},{"cstruct_pack",CoreBuiltin::cstruct_pack},{"cstruct_bytes",CoreBuiltin::cstruct_bytes},{"cstruct_unpack",CoreBuiltin::cstruct_unpack},{"task_start",CoreBuiltin::task_start},{"$task_move",CoreBuiltin::task_start},{"task_await",CoreBuiltin::task_await},{"task_group_begin",CoreBuiltin::task_group_begin},{"task_group_end",CoreBuiltin::task_group_end},{"parallel_map",CoreBuiltin::parallel_map},{"simd_check",CoreBuiltin::simd_check}};
     BuiltinInfo info;
     if(auto c=core.find(name);c!=core.end())info.core=c->second;
     else if(numeric_spec(name))info.core=CoreBuiltin::numeric;
@@ -36,7 +37,7 @@ Value invoke_builtin(const BuiltinInfo& info,const std::string& name,const std::
     if(info.core==CoreBuiltin::task_group_end){if(args.size()!=1||!context||!context->tasks)runtime_error(span,"invalid taskgroup","E4103");context->tasks->end_group(static_cast<std::size_t>(as_int(args[0],span)),span);return {};}
     if(info.core==CoreBuiltin::simd_check){if(args.size()!=1)runtime_error(span,"invalid SIMD metadata","E4104");auto array=cget_if<SliceValue>(&args[0].data);if(!array||!numeric_spec(array->element_type))runtime_error(span,"SIMD requires a numeric array","E4104");return {};}
     if(info.standard)return record_failure_source(invoke_standard(*info.standard,args,span,output,context),span);
-    auto arity=(info.core==CoreBuiltin::min||info.core==CoreBuiltin::max||info.core==CoreBuiltin::has||info.core==CoreBuiltin::delete_||info.core==CoreBuiltin::unwrap_or)?2u:info.core==CoreBuiltin::clamp?3u:1u;
+    auto arity=(info.core==CoreBuiltin::min||info.core==CoreBuiltin::max||info.core==CoreBuiltin::has||info.core==CoreBuiltin::delete_||info.core==CoreBuiltin::unwrap_or||info.core==CoreBuiltin::cstruct_unpack)?2u:info.core==CoreBuiltin::clamp?3u:1u;
     if(info.core!=CoreBuiltin::print && !(info.core==CoreBuiltin::ok&&args.empty()) && args.size()!=arity)runtime_error(span,"builtin argument count mismatch","E4003");
     if(info.core==CoreBuiltin::numeric){
         if(auto text=hua::string_data(&args[0].data)){auto spec=*numeric_spec(name);if(spec.category=='u'){std::uint64_t value{};auto [end,err]=std::from_chars(text->data(),text->data()+text->size(),value);if(err!=std::errc{}||end!=text->data()+text->size())runtime_error(span,"invalid unsigned conversion","E4003");return convert_numeric(Value(NumericValue{"u64",value}),name,span,true);}return convert_numeric(invoke_builtin(spec.category=='i'?"int":"float",args,span,output),name,span,true);}
@@ -65,6 +66,9 @@ Value invoke_builtin(const BuiltinInfo& info,const std::string& name,const std::
     if(info.core==CoreBuiltin::str)return Value(show(args[0]));
     if(info.core==CoreBuiltin::type)return Value(display_type(value_type(args[0])));
     if(info.core==CoreBuiltin::sizeof_||info.core==CoreBuiltin::alignof_)return Value(static_cast<I>(info.core==CoreBuiltin::sizeof_?value_size(args[0],span):value_alignment(args[0],span)));
+    if(info.core==CoreBuiltin::cstruct_pack)return builtin_cstruct_pack(args[0],span);
+    if(info.core==CoreBuiltin::cstruct_bytes)return builtin_cstruct_bytes(args[0],span);
+    if(info.core==CoreBuiltin::cstruct_unpack)return builtin_cstruct_unpack(args[0],args[1],span);
     if(info.core==CoreBuiltin::clone){
         try{return copy_value(args[0],true);}
         catch(const Diagnostic& error){

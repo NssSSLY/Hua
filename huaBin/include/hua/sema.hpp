@@ -79,6 +79,9 @@ private:
     void remember(const Node& destination,const Node& source,Info value);
     std::unordered_map<const Node*,Info> infos_;
     SemanticModel model_;
+    // Declaration-only entries have no dataflow state. Keep them out of
+    // function resets, branch snapshots and joins after module initialization.
+    std::unordered_map<std::string, Symbol> declarations_;
     std::vector<std::unordered_map<std::string, Symbol>> scopes_;
     const Node* current_function_{};
     struct DiagnosticRecovery {

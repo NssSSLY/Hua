@@ -1,5 +1,7 @@
+#include "task_handoff.hpp"
 #include "hua/tasks.hpp"
 #include "hua/file.hpp"
+#include "hua/stream.hpp"
 #include "hua/stdlib.hpp"
 #include "hua/runtime.hpp"
 #include <exception>
@@ -12,6 +14,84 @@ std::chrono::milliseconds duration(const Value& v,const SourceSpan& s){auto ms=a
 std::string failure(std::exception_ptr error){try{std::rethrow_exception(error);}catch(const Diagnostic& e){return e.code()+": "+e.what();}catch(const std::exception& e){return e.what();}catch(...){return "task failed";}}
 bool observed(const std::shared_ptr<TaskState>& state){std::lock_guard lock(state->mutex);return state->observed;}
 
+}
+namespace {
+std::weak_ptr<void> resource_id(const Value& v) {
+    if(auto f=cget_if<FileValue>(&v.data))return f->data;
+    if(auto t=cget_if<TcpConnectionValue>(&v.data))return t->data;
+    return {};
+}
+bool same_resource(const std::weak_ptr<void>& a,const std::weak_ptr<void>& b) {
+    return !a.owner_before(b)&&!b.owner_before(a);
+}
+Value transfer(const Value& v,RuntimeContext& from,RuntimeContext& to,const SourceSpan& span) {
+    if(auto f=cget_if<FileValue>(&v.data))return move_file(*f,from,to,span);
+    if(auto t=cget_if<TcpConnectionValue>(&v.data))return move_connection(*t,span);
+    runtime_error(span,"expected owned File or TCP Connection","E4104");
+}
+Value returned(Value v,const std::string& type) {
+    return Value(ResultValue{true,type=="void"?nullptr:result_box(std::move(v)),type,"std.error.Value",true,false});
+}
+Value take_return(const std::shared_ptr<TaskState>& state,bool file,RuntimeContext& parent,const SourceSpan& span) {
+    const std::string type=file?"std.file.File":"std.tcp.Connection";
+    auto fail=[&](std::string code) {
+        return stream_error_result({"task",code,"resource return unavailable","",{}},type,
+                                   file?"std.task.take_file":"std.task.take_connection");
+    };
+    std::lock_guard lock(state->mutex);
+    if(!state->finished||!state->observed)return fail("not_joined");
+    auto& slot=state->cancellation->handoff;
+    if(!slot||state->error||state->cancellation->requested)return fail("not_returned");
+    if(slot->parent!=parent.task_id)return fail("wrong_owner");
+    if(file?!holds<FileValue>(slot->parked.data):!holds<TcpConnectionValue>(slot->parked.data))
+        return fail("not_returned");
+    RuntimeContext escrow;
+    escrow.files=slot->files;
+    if(escrow.files)escrow.task_id=escrow.files->owner;
+    Value fresh;
+    try{fresh=transfer(slot->parked,escrow,parent,span);}
+    catch(const Diagnostic& e){
+        if(e.code()=="E4099")return fail("quota_exceeded");
+        throw;
+    }
+    // A chain of loans may be unwound, one direct parent at a time.
+    if(parent.cancellation){
+        auto& outer=parent.cancellation->handoff;
+        if(outer&&same_resource(outer->original,slot->source))outer->original=resource_id(fresh);
+    }
+    slot.reset();
+    return returned(std::move(fresh),type);
+}
+}
+Value receive_move(const Value& input,RuntimeContext& parent,RuntimeContext& child,const SourceSpan& span) {
+    auto slot=std::make_shared<TaskReturn>();
+    slot->parent=parent.task_id;
+    slot->source=resource_id(input);
+    HeapScope heap(*child.heap);
+    auto fresh=transfer(input,parent,child,span);
+    slot->original=resource_id(fresh);
+    child.cancellation->handoff=std::move(slot);
+    return fresh;
+}
+Value give_back(const Value& input,const SourceSpan& span,RuntimeContext* child) {
+    auto fail=[](std::string code){
+        return stream_error_result({"task",code,"cannot return this resource","",{}},"void","give_back");
+    };
+    if(!child||!child->in_task||!child->cancellation)return fail("wrong_owner");
+    auto slot=child->cancellation->handoff;
+    if(!slot||!same_resource(slot->original,resource_id(input)))return fail("wrong_owner");
+    if(child->cancellation->stopped())return fail("canceled");
+    RuntimeContext escrow;
+    if(holds<FileValue>(input.data))prepare_file_scope(escrow,child->files->root);
+    try{slot->parked=transfer(input,*child,escrow,span);}
+    catch(const Diagnostic& e){
+        if(e.code()=="E4099")return fail("quota_exceeded");
+        if(e.code()=="E4104")return fail("unavailable");
+        throw;
+    }
+    slot->files=std::move(escrow.files);
+    slot->original.reset();
+    return returned({},"void");
 }
 TaskRuntime::TaskRuntime(RuntimeContext& c,std::ostream& o):context(c),output(o){if(!context.heap)context.heap=std::make_shared<ManagedHeap>(context.execution_limits.collection_interval);}
 TaskState::~TaskState(){result={};if(heap)heap->collect();}
@@ -34,6 +114,12 @@ Value TaskRuntime::start(TaskJob job,std::string type,const SourceSpan& span,std
     return start_resumable(std::move(resumable),std::move(type),span,std::move(heap));
 }
 Value TaskRuntime::start_resumable(TaskResumeJob job,std::string type,const SourceSpan& span,std::shared_ptr<ManagedHeap> heap){
+    return start_admitted(*this,std::move(job),std::move(type),span,std::move(heap),{});
+}
+Value start_admitted(TaskRuntime& runtime,TaskResumeJob job,std::string type,const SourceSpan& span,
+                     std::shared_ptr<ManagedHeap> heap,const TaskPrepare& prepare) {
+    auto& context=runtime.context;
+    auto& children=runtime.children;
     task_checkpoint(&context,span);
     if(children.size()>=4096)runtime_error(span,"task creation limit exceeded (4096 per scope)","E4099");
     prepare_file_scope(context);
@@ -45,7 +131,13 @@ Value TaskRuntime::start_resumable(TaskResumeJob job,std::string type,const Sour
     state->result_type=std::move(type);state->cancellation=std::make_shared<Cancellation>();state->cancellation->parent=context.cleanup?nullptr:context.cancellation;
     child.tasks=nullptr;child.cancellation=state->cancellation;child.in_task=true;child.resumable=true;child.cleanup=false;child.input=nullptr;
     children.push_back(state);
-    try{enqueue_task(state,std::move(job),std::move(child));admission.transferred=true;}catch(...){children.pop_back();throw;}
+    try {
+        enqueue_prepared(state,std::move(job),std::move(child),prepare);
+        admission.transferred=true;
+    } catch(...) {
+        children.pop_back();
+        throw;
+    }
     return Value(TaskValue{state});
 }
 namespace {
@@ -167,6 +259,7 @@ Routine<void> settle_children_async(TaskRuntime& runtime, std::size_t start,
         {
             std::lock_guard lock(children[i]->mutex);
             is_canceled_failure = children[i]->canceled_failure;
+            children[i]->cancellation->handoff.reset(); // unclaimed at scope exit
         }
         try {
             if (!observed(children[i]))
@@ -228,6 +321,7 @@ Value task_standard(std::string_view op,const std::vector<Value>& args,const Sou
     if(op=="worker_id"){std::ostringstream s;s<<std::this_thread::get_id();return Value(s.str());}
     if(op=="all"||op=="race")return task_combine(op,args,span,c);
     auto state=task_state(args[0],span);
+    if(op=="take_file"||op=="take_connection")return take_return(state,op=="take_file",*c,span);
     if(op=="cancel"){std::lock_guard lock(state->mutex);if(state->finished)return Value(false);state->cancellation->requested=true;state->changed.notify_all();notify_task_scheduler();return Value(true);}
     if(op=="done"){std::lock_guard lock(state->mutex);return Value(state->finished);}
     if(op=="state"){std::lock_guard lock(state->mutex);return Value(std::string(!state->finished?(state->cancellation->stopped()?"canceling":"running"):state->error?(state->canceled_failure?"canceled":"failed"):"completed"));}
@@ -241,15 +335,30 @@ Value task_combine(std::string_view op,const std::vector<Value>& args,const Sour
         try{
             if(op=="all"){
                 auto left_s=task_state(args[0],span),right_s=task_state(args[1],span);
-                auto ready=[&]{
-                    std::lock_guard l1(left_s->mutex);
-                    std::lock_guard l2(right_s->mutex);
-                    return (left_s->finished&&right_s->finished)||(left_s->finished&&left_s->error)||(right_s->finished&&right_s->error);
+                // Completion is monotonic. Never hold two task locks at once:
+                // all(a,a) aliases, and all(a,b) / all(b,a) may run concurrently.
+                enum class Status { pending, success, failed };
+                auto status=[](const auto& state) {
+                    std::lock_guard lock(state->mutex);
+                    if (!state->finished) return Status::pending;
+                    return state->error ? Status::failed : Status::success;
                 };
-                while(!ready()){task_checkpoint(&child,span);co_await Suspend{[&child,ready]{return ready()||(child.cancellation&&child.cancellation->stopped());}};}
-                bool fail_fast=false;
-                {std::lock_guard l1(left_s->mutex);std::lock_guard l2(right_s->mutex);fail_fast=bool(left_s->error||right_s->error);}
-                if(fail_fast){left_s->cancellation->requested=true;right_s->cancellation->requested=true;notify_task_scheduler();}
+                auto combined=[&] {
+                    auto l=status(left_s);
+                    if (left_s==right_s || l==Status::failed) return l;
+                    auto r=status(right_s);
+                    return r==Status::success ? l : r;
+                };
+                while(combined()==Status::pending){
+                    task_checkpoint(&child,span);
+                    co_await Suspend{[&child,combined]{return combined()!=Status::pending ||
+                        (child.cancellation&&child.cancellation->stopped());}};
+                }
+                if (combined()==Status::failed) {
+                    left_s->cancellation->requested=true;
+                    right_s->cancellation->requested=true;
+                    notify_task_scheduler();
+                }
                 auto values=managed<std::vector<Value>>();
                 values->push_back(co_await runtime.await_async(args[0],span));
                 values->push_back(co_await runtime.await_async(args[1],span));
@@ -266,6 +375,18 @@ Value task_combine(std::string_view op,const std::vector<Value>& args,const Sour
         child.cleanup=true;
         if(error||op=="race"){for(const auto& v:args)task_state(v,span)->cancellation->requested=true;notify_task_scheduler();}
         for(const auto& v:args)try{co_await wait_task(runtime, v, span, TaskResult::discard);}catch(...){if(!error&&op=="all")error=std::current_exception();}
+        // If the failing right task canceled its left sibling, keep the
+        // original failure, not the cancellation observed first by await.
+        if (error && op=="all" && !(child.cancellation && child.cancellation->stopped())) {
+            for (const auto& v : args) {
+                auto state=task_state(v,span);
+                std::lock_guard lock(state->mutex);
+                if (state->finished && state->error && !state->canceled_failure) {
+                    error=state->error;
+                    break;
+                }
+            }
+        }
         child.tasks=nullptr;if(error)std::rethrow_exception(error);co_return result;
     };
     return c->tasks->start_resumable(std::move(job),op=="all"?"[]"+type:type,span);

@@ -47,6 +47,7 @@ pub struct Model { graph modules.Graph
     mutating map[string]bool
     self_targets map[string]string
     interfaces map[string]bool
+    repr_c map[string]bool
     abstracts map[string]bool
     relations map[string]map[string]bool
     facts map[string]Info
@@ -116,7 +117,7 @@ fn typename_context(m mut Model, e Environment, id ast.NodeId, allow_void bool) 
     var args = list.from_slice(empty)
     if k == "GenericType" && (text == "List" || text == "Deque") && ast.payload_text(get(e,n.children[0]).payload) == "void" { return err(fail(e,n,"E3004",text+"<void> is invalid")) }
     if k == "GenericType" && text == "map" && ast.payload_text(get(e,n.children[1]).payload) == "void" { return err(fail(e,n,"E3004","map values cannot be void")) }
-    for i in 0..len(n.children) { list.append(args,typename_context(m,e,n.children[i],k == "GenericType" && (text == "Result" || text == "Task") && i == 0)?)? }
+    for i in 0..len(n.children) { list.append(args,typename_context(m,e,n.children[i],k == "GenericType" && (((text == "Result" || text == "Task") && i == 0) || (text == "fn" && i+1==len(n.children))))?)? }
     let ts = list.snapshot(args)
     if k == "OptionalType" {
         if strings.starts_with(ts[0],"Result<") { return err(fail(e,n,"E3004","Optional<Result> is unsupported")) }
@@ -129,6 +130,12 @@ fn typename_context(m mut Model, e Environment, id ast.NodeId, allow_void bool) 
         return ok("["+str(unwrap(size))+"]"+ts[0])
     }
     if k == "GenericType" {
+        if text == "fn" {
+            for part in n.children {
+                if ast.kind(get(e,part).payload)=="MutableType" { return err(fail(e,n,"E3004","function values require non-mut signatures")) }
+            }
+            return ok("fn<"+strings.join(ts,",")+">")
+        }
         if text == "Task" {
             if ts[0] != "void" {
                 if m.collecting_task_fields {
@@ -166,6 +173,18 @@ fn literal(e Environment, n ast.Node) bool {
     return false
 }
 fn require(m mut Model, e Environment, expected string, actual Info, n ast.Node) Result<void> {
+    if strings.starts_with(expected,"fn<") && strings.starts_with(actual.type_name,"fn:") {
+        let key_name=rules.cut(actual.type_name,3,len(actual.type_name))
+        let f=unwrap(m.functions[key_name])
+        let parts=rules.arguments(expected,"fn")
+        if f.asynchronous || unwrap_or(m.mutating[key_name],false) || len(parts)!=len(f.parameters)+1 || parts[len(parts)-1]!=f.result {
+            return err(fail(e,n,"E3004","function signature mismatch"))
+        }
+        for i in 0..len(f.parameters) {
+            if f.parameters[i].writable || parts[i]!=f.parameters[i].type_name { return err(fail(e,n,"E3004","function parameter mismatch")) }
+        }
+        return ok()
+    }
     if strings.ends_with(expected,"?") && actual.type_name != "nil" && !strings.ends_with(actual.type_name,"?") { return require(m,e,rules.optional(expected),actual,n) }
     if rules.category(expected) != "" && rules.category(actual.type_name) != "" && literal(e,n) && (rules.category(expected) == "f" || rules.category(actual.type_name) != "f") { return ok() }
     if strings.starts_with(expected,"[") && ast.kind(n.payload) == "Array" {
@@ -408,10 +427,23 @@ fn infer(m mut Model, units map[string]modules.Unit) Result<void> {
     return ok()
 }
 fn check_callback(m Model, e Environment, n ast.Node, cb Info, arity int, expected_params []string) Result<Function> {
-    if !strings.starts_with(cb.type_name,"fn:") { return err(fail(e,n,"E3004","callback requires a Hua function")) }
-    let target = rules.cut(cb.type_name,3,len(cb.type_name))
-    if !has(m.functions,target) { return err(fail(e,n,"E3004","callback requires a Hua function")) }
-    let f = unwrap(m.functions[target])
+    var initial []Parameter=[]
+    var f=Function{target:"",module:"",node:0,parameters:initial,result:"void",asynchronous:false,published:false,writable:false}
+    if strings.starts_with(cb.type_name,"fn<") {
+        let parts=rules.arguments(cb.type_name,"fn")
+        if len(parts)!=arity+1 { return err(fail(e,n,"E3004","callback parameter count mismatch")) }
+        var empty []Parameter=[]
+        var params=list.from_slice(empty)
+        for i in 0..arity {
+            list.append(params,Parameter{target:"",type_name:parts[i],writable:false})?
+        }
+        f=Function{target:"",module:"",node:0,parameters:list.snapshot(params),result:parts[arity],asynchronous:false,published:false,writable:false}
+    } else {
+        if !strings.starts_with(cb.type_name,"fn:") { return err(fail(e,n,"E3004","callback requires a Hua function")) }
+        let target=rules.cut(cb.type_name,3,len(cb.type_name))
+        if !has(m.functions,target) { return err(fail(e,n,"E3004","callback requires a Hua function")) }
+        f=unwrap(m.functions[target])
+    }
     if len(f.parameters) != arity { return err(fail(e,n,"E3004","callback parameter count mismatch")) }
     if f.asynchronous || f.result == "" || f.result == "void" || strings.starts_with(f.result,"Task<") {
         return err(fail(e,n,"E3004","callback requires an annotated non-async result"))
@@ -700,12 +732,25 @@ fn core(m mut Model, e Environment, n ast.Node, name string, args []Info) Result
         return ok(info("void",false))
     }
     var arity = 1
-    if alg.contains(["min","max","has","delete","unwrap_or"],method) { arity = 2 }
+    if alg.contains(["min","max","has","delete","unwrap_or","cstruct_unpack"],method) { arity = 2 }
     if method == "clamp" { arity = 3 }
     if method != "print" && !(method == "ok" && len(args) == 0) && len(args) != arity { return err(fail(e,n,"E3005","builtin argument count mismatch")) }
     if method == "print" { return ok(info("void",false)) }
     if method == "ok" && len(args) == 0 { return ok(info("Result<void,>",false)) }
     let t = args[0].type_name
+    if method == "cstruct_pack" {
+        if !has(m.repr_c,t) { return err(fail(e,n,"E3004","cstruct_pack requires a @repr(C) struct")) }
+        return ok(info("CStruct",true))
+    }
+    if method == "cstruct_bytes" {
+        if t != "CStruct" && !has(m.repr_c,t) { return err(fail(e,n,"E3004","cstruct_bytes requires a @repr(C) struct or CStruct")) }
+        return ok(info("Bytes",true))
+    }
+    if method == "cstruct_unpack" {
+        if !has(m.repr_c,t) { return err(fail(e,n,"E3004","cstruct_unpack prototype requires a @repr(C) struct")) }
+        if args[1].type_name != "CStruct" && args[1].type_name != "Bytes" { return err(fail(e,n,"E3004","cstruct_unpack requires CStruct or Bytes")) }
+        return ok(info("Result<"+t+",std.error.Value>",true))
+    }
     if method == "str" || method == "type" { return ok(info("string",false)) }
     if rules.category(method) != "" {
         if rules.category(t) == "" && t != "string" { return err(fail(e,n,"E3004","conversion requires number or string")) }
@@ -762,7 +807,7 @@ fn core(m mut Model, e Environment, n ast.Node, name string, args []Info) Result
         return ok(info("int",false))
     }
     if method == "sizeof" || method == "alignof" {
-        if rules.category(t) == "" && t != "bool" && (!strings.starts_with(t,"[") || strings.starts_with(t,"[]")) { return err(fail(e,n,"E3004","layout query requires scalar/fixed array")) }
+        if rules.category(t) == "" && t != "bool" && !has(m.repr_c,t) && (!strings.starts_with(t,"[") || strings.starts_with(t,"[]")) { return err(fail(e,n,"E3004","layout query requires scalar, fixed array, or @repr(C) struct")) }
         return ok(info("int",false))
     }
     if method == "sqrt" || method == "abs" {
@@ -905,6 +950,12 @@ fn expression_body(m mut Model, e mut Environment, n ast.Node) Result<Info> {
         if strings.starts_with(callee.type_name,"builtin:std.") { return standard(m,e,n,callee.type_name,args) }
         if strings.starts_with(callee.type_name,"builtin:core:") { return core(m,e,n,callee.type_name,args) }
         var f = Function{target:"",module:"",node:0,parameters:[],result:"",asynchronous:false,published:false,writable:false}
+        if strings.starts_with(callee.type_name,"fn<") {
+            let shape=rules.arguments(callee.type_name,"fn")
+            if len(shape)!=len(args)+1 { return err(fail(e,n,"E3005","function argument count mismatch")) }
+            for i in 0..len(args) { require(m,e,shape[i],args[i],get(e,n.children[i+1]))? }
+            return ok(info(shape[len(args)],false))
+        }
         if strings.starts_with(callee.type_name,"fn:") {
             let fname = rules.cut(callee.type_name,3,len(callee.type_name))
             if has(m.abstracts,fname) && ast.kind(get(e,n.children[0]).payload) != "Member" {
@@ -1055,13 +1106,30 @@ fn expression_body(m mut Model, e mut Environment, n ast.Node) Result<Info> {
     }
     if k == "Unary" {
         let x = expression(m,e,n.children[0])?
-        if text == "spawn" {
+        if text == "spawn" || text == "spawn_move" {
             let call = get(e,n.children[0])
-            let callee_target = target(m,e,get(e,call.children[0]))
+            var callee_target = target(m,e,get(e,call.children[0]))
+            # Use the already checked callee for local aliases and anonymous
+            # closures. Never evaluate the call a second time to resolve it.
+            let callee_fact=unwrap(m.facts[key(e.unit.id,call.children[0].index)])
+            if strings.starts_with(callee_fact.type_name,"fn:") {
+                callee_target=rules.cut(callee_fact.type_name,3,len(callee_fact.type_name))
+            }
             if !has(m.functions,callee_target) { return err(fail(e,n,"E8201","spawn requires a known function declaration")) }
             let signature = unwrap(m.functions[callee_target])
-            for parameter in signature.parameters {
+            let moving=text=="spawn_move"
+            if moving && (len(signature.parameters)==0 || signature.asynchronous || strings.starts_with(signature.result,"Task<") ||
+                ast.kind(get(e,call.children[1]).payload)!="Name" || signature.parameters[0].writable ||
+                !alg.contains(["std.file.File","std.tcp.Connection"],signature.parameters[0].type_name)) {
+                return err(fail(e,n,"E3008","spawn move requires an owned File or TCP Connection as first named argument"))
+            }
+            for i in 0..len(signature.parameters) {
+                if moving && i==0 { continue }
+                let parameter=signature.parameters[i]
                 if strings.contains(parameter.type_name,"std.signal.Subscription") { return err(fail(e,n,"E4104","signal subscriptions cannot cross a Task boundary")) }
+                if alg.contains(["std.file.File","std.tcp.Connection"],parameter.type_name) {
+                    return err(fail(e,n,"E3008","resource requires explicit spawn move"))
+                }
                 if parameter.writable || !task_payload(m,parameter.type_name) {
                     return err(fail(e,n,"E8201","spawn requires readonly snapshot-compatible parameters"))
                 }
@@ -1760,6 +1828,41 @@ fn check_body(m mut Model, e mut Environment, body ast.Node) Result<void> {
     }
     return ok()
 }
+# Mirror compute_c_struct_layout's 64 MiB bound before producing either
+# HUAB or native source. A zero size marks a cycle or an invalid field.
+struct CLayout { size int
+    alignment int }
+fn c_layout(m Model,t string,cache mut map[string]CLayout) CLayout {
+    let invalid=CLayout{size:0,alignment:1}
+    if t=="bool" { return CLayout{size:1,alignment:1} }
+    if rules.category(t)!="" {
+        let size=rules.bits(t)//8
+        return CLayout{size:size,alignment:size}
+    }
+    if has(cache,t) { return unwrap(cache[t]) }
+    if strings.starts_with(t,"[") && !strings.starts_with(t,"[]") {
+        let close=strings.index(t,"]")
+        if close<2 { return invalid }
+        let count=unwrap_or(rules.extent(rules.cut(t,1,close)),0)
+        let elem=c_layout(m,rules.cut(t,close+1,len(t)),cache)
+        if count<=0 || elem.size==0 || count>67108864//elem.size { return invalid }
+        return CLayout{size:count*elem.size,alignment:elem.alignment}
+    }
+    if !has(m.repr_c,t) { return invalid }
+    cache[t]=invalid
+    var cursor=0
+    var alignment=1
+    for field in unwrap(m.task_fields[t]) {
+        let item=c_layout(m,field,cache)
+        if item.size==0 { return invalid }
+        alignment=max(alignment,item.alignment)
+        cursor=((cursor+item.alignment-1)//item.alignment)*item.alignment+item.size
+        if cursor>67108864 { return invalid }
+    }
+    let result=CLayout{size:((cursor+alignment-1)//alignment)*alignment,alignment:alignment}
+    cache[t]=result
+    return result
+}
 pub fn analyze(entry string) Result<Model> {
     let empty []string=[]
     var errors=list.from_slice(empty)
@@ -1783,7 +1886,7 @@ fn analyze_impl(entry string, checking bool, errors mut List<string>) Result<Mod
     for u in list.snapshot(graph.units) { units[u.id] = u }
     let pending []TaskFieldCheck=[]
     let symbols=list.snapshot(graph.symbols)
-    var m = Model{graph:graph,refs:map[string]string{},declarations:map[string]string{},symbols:map[string]Info{},fields:map[string]string{},task_fields:map[string][]string{},task_field_checks:list.from_slice(pending),collecting_task_fields:true,functions:map[string]Function{},variants:map[string]Function{},mutating:map[string]bool{},self_targets:map[string]string{},interfaces:map[string]bool{},abstracts:map[string]bool{},relations:map[string]map[string]bool{},facts:map[string]Info{},constants:map[string]ConstValue{},const_nodes:map[string]ConstValue{},capabilities:map[string]flow.Fact{},work:0,capability_passes:0,collecting_diagnostics:false,diagnostics:errors}
+    var m = Model{graph:graph,refs:map[string]string{},declarations:map[string]string{},symbols:map[string]Info{},fields:map[string]string{},task_fields:map[string][]string{},task_field_checks:list.from_slice(pending),collecting_task_fields:true,functions:map[string]Function{},variants:map[string]Function{},mutating:map[string]bool{},self_targets:map[string]string{},interfaces:map[string]bool{},repr_c:map[string]bool{},abstracts:map[string]bool{},relations:map[string]map[string]bool{},facts:map[string]Info{},constants:map[string]ConstValue{},const_nodes:map[string]ConstValue{},capabilities:map[string]flow.Fact{},work:0,capability_passes:0,collecting_diagnostics:false,diagnostics:errors}
     for ref in list.snapshot(graph.references) { m.refs[key(ref.module,ref.node)] = ref.target }
     for symbol in symbols { m.declarations[key(symbol.module,symbol.node)] = symbol.target }
     for symbol in symbols {
@@ -1795,6 +1898,7 @@ fn analyze_impl(entry string, checking bool, errors mut List<string>) Result<Mod
         let n = unwrap(ast.get(e.unit.tree.pool,ast.NodeId{pool:e.unit.tree.pool.identity,index:symbol.node}))
         if symbol.kind == "Struct" {
             m.symbols[symbol.target] = info("struct:"+symbol.target,false)
+            if strings.contains(ast.payload_text(n.payload)," @repr=c") { m.repr_c[symbol.target] = true }
             let empty []string=[]
             var fields=list.from_slice(empty)
             for child in n.children { let field = get(e,child)
@@ -1827,6 +1931,18 @@ fn analyze_impl(entry string, checking bool, errors mut List<string>) Result<Mod
         if !task_payload(m,check.payload) { return err(check.message) }
     }
     list.clear(m.task_field_checks)
+    var layouts=map[string]CLayout{}
+    for symbol in symbols {
+        if symbol.kind == "Struct" && has(m.repr_c,symbol.target) {
+            let e = environment(unwrap(units[symbol.module]),map[string]Info{})
+            let n = unwrap(ast.get(e.unit.tree.pool,ast.NodeId{pool:e.unit.tree.pool.identity,index:symbol.node}))
+            let fs = unwrap(m.task_fields[symbol.target])
+            if len(fs) == 0 { return err(fail(e,n,"E3004","@repr(C) struct cannot have zero fields")) }
+            if c_layout(m,symbol.target,layouts).size==0 {
+                return err(fail(e,n,"E3004","@repr(C) requires non-recursive C-layout fields and a size of at most 64 MiB"))
+            }
+        }
+    }
     for symbol in symbols {
         if symbol.kind!="Function" { continue }
         let e=environment(unwrap(units[symbol.module]),map[string]Info{})

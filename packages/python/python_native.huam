@@ -37,3 +37,5 @@ pub fn call(callable NativeHandle, args []NativeHandle) Result<NativeHandle, std
 pub fn call_kw(callable NativeHandle, args []NativeHandle, kwargs map[string]NativeHandle) Result<NativeHandle, std.error.Value> {}
 pub fn call_method(obj NativeHandle, method string, args []NativeHandle) Result<NativeHandle, std.error.Value> {}
 pub fn call_method_kw(obj NativeHandle, method string, args []NativeHandle, kwargs map[string]NativeHandle) Result<NativeHandle, std.error.Value> {}
+pub fn call_module_fn(module string, method string, args []NativeHandle) Result<NativeHandle, std.error.Value> {}
+pub fn call_module_fn_kw(module string, method string, args []NativeHandle, kwargs map[string]NativeHandle) Result<NativeHandle, std.error.Value> {}

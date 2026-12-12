@@ -1,7 +1,9 @@
 #include "hua/pkg_bind.hpp"
+#include "hua/c_layout.hpp"
 #include "hua/json.hpp"
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -60,7 +62,7 @@ bool is_hua_keyword(std::string_view s) {
         "if", "else", "while", "for", "in", "by", "break", "continue", "return",
         "import", "as", "mut", "defer", "async", "await", "spawn", "taskgroup",
         "parallel", "simd", "unsafe", "extern", "ref", "ptr", "map", "List",
-        "Result", "Bytes", "Buffer", "Json", "NativeHandle", "true", "false", "nil",
+        "Result", "Bytes", "Buffer", "Json", "NativeHandle", "CStruct", "true", "false", "nil",
         "int", "float", "bool", "string", "void", "self", "type", "len", "str",
         "clone", "has", "delete", "ok", "err", "is_ok", "is_err", "unwrap", "unwrap_err"
     };
@@ -216,6 +218,10 @@ fs::path find_clang_cxx(const fs::path& root) {
     if (const char* home = std::getenv("HUA_HOME"); home && *home) {
         candidates.push_back(from_utf8(home) / "toolchain" / "bin" / bin_name);
     }
+#ifdef _WIN32
+    // The portable SDK keeps the target toolchain below its platform name.
+    candidates.push_back(root / "toolchain" / "windows-x86_64" / "bin" / bin_name);
+#endif
     candidates.push_back(root / "toolchain" / "bin" / bin_name);
     candidates.push_back(root / "huaBin" / "toolchain" / "bin" / bin_name);
     if (fs::is_directory(root / ".tools", ec)) {
@@ -472,6 +478,9 @@ std::string py_ret_convert_stmt(const std::string& res_var, const std::string& t
 void emit_py_callable_wrappers(std::ostringstream& hua,
                                const JsonData* fn_node,
                                const std::string& hua_fn_prefix,
+                               bool use_module_cache,
+                               const std::string& py_module_name,
+                               bool need_env_setup,
                                const std::string& py_target_expr,
                                const std::string& py_method_name,
                                bool is_ctor,
@@ -509,23 +518,109 @@ void emit_py_callable_wrappers(std::ostringstream& hua,
         }
     };
 
+    const bool owns_ret_handle = (ret_raw == "py.Object" || ret_raw.starts_with("class:"));
+    auto emit_finish_return = [&](const std::string& call_expr) {
+        if (owns_ret_handle) {
+            hua << "    let res = " << call_expr << "?\n";
+            hua << py_ret_convert_stmt("res", ret_raw);
+        } else if (ret_raw == "void") {
+            hua << "    let res = " << call_expr << "?\n";
+            hua << "    _res.ignore(res.close())\n";
+            hua << "    return ok()\n";
+        } else {
+            hua << "    let res = " << call_expr << "?\n";
+            // Extract primitive/slice/Bytes and immediately release temporary PyObject handle
+            std::string conv = ".to_string()";
+            if (ret_raw == "bool") conv = ".to_bool()";
+            else if (ret_raw == "int") conv = ".to_int()";
+            else if (ret_raw == "float") conv = ".to_float()";
+            else if (ret_raw == "string") conv = ".to_string()";
+            else if (ret_raw == "Bytes") conv = ".to_bytes()";
+            else if (ret_raw == "[]int") conv = ".to_ints()";
+            else if (ret_raw == "[]float") conv = ".to_floats()";
+            else if (ret_raw == "[]string") conv = ".to_strings()";
+            hua << "    let out = res" << conv << "\n";
+            hua << "    _res.ignore(res.close())\n";
+            hua << "    return out\n";
+        }
+    };
+
     if (has_varargs && p_list.empty()) {
         // Variadic positional signature: fn(args []py.Object)
         emit_doc("variadic");
         hua << "pub fn " << base_name << "(args []py.Object) Result<" << hua_ret << ", error.Value> {\n";
-        hua << "    let target = " << py_target_expr << "\n";
-        hua << "    let res = target.call_method(" << json_escape(py_method_name) << ", args)?\n";
-        hua << py_ret_convert_stmt("res", ret_raw);
+        if (use_module_cache) {
+            if (need_env_setup) hua << "    ensure_env()?\n";
+            emit_finish_return("py.call_module_fn(" + json_escape(py_module_name) + ", " + json_escape(py_method_name) + ", args)");
+        } else {
+            hua << "    let target = " << py_target_expr << "\n";
+            emit_finish_return("target.call_method(" + json_escape(py_method_name) + ", args)");
+        }
         hua << "}\n\n";
         if (has_opt && used_names.insert(base_name + "_kw").second) {
             hua << "pub fn " << base_name << "_kw(args []py.Object, kwargs map[string]py.Object) Result<" << hua_ret << ", error.Value> {\n";
-            hua << "    let target = " << py_target_expr << "\n";
-            hua << "    let res = target.call_method_kw(" << json_escape(py_method_name) << ", args, kwargs)?\n";
-            hua << py_ret_convert_stmt("res", ret_raw);
+            if (use_module_cache) {
+                if (need_env_setup) hua << "    ensure_env()?\n";
+                emit_finish_return("py.call_module_fn_kw(" + json_escape(py_module_name) + ", " + json_escape(py_method_name) + ", args, kwargs)");
+            } else {
+                hua << "    let target = " << py_target_expr << "\n";
+                emit_finish_return("target.call_method_kw(" + json_escape(py_method_name) + ", args, kwargs)");
+            }
             hua << "}\n\n";
         }
         return;
     }
+
+    auto emit_body = [&](bool with_kwargs) {
+        if (use_module_cache) {
+            if (need_env_setup) hua << "    ensure_env()?\n";
+        } else {
+            hua << "    let target = " << py_target_expr << "\n";
+        }
+        std::vector<std::string> arg_exprs;
+        std::vector<std::string> temp_vars;
+        for (size_t i = 0; i < p_list.size(); ++i) {
+            const auto& [pname, ptype] = p_list[i];
+            if (ptype == "py.Object") {
+                arg_exprs.push_back(pname);
+            } else if (ptype.starts_with("class:")) {
+                arg_exprs.push_back(pname + ".obj");
+            } else {
+                std::string tv = "_py_a" + std::to_string(i);
+                hua << "    let " << tv << " = " << py_arg_to_obj_expr(pname, ptype) << "\n";
+                arg_exprs.push_back(tv);
+                temp_vars.push_back(tv);
+            }
+        }
+        std::string args_slice_expr = "_PY_EMPTY_ARGS";
+        if (!arg_exprs.empty()) {
+            args_slice_expr = "[";
+            for (size_t i = 0; i < arg_exprs.size(); ++i) {
+                if (i) args_slice_expr += ", ";
+                args_slice_expr += arg_exprs[i];
+            }
+            args_slice_expr += "]";
+        }
+        std::string raw_call;
+        if (use_module_cache) {
+            raw_call = std::string(with_kwargs ? "py.call_module_fn_kw(" : "py.call_module_fn(") +
+                json_escape(py_module_name) + ", " + json_escape(py_method_name) + ", " + args_slice_expr +
+                (with_kwargs ? ", kwargs)" : ")");
+        } else {
+            raw_call = std::string(with_kwargs ? "target.call_method_kw(" : "target.call_method(") +
+                json_escape(py_method_name) + ", " + args_slice_expr +
+                (with_kwargs ? ", kwargs)" : ")");
+        }
+        if (temp_vars.empty()) {
+            emit_finish_return(raw_call);
+        } else {
+            hua << "    let _call_res = " << raw_call << "\n";
+            for (const auto& tv : temp_vars) {
+                hua << "    _res.ignore(" << tv << ".close())\n";
+            }
+            emit_finish_return("_call_res");
+        }
+    };
 
     // Standard typed signature
     emit_doc("");
@@ -535,13 +630,7 @@ void emit_py_callable_wrappers(std::ostringstream& hua,
         hua << p_list[i].first << " " << py_param_to_hua_type(p_list[i].second);
     }
     hua << ") Result<" << hua_ret << ", error.Value> {\n";
-    hua << "    let target = " << py_target_expr << "\n";
-    hua << "    var call_args = List<py.Object>{}\n";
-    for (const auto& [pname, ptype] : p_list) {
-        hua << "    unwrap(list.append(call_args, " << py_arg_to_obj_expr(pname, ptype) << "))\n";
-    }
-    hua << "    let res = target.call_method(" << json_escape(py_method_name) << ", list.snapshot(call_args))?\n";
-    hua << py_ret_convert_stmt("res", ret_raw);
+    emit_body(false);
     hua << "}\n\n";
 
     if (has_opt && used_names.insert(base_name + "_kw").second) {
@@ -551,13 +640,7 @@ void emit_py_callable_wrappers(std::ostringstream& hua,
             hua << p_list[i].first << " " << py_param_to_hua_type(p_list[i].second) << ", ";
         }
         hua << "kwargs map[string]py.Object) Result<" << hua_ret << ", error.Value> {\n";
-        hua << "    let target = " << py_target_expr << "\n";
-        hua << "    var call_args = List<py.Object>{}\n";
-        for (const auto& [pname, ptype] : p_list) {
-            hua << "    unwrap(list.append(call_args, " << py_arg_to_obj_expr(pname, ptype) << "))\n";
-        }
-        hua << "    let res = target.call_method_kw(" << json_escape(py_method_name) << ", list.snapshot(call_args), kwargs)?\n";
-        hua << py_ret_convert_stmt("res", ret_raw);
+        emit_body(true);
         hua << "}\n\n";
     }
 }
@@ -636,19 +719,32 @@ int bind_python_package(const std::string& py_module,
     hua << "**#\n\n";
     hua << "import python as py\n";
     hua << "import std.error as error\n";
-    hua << "import std.list as list\n\n";
+    hua << "import std.list as list\n";
+    hua << "import std.result as _res\n\n";
+
+    hua << "let _PY_EMPTY_ARGS = list.snapshot(List<py.Object>{})\n\n";
+
+    const bool need_env_setup = !venv_dir.empty() || !extra_sys_path.empty();
+    if (need_env_setup) {
+        hua << "fn ensure_env() Result<void, error.Value> {\n";
+        if (!venv_dir.empty()) {
+            hua << "    let _ = py.init(" << json_escape(venv_dir) << ")?\n";
+        }
+        if (!extra_sys_path.empty()) {
+            hua << "    py.add_path(" << json_escape(extra_sys_path) << ")?\n";
+        }
+        hua << "    return ok()\n";
+        hua << "}\n\n";
+    }
 
     hua << "pub fn raw_module() Result<py.Object, error.Value> {\n";
-    if (!venv_dir.empty()) {
-        hua << "    let _ = py.init(" << json_escape(venv_dir) << ")?\n";
-    }
-    if (!extra_sys_path.empty()) {
-        hua << "    py.add_path(" << json_escape(extra_sys_path) << ")?\n";
+    if (need_env_setup) {
+        hua << "    ensure_env()?\n";
     }
     hua << "    return py.import_module(" << json_escape(py_module) << ")\n";
     hua << "}\n\n";
 
-    std::set<std::string> top_names = {"raw_module"};
+    std::set<std::string> top_names = {"raw_module", "ensure_env"};
 
     if (const auto* consts = j_arr(meta, "consts")) {
         for (const auto& c : *consts) {
@@ -678,7 +774,7 @@ int bind_python_package(const std::string& py_module,
             hua << "pub fn " << hua_cls << ".to_string() Result<string, error.Value> { return self.obj.to_string() }\n\n";
 
             if (const JsonData* ctor = j_obj_get(cls, "ctor")) {
-                emit_py_callable_wrappers(hua, ctor, "new_" + hua_cls, "raw_module()?", orig_cls, true, hua_cls, top_names);
+                emit_py_callable_wrappers(hua, ctor, "new_" + hua_cls, true, py_module, need_env_setup, "", orig_cls, true, hua_cls, top_names);
             }
 
             std::set<std::string> method_names = {"raw_object", "close", "to_string"};
@@ -688,7 +784,7 @@ int bind_python_package(const std::string& py_module,
                     std::string hua_m = sanitize_ident(orig_m, "_fn");
                     if (!method_names.insert(hua_m).second) continue;
                     std::set<std::string> local_used;
-                    emit_py_callable_wrappers(hua, m_ptr.get(), hua_cls + "." + hua_m, "self.obj", orig_m, false, "", local_used);
+                    emit_py_callable_wrappers(hua, m_ptr.get(), hua_cls + "." + hua_m, false, py_module, false, "self.obj", orig_m, false, "", local_used);
                 }
             }
             if (const auto* props = j_arr(cls, "props")) {
@@ -699,8 +795,23 @@ int bind_python_package(const std::string& py_module,
                     std::string pret = j_str(p_ptr.get(), "return");
                     if (pret.empty()) pret = "py.Object";
                     hua << "pub fn " << hua_cls << "." << hua_p << "() Result<" << py_param_to_hua_type(pret) << ", error.Value> {\n";
-                    hua << "    let res = self.obj.attr(" << json_escape(orig_p) << ")?\n";
-                    hua << py_ret_convert_stmt("res", pret);
+                    if (pret == "py.Object" || pret.starts_with("class:")) {
+                        hua << "    let res = self.obj.attr(" << json_escape(orig_p) << ")?\n";
+                        hua << py_ret_convert_stmt("res", pret);
+                    } else {
+                        hua << "    let res = self.obj.attr(" << json_escape(orig_p) << ")?\n";
+                        std::string conv = ".to_string()";
+                        if (pret == "bool") conv = ".to_bool()";
+                        else if (pret == "int") conv = ".to_int()";
+                        else if (pret == "float") conv = ".to_float()";
+                        else if (pret == "Bytes") conv = ".to_bytes()";
+                        else if (pret == "[]int") conv = ".to_ints()";
+                        else if (pret == "[]float") conv = ".to_floats()";
+                        else if (pret == "[]string") conv = ".to_strings()";
+                        hua << "    let out = res" << conv << "\n";
+                        hua << "    _res.ignore(res.close())\n";
+                        hua << "    return out\n";
+                    }
                     hua << "}\n\n";
                 }
             }
@@ -711,7 +822,7 @@ int bind_python_package(const std::string& py_module,
         for (const auto& f_ptr : *funcs) {
             std::string orig_f = j_str(f_ptr.get(), "name");
             std::string hua_f = sanitize_ident(orig_f, "_fn");
-            emit_py_callable_wrappers(hua, f_ptr.get(), hua_f, "raw_module()?", orig_f, false, "", top_names);
+            emit_py_callable_wrappers(hua, f_ptr.get(), hua_f, true, py_module, need_env_setup, "", orig_f, false, "", top_names);
         }
     }
 
@@ -860,13 +971,24 @@ std::string stream_filter_clang_ast(const std::string& cmd, const std::string& h
     return kept;
 }
 
+struct CppPodStruct {
+    std::string qual_name;
+    std::string short_name;
+    std::string hua_name;
+    std::vector<std::pair<std::string, std::string>> fields; // (field_name, hua_type)
+    std::shared_ptr<const CStructLayout> layout;
+};
+
 struct MappedType {
     bool valid{};
-    std::string hua_type;     // In package.hua (e.g., "int", "string", "Bytes", "[]int", "Counter")
-    std::string huam_type;    // In _native.huam (e.g., "int", "string", "Bytes", "[]int", "NativeHandle")
-    std::string cpp_storage;  // Local C++ type (e.g., "int64_t", "std::string", "std::vector<uint8_t>")
+    std::string hua_type;     // In package.hua (e.g., "int", "string", "Bytes", "[]int", "Counter", "Rect")
+    std::string huam_type;    // In _native.huam (e.g., "int", "string", "Bytes", "[]int", "NativeHandle", "CStruct")
+    std::string cpp_storage;  // Local C++ type (e.g., "int64_t", "std::string", "crypto_ext::Rect")
     std::string class_name;   // Non-empty if mapped to a bound C++ class handle
     bool is_const_cstr{};
+    bool is_cstruct{};
+    bool is_const_ptr_cstruct{};
+    std::uint64_t cstruct_hash{};
 };
 
 std::string clean_qual_type(std::string t) {
@@ -885,7 +1007,92 @@ std::string clean_qual_type(std::string t) {
     return t;
 }
 
-MappedType map_cpp_type(const std::string& raw_qual, const std::map<std::string, uint32_t>& class_tags, bool allow_void) {
+std::string map_cpp_pod_field_type(std::string raw,
+                                   const std::map<std::string, CppPodStruct>& pod_structs) {
+    auto trim = [](std::string& s) {
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+    };
+    trim(raw);
+    if (raw.find('*') != std::string::npos || raw.find('&') != std::string::npos) return "";
+
+    // Extract fixed array dimensions e.g. `uint8_t[4]` or `float [2][3]`
+    std::string arr_prefix;
+    while (raw.ends_with(']')) {
+        auto open = raw.rfind('[');
+        if (open == std::string::npos) return "";
+        std::string num_s = raw.substr(open + 1, raw.size() - open - 2);
+        trim(num_s);
+        std::size_t n = 0;
+        auto [endp, ec] = std::from_chars(num_s.data(), num_s.data() + num_s.size(), n);
+        if (ec != std::errc{} || endp != num_s.data() + num_s.size() || n == 0 || n > 64) return "";
+        arr_prefix = "[" + std::to_string(n) + "]" + arr_prefix;
+        raw.erase(open);
+        trim(raw);
+    }
+
+    std::string base = clean_qual_type(raw);
+    std::string mapped;
+    if (base == "bool" || base == "_Bool") mapped = "bool";
+    else if (base == "int8_t" || base == "std::int8_t" || base == "signed char" || base == "char") mapped = "i8";
+    else if (base == "uint8_t" || base == "std::uint8_t" || base == "unsigned char") mapped = "u8";
+    else if (base == "int16_t" || base == "std::int16_t" || base == "short" || base == "short int") mapped = "i16";
+    else if (base == "uint16_t" || base == "std::uint16_t" || base == "unsigned short" || base == "unsigned short int") mapped = "u16";
+    else if (base == "int32_t" || base == "std::int32_t" || base == "int") mapped = "i32";
+    else if (base == "uint32_t" || base == "std::uint32_t" || base == "unsigned int" || base == "unsigned") mapped = "u32";
+    else if (base == "long" || base == "long int") mapped = (sizeof(long) == 4) ? "i32" : "i64";
+    else if (base == "unsigned long" || base == "unsigned long int") mapped = (sizeof(unsigned long) == 4) ? "u32" : "u64";
+    else if (base == "int64_t" || base == "std::int64_t" || base == "long long" || base == "long long int" || base == "ptrdiff_t" || base == "std::ptrdiff_t") mapped = "i64";
+    else if (base == "uint64_t" || base == "std::uint64_t" || base == "unsigned long long" || base == "unsigned long long int" || base == "size_t" || base == "std::size_t") mapped = "u64";
+    else if (base == "float") mapped = "f32";
+    else if (base == "double") mapped = "f64";
+    else {
+        for (const auto& [qual, pod] : pod_structs) {
+            if (base == qual || base == pod.short_name) {
+                mapped = pod.hua_name;
+                break;
+            }
+        }
+    }
+    if (mapped.empty()) return "";
+    return arr_prefix + mapped;
+}
+
+std::string hua_zero_expr_for_pod_type(const std::string& t,
+                                       const std::map<std::string, CppPodStruct>& pod_by_hua_name) {
+    if (t.starts_with('[') && !t.starts_with("[]")) {
+        auto close = t.find(']');
+        std::size_t n = 0;
+        std::from_chars(t.data() + 1, t.data() + close, n);
+        std::string inner_zero = hua_zero_expr_for_pod_type(t.substr(close + 1), pod_by_hua_name);
+        std::string out = "[";
+        for (std::size_t i = 0; i < n; ++i) {
+            if (i) out += ", ";
+            out += inner_zero;
+        }
+        out += "]";
+        return out;
+    }
+    if (t == "bool") return "false";
+    if (t == "int") return "0";
+    if (t == "float") return "0.0";
+    if (t == "f32" || t == "f64") return t + "(0.0)";
+    if (t == "i8" || t == "i16" || t == "i32" || t == "i64" ||
+        t == "u8" || t == "u16" || t == "u32" || t == "u64" ||
+        t == "byte" || t == "isize" || t == "usize") {
+        return t + "(0)";
+    }
+    if (pod_by_hua_name.contains(t)) {
+        return "_zero_" + t + "()";
+    }
+    return "0";
+}
+
+MappedType map_cpp_type(const std::string& raw_qual,
+                        const std::map<std::string, uint32_t>& class_tags,
+                        const std::map<std::string, CppPodStruct>& pod_structs,
+                        bool allow_void,
+                        bool is_param) {
     std::string t = clean_qual_type(raw_qual);
     if (allow_void && t == "void") return {true, "void", "void", "void", "", false};
     if (t == "bool" || t == "_Bool") return {true, "bool", "bool", "bool", "", false};
@@ -923,6 +1130,32 @@ MappedType map_cpp_type(const std::string& raw_qual, const std::map<std::string,
     if (t.find("vector<std::string") != std::string::npos || t.find("vector<std::__1::basic_string<char") != std::string::npos ||
         t.find("vector<std::__cxx11::basic_string<char") != std::string::npos) {
         return {true, "[]string", "[]string", "std::vector<std::string>", "", false};
+    }
+
+    // Check POD `@repr(C)` value struct (by value, const&, &&, or input `const T*`)
+    bool is_ptr = false;
+    std::string pod_cand = t;
+    if (pod_cand.ends_with("*")) {
+        is_ptr = true;
+        pod_cand.pop_back();
+        pod_cand = clean_qual_type(pod_cand);
+    }
+    const bool raw_is_const_ptr = is_ptr && is_param &&
+        (raw_qual.find("const ") != std::string::npos || raw_qual.find(" const*") != std::string::npos || raw_qual.find(" const *") != std::string::npos);
+    if (!is_ptr || raw_is_const_ptr) {
+        for (const auto& [qual, pod] : pod_structs) {
+            if (pod_cand == qual || pod_cand == pod.short_name) {
+                MappedType mt;
+                mt.valid = true;
+                mt.hua_type = pod.hua_name;
+                mt.huam_type = "CStruct";
+                mt.cpp_storage = pod.qual_name;
+                mt.is_cstruct = true;
+                mt.is_const_ptr_cstruct = raw_is_const_ptr;
+                mt.cstruct_hash = pod.layout ? pod.layout->layout_hash : 0;
+                return mt;
+            }
+        }
     }
 
     // Check pointer or value/ref to a bound C++ class
@@ -1082,22 +1315,68 @@ void emit_cpp_arg_unpack(std::ostringstream& cpp, size_t arg_idx, const CppParam
             << "        std::vector<uint8_t> " << vname << "(ptr_" << vname << ", ptr_" << vname << " + len_" << vname << ");\n";
     } else if (p.type.huam_type == "[]int") {
         cpp << "        size_t n_" << vname << " = 0;\n"
-            << "        if (!api->slice_len(env, args[" << arg_idx << "], &n_" << vname << ")) return api->abort_error(env, \"expected []int\");\n"
-            << "        " << p.type.cpp_storage << " " << vname << "; " << vname << ".reserve(n_" << vname << ");\n"
-            << "        for (size_t i = 0; i < n_" << vname << "; ++i) {\n"
-            << "            hua_value el = nullptr; int64_t iv = 0;\n"
-            << "            if (!api->slice_get(env, args[" << arg_idx << "], i, &el) || !api->as_int(env, el, &iv)) return api->abort_error(env, \"expected int\");\n"
-            << "            " << vname << ".push_back(static_cast<" << p.type.cpp_storage << "::value_type>(iv));\n"
-            << "        }\n";
+            << "        if (!api->slice_len(env, args[" << arg_idx << "], &n_" << vname << ")) return api->abort_error(env, \"expected []int\");\n";
+        if (p.type.cpp_storage == "std::vector<int64_t>") {
+            cpp << "        std::vector<int64_t> " << vname << "(n_" << vname << ");\n"
+                << "        if (n_" << vname << " > 0) {\n"
+                << "            if (HUA_API_HAS_BULK_SLICE(api)) {\n"
+                << "                if (!api->slice_copy_ints(env, args[" << arg_idx << "], " << vname << ".data(), n_" << vname << ", &n_" << vname << ")) return api->abort_error(env, \"expected int\");\n"
+                << "            } else {\n"
+                << "                for (size_t i = 0; i < n_" << vname << "; ++i) {\n"
+                << "                    hua_value el = nullptr; int64_t iv = 0;\n"
+                << "                    if (!api->slice_get(env, args[" << arg_idx << "], i, &el) || !api->as_int(env, el, &iv)) return api->abort_error(env, \"expected int\");\n"
+                << "                    " << vname << "[i] = iv;\n"
+                << "                }\n"
+                << "            }\n"
+                << "        }\n";
+        } else {
+            cpp << "        " << p.type.cpp_storage << " " << vname << "(n_" << vname << ");\n"
+                << "        if (n_" << vname << " > 0) {\n"
+                << "            if (HUA_API_HAS_BULK_SLICE(api)) {\n"
+                << "                std::vector<int64_t> tmp_" << vname << "(n_" << vname << ");\n"
+                << "                if (!api->slice_copy_ints(env, args[" << arg_idx << "], tmp_" << vname << ".data(), n_" << vname << ", &n_" << vname << ")) return api->abort_error(env, \"expected int\");\n"
+                << "                for (size_t i = 0; i < n_" << vname << "; ++i) " << vname << "[i] = static_cast<" << p.type.cpp_storage << "::value_type>(tmp_" << vname << "[i]);\n"
+                << "            } else {\n"
+                << "                for (size_t i = 0; i < n_" << vname << "; ++i) {\n"
+                << "                    hua_value el = nullptr; int64_t iv = 0;\n"
+                << "                    if (!api->slice_get(env, args[" << arg_idx << "], i, &el) || !api->as_int(env, el, &iv)) return api->abort_error(env, \"expected int\");\n"
+                << "                    " << vname << "[i] = static_cast<" << p.type.cpp_storage << "::value_type>(iv);\n"
+                << "                }\n"
+                << "            }\n"
+                << "        }\n";
+        }
     } else if (p.type.huam_type == "[]float") {
         cpp << "        size_t n_" << vname << " = 0;\n"
-            << "        if (!api->slice_len(env, args[" << arg_idx << "], &n_" << vname << ")) return api->abort_error(env, \"expected []float\");\n"
-            << "        " << p.type.cpp_storage << " " << vname << "; " << vname << ".reserve(n_" << vname << ");\n"
-            << "        for (size_t i = 0; i < n_" << vname << "; ++i) {\n"
-            << "            hua_value el = nullptr; double dv = 0.0;\n"
-            << "            if (!api->slice_get(env, args[" << arg_idx << "], i, &el) || !api->as_float(env, el, &dv)) return api->abort_error(env, \"expected float\");\n"
-            << "            " << vname << ".push_back(static_cast<" << p.type.cpp_storage << "::value_type>(dv));\n"
-            << "        }\n";
+            << "        if (!api->slice_len(env, args[" << arg_idx << "], &n_" << vname << ")) return api->abort_error(env, \"expected []float\");\n";
+        if (p.type.cpp_storage == "std::vector<double>") {
+            cpp << "        std::vector<double> " << vname << "(n_" << vname << ");\n"
+                << "        if (n_" << vname << " > 0) {\n"
+                << "            if (HUA_API_HAS_BULK_SLICE(api)) {\n"
+                << "                if (!api->slice_copy_floats(env, args[" << arg_idx << "], " << vname << ".data(), n_" << vname << ", &n_" << vname << ")) return api->abort_error(env, \"expected float\");\n"
+                << "            } else {\n"
+                << "                for (size_t i = 0; i < n_" << vname << "; ++i) {\n"
+                << "                    hua_value el = nullptr; double dv = 0.0;\n"
+                << "                    if (!api->slice_get(env, args[" << arg_idx << "], i, &el) || !api->as_float(env, el, &dv)) return api->abort_error(env, \"expected float\");\n"
+                << "                    " << vname << "[i] = dv;\n"
+                << "                }\n"
+                << "            }\n"
+                << "        }\n";
+        } else {
+            cpp << "        " << p.type.cpp_storage << " " << vname << "(n_" << vname << ");\n"
+                << "        if (n_" << vname << " > 0) {\n"
+                << "            if (HUA_API_HAS_BULK_SLICE(api)) {\n"
+                << "                std::vector<double> tmp_" << vname << "(n_" << vname << ");\n"
+                << "                if (!api->slice_copy_floats(env, args[" << arg_idx << "], tmp_" << vname << ".data(), n_" << vname << ", &n_" << vname << ")) return api->abort_error(env, \"expected float\");\n"
+                << "                for (size_t i = 0; i < n_" << vname << "; ++i) " << vname << "[i] = static_cast<" << p.type.cpp_storage << "::value_type>(tmp_" << vname << "[i]);\n"
+                << "            } else {\n"
+                << "                for (size_t i = 0; i < n_" << vname << "; ++i) {\n"
+                << "                    hua_value el = nullptr; double dv = 0.0;\n"
+                << "                    if (!api->slice_get(env, args[" << arg_idx << "], i, &el) || !api->as_float(env, el, &dv)) return api->abort_error(env, \"expected float\");\n"
+                << "                    " << vname << "[i] = static_cast<" << p.type.cpp_storage << "::value_type>(dv);\n"
+                << "                }\n"
+                << "            }\n"
+                << "        }\n";
+        }
     } else if (p.type.huam_type == "[]string") {
         cpp << "        size_t n_" << vname << " = 0;\n"
             << "        if (!api->slice_len(env, args[" << arg_idx << "], &n_" << vname << ")) return api->abort_error(env, \"expected []string\");\n"
@@ -1107,6 +1386,16 @@ void emit_cpp_arg_unpack(std::ostringstream& cpp, size_t arg_idx, const CppParam
             << "            if (!api->slice_get(env, args[" << arg_idx << "], i, &el) || !api->as_string(env, el, &sp, &sl)) return api->abort_error(env, \"expected string\");\n"
             << "            " << vname << ".emplace_back(sp ? sp : \"\", sl);\n"
             << "        }\n";
+    } else if (p.type.huam_type == "CStruct") {
+        cpp << "        " << p.type.cpp_storage << " val_" << vname << "{};\n"
+            << "        if (!HUA_API_HAS_CSTRUCT(api) || !api->cstruct_read(env, args[" << arg_idx << "], "
+            << p.type.cstruct_hash << "ULL, &val_" << vname << ", sizeof(val_" << vname << ")))\n"
+            << "            return api->abort_error(env, \"@repr(C) struct layout mismatch\");\n";
+        if (p.type.is_const_ptr_cstruct) {
+            cpp << "        const auto* " << vname << " = &val_" << vname << ";\n";
+        } else {
+            cpp << "        auto& " << vname << " = val_" << vname << ";\n";
+        }
     } else if (p.type.huam_type == "NativeHandle") {
         uint32_t tag = 1;
         for (const auto& [k, v] : class_tags) {
@@ -1165,6 +1454,10 @@ void emit_cpp_return_pack(std::ostringstream& cpp, const MappedType& ret, const 
             << "        std::vector<hua_value> tmp; tmp.reserve(res.size());\n"
             << "        for (const auto& item : res) tmp.push_back(api->string(env, item.data(), item.size()));\n"
             << "        return api->ok_value(env, api->slice_new(env, \"string\", tmp.data(), tmp.size()));\n";
+    } else if (ret.huam_type == "CStruct") {
+        cpp << "        " << ret.cpp_storage << " res = " << call_expr << ";\n"
+            << "        if (!HUA_API_HAS_CSTRUCT(api)) return api->abort_error(env, \"host lacks @repr(C) cstruct ABI\");\n"
+            << "        return api->ok_value(env, api->cstruct_new(env, " << ret.cstruct_hash << "ULL, &res, sizeof(res)));\n";
     } else if (ret.huam_type == "NativeHandle") {
         uint32_t tag = 1;
         for (const auto& [k, v] : class_tags) {
@@ -1228,14 +1521,91 @@ int bind_cpp_package(const fs::path& header_in,
         return 1;
     }
 
-    std::vector<CppClassInfo> classes;
-    std::map<std::string, uint32_t> class_tags;
-    std::vector<const JsonData*> class_nodes;
+    std::vector<CppClassInfo> all_records;
+    std::map<std::string, uint32_t> record_seen;
+    std::vector<const JsonData*> all_record_nodes;
     std::vector<std::pair<std::string, const JsonData*>> func_nodes;
     std::vector<CppConst> consts;
 
     for (const auto& item : *top_arr) {
-        collect_cpp_decls(item.get(), "", filter_ns, classes, class_tags, class_nodes, func_nodes, consts);
+        collect_cpp_decls(item.get(), "", filter_ns, all_records, record_seen, all_record_nodes, func_nodes, consts);
+    }
+
+    // Partition collected records into POD `@repr(C)` value structs vs opaque `NativeHandle` classes.
+    std::vector<CppPodStruct> pod_list;
+    std::map<std::string, CppPodStruct> pod_structs;
+    std::map<std::string, CppPodStruct> pod_by_hua_name;
+    std::vector<CppClassInfo> classes;
+    std::map<std::string, uint32_t> class_tags;
+    std::vector<const JsonData*> class_nodes;
+
+    auto try_classify_pod = [&](const CppClassInfo& rec, const JsonData* cnode, CppPodStruct& out_pod) -> bool {
+        if (j_str(cnode, "tagUsed") == "union") return false;
+        if (const auto* bases = j_arr(cnode, "bases"); bases && !bases->empty()) return false;
+        std::string cur_access = (j_str(cnode, "tagUsed") == "struct") ? "public" : "private";
+        const auto* inner = j_arr(cnode, "inner");
+        if (!inner) return false;
+
+        std::vector<std::pair<std::string, std::string>> fields;
+        std::set<std::string> seen_fnames;
+        for (const auto& m_ptr : *inner) {
+            const JsonData* m = m_ptr.get();
+            std::string mkind = j_str(m, "kind");
+            if (mkind == "AccessSpecDecl") {
+                cur_access = j_str(m, "access");
+                continue;
+            }
+            if (j_bool(m, "isImplicit")) continue;
+            if (mkind == "CXXConstructorDecl" || mkind == "CXXDestructorDecl" || mkind == "CXXMethodDecl" ||
+                mkind == "FunctionTemplateDecl" || mkind == "FriendDecl") {
+                return false;
+            }
+            if (mkind == "FieldDecl") {
+                if (cur_access != "public" || j_bool(m, "isBitfield")) return false;
+                std::string fname = sanitize_ident(j_str(m, "name"), "_f");
+                if (fname.empty() || !seen_fnames.insert(fname).second) return false;
+                const JsonData* tnode = j_obj_get(m, "type");
+                std::string qt = j_str(tnode, "qualType");
+                std::string mapped = map_cpp_pod_field_type(qt, pod_structs);
+                if (mapped.empty()) {
+                    std::string dqt = j_str(tnode, "desugaredQualType");
+                    if (!dqt.empty()) mapped = map_cpp_pod_field_type(dqt, pod_structs);
+                }
+                if (mapped.empty()) return false;
+                fields.emplace_back(fname, mapped);
+            }
+        }
+        if (fields.empty()) return false;
+
+        std::string h_name = sanitize_ident(rec.short_name, "_Struct");
+        auto lookup_cb = +[](const std::string& tname, void* ud) -> const CStructLayout* {
+            const auto* mp = static_cast<const std::map<std::string, CppPodStruct>*>(ud);
+            auto it = mp->find(tname);
+            return (it != mp->end() && it->second.layout) ? it->second.layout.get() : nullptr;
+        };
+        auto layout = compute_c_struct_layout(h_name, fields, lookup_cb, &pod_by_hua_name, nullptr);
+        if (!layout) return false;
+
+        out_pod.qual_name = rec.qual_name;
+        out_pod.short_name = rec.short_name;
+        out_pod.hua_name = h_name;
+        out_pod.fields = std::move(fields);
+        out_pod.layout = std::move(layout);
+        return true;
+    };
+
+    for (size_t ri = 0; ri < all_records.size(); ++ri) {
+        CppPodStruct pod;
+        if (try_classify_pod(all_records[ri], all_record_nodes[ri], pod)) {
+            pod_by_hua_name[pod.hua_name] = pod;
+            pod_structs[pod.qual_name] = pod;
+            pod_list.push_back(std::move(pod));
+        } else {
+            uint32_t tag = static_cast<uint32_t>(classes.size() + 1);
+            class_tags[all_records[ri].qual_name] = tag;
+            classes.push_back({all_records[ri].qual_name, all_records[ri].short_name, tag});
+            class_nodes.push_back(all_record_nodes[ri]);
+        }
     }
 
     std::vector<CppFunc> bound_funcs;
@@ -1253,9 +1623,8 @@ int bind_cpp_package(const fs::path& header_in,
             int idx = 0;
             for (const auto& child : *inner) {
                 if (j_str(child.get(), "kind") != "ParmVarDecl") continue;
-                // Skip parameters with default args? No, include all parameters cleanly.
                 std::string p_raw = j_str(j_obj_get(child.get(), "type"), "qualType");
-                auto mapped = map_cpp_type(p_raw, class_tags, false);
+                auto mapped = map_cpp_type(p_raw, class_tags, pod_structs, false, true);
                 if (!mapped.valid) return false;
                 std::string pname = j_str(child.get(), "name");
                 if (pname.empty()) pname = "arg" + std::to_string(idx);
@@ -1300,7 +1669,7 @@ int bind_cpp_package(const fs::path& header_in,
                     if (mname.empty() || mname.starts_with("_") || mname.starts_with("operator")) continue;
                     bool is_static = (j_str(m, "storageClass") == "static");
                     std::string fn_qt = j_str(j_obj_get(m, "type"), "qualType");
-                    auto ret = map_cpp_type(extract_return_qual_type(fn_qt), class_tags, true);
+                    auto ret = map_cpp_type(extract_return_qual_type(fn_qt), class_tags, pod_structs, true, false);
                     if (!ret.valid) continue;
                     std::vector<CppParam> params;
                     if (!parse_params(m, params)) continue;
@@ -1339,7 +1708,7 @@ int bind_cpp_package(const fs::path& header_in,
     for (const auto& [ns, fnode] : func_nodes) {
         std::string fname = j_str(fnode, "name");
         std::string fn_qt = j_str(j_obj_get(fnode, "type"), "qualType");
-        auto ret = map_cpp_type(extract_return_qual_type(fn_qt), class_tags, true);
+        auto ret = map_cpp_type(extract_return_qual_type(fn_qt), class_tags, pod_structs, true, false);
         if (!ret.valid) continue;
         std::vector<CppParam> params;
         if (!parse_params(fnode, params)) continue;
@@ -1382,11 +1751,17 @@ int bind_cpp_package(const fs::path& header_in,
 
     // 2. Emit `<pkg>_bridge.cpp`
     std::ostringstream cpp;
-    cpp << "// Auto-generated C++ Native ABI v2.1 bridge for `" << pkg_name << "`.\n"
+    cpp << "// Auto-generated C++ Native ABI v2.2 bridge for `" << pkg_name << "`.\n"
         << "#include \"hua/native.h\"\n"
         << "#include " << json_escape(header_include) << "\n"
         << "#include <cstdint>\n#include <cstring>\n#include <exception>\n#include <string>\n#include <vector>\n\n"
         << "namespace {\n";
+
+    for (const auto& pod : pod_list) {
+        cpp << "static_assert(sizeof(" << pod.qual_name << ") == " << pod.layout->size
+            << " && alignof(" << pod.qual_name << ") == " << pod.layout->align
+            << ", \"Hua @repr(C) layout mismatch for " << pod.qual_name << "\");\n";
+    }
 
     for (const auto& cinfo : classes) {
         cpp << "void dtor_tag_" << cinfo.tag << "(void* p) { delete static_cast<" << cinfo.qual_name << "*>(p); }\n"
@@ -1490,6 +1865,22 @@ int bind_cpp_package(const fs::path& header_in,
         << "import " << native_mod << " as native\n"
         << "import std.error as error\n\n";
 
+    for (const auto& pod : pod_list) {
+        hua << "@repr(C)\n"
+            << "pub struct " << pod.hua_name << " {\n";
+        for (const auto& [fname, ftype] : pod.fields) {
+            hua << "    " << fname << " " << ftype << "\n";
+        }
+        hua << "}\n\n"
+            << "fn _zero_" << pod.hua_name << "() " << pod.hua_name << " {\n"
+            << "    return " << pod.hua_name << "{";
+        for (size_t fi = 0; fi < pod.fields.size(); ++fi) {
+            if (fi) hua << ", ";
+            hua << pod.fields[fi].first << ": " << hua_zero_expr_for_pod_type(pod.fields[fi].second, pod_by_hua_name);
+        }
+        hua << "}\n}\n\n";
+    }
+
     for (const auto& cinfo : classes) {
         std::string h_cls = sanitize_ident(cinfo.short_name, "_Type");
         hua << "pub struct " << h_cls << " {\n    raw NativeHandle\n}\n\n"
@@ -1527,12 +1918,16 @@ int bind_cpp_package(const fs::path& header_in,
             first = false;
             std::string pn = fn.params[i].name;
             if (!seen.insert(pn).second) pn += "_" + std::to_string(i);
-            if (!fn.params[i].type.class_name.empty()) call += pn + ".raw";
+            if (fn.params[i].type.is_cstruct) call += "cstruct_pack(" + pn + ")";
+            else if (!fn.params[i].type.class_name.empty()) call += pn + ".raw";
             else call += pn;
         }
         call += ")";
 
-        if (!fn.ret.class_name.empty()) {
+        if (fn.ret.is_cstruct) {
+            hua << "    let raw_cs = " << call << "?\n"
+                << "    return cstruct_unpack(_zero_" << fn.ret.hua_type << "(), raw_cs)\n";
+        } else if (!fn.ret.class_name.empty()) {
             hua << "    let h = " << call << "?\n"
                 << "    return ok(" << fn.ret.hua_type << "{raw: h})\n";
         } else {
@@ -1645,6 +2040,136 @@ int refresh_binding(const fs::path& dir, const fs::path& root, std::ostream& out
     return 1;
 }
 
+int update_project_manifest_deps(const fs::path& project_dir,
+                                 const std::vector<std::pair<std::string, fs::path>>& new_deps,
+                                 std::ostream& out,
+                                 std::ostream& err) {
+    std::error_code ec;
+    fs::path canon_proj = fs::weakly_canonical(project_dir, ec);
+    if (ec || canon_proj.empty()) {
+        err << "error[E7005]: cannot resolve project directory: " << to_utf8(project_dir) << "\n";
+        return 1;
+    }
+    fs::create_directories(canon_proj, ec);
+    fs::path manifest_path = canon_proj / "hua.package.json";
+
+    std::string schema = "hua.package.v1";
+    std::string name = sanitize_ident(to_utf8(canon_proj.filename()), "app");
+    if (name == "std") name = "app";
+    std::string version = "0.1.0";
+    std::map<std::string, std::string> deps;
+    std::map<std::string, std::vector<std::string>> native_libs;
+
+    if (fs::is_regular_file(manifest_path, ec)) {
+        std::ifstream in(manifest_path, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        Value decoded = json_decode(content);
+        const JsonData* root_cfg = extract_json(decoded);
+        if (!root_cfg || !std::holds_alternative<JsonData::Object>(root_cfg->data)) {
+            err << "error[E7005]: invalid JSON in existing " << to_utf8(manifest_path) << "\n";
+            return 1;
+        }
+        if (auto s = j_str(root_cfg, "schema"); !s.empty()) schema = s;
+        if (auto n = j_str(root_cfg, "name"); !n.empty()) name = n;
+        if (auto v = j_str(root_cfg, "version"); !v.empty()) version = v;
+        for (const char* dkey : {"deps", "dependencies"}) {
+            if (const JsonData* dnode = j_obj_get(root_cfg, dkey)) {
+                if (const auto* dobj = std::get_if<JsonData::Object>(&dnode->data)) {
+                    for (const auto& [k, v] : *dobj) {
+                        if (auto ps = j_str(v.get()); !ps.empty()) deps[k] = ps;
+                    }
+                }
+            }
+        }
+        if (const JsonData* lnode = j_obj_get(root_cfg, "native_libs")) {
+            if (const auto* lobj = std::get_if<JsonData::Object>(&lnode->data)) {
+                for (const auto& [plat, arr_node] : *lobj) {
+                    if (const auto* arr = j_arr(arr_node.get())) {
+                        std::vector<std::string> items;
+                        for (const auto& item : *arr) {
+                            if (auto s = j_str(item.get()); !s.empty()) items.push_back(s);
+                        }
+                        native_libs[plat] = std::move(items);
+                    }
+                }
+            }
+        }
+    }
+
+    for (const auto& [dep_name, dep_dir] : new_deps) {
+        if (name == dep_name) name += "_app";
+        fs::path canon_dep = fs::weakly_canonical(dep_dir, ec);
+        if (ec || canon_dep.empty()) {
+            err << "error[E7005]: cannot resolve bound package path: " << to_utf8(dep_dir) << "\n";
+            return 1;
+        }
+        fs::path rel = canon_dep.lexically_relative(canon_proj);
+        auto rel_u8 = rel.generic_u8string();
+        std::string rel_s(rel_u8.begin(), rel_u8.end());
+        while (rel_s.size() > 1 && rel_s.back() == '/') rel_s.pop_back();
+        if (rel_s.empty() || rel_s == "." || rel_s.find(':') != std::string::npos || rel_s.front() == '/') {
+            err << "error[E7005]: cannot express `" << to_utf8(canon_dep) << "` as a relative slash path from `"
+                << to_utf8(canon_proj) << "`\n";
+            return 1;
+        }
+        deps[dep_name] = rel_s;
+    }
+
+    std::ostringstream mf;
+    mf << "{\n"
+       << "  \"schema\": " << json_escape(schema) << ",\n"
+       << "  \"name\": " << json_escape(name) << ",\n"
+       << "  \"version\": " << json_escape(version);
+    if (!deps.empty()) {
+        mf << ",\n  \"deps\": {\n";
+        size_t idx = 0;
+        for (const auto& [k, v] : deps) {
+            mf << "    " << json_escape(k) << ": " << json_escape(v)
+               << (++idx < deps.size() ? "," : "") << "\n";
+        }
+        mf << "  }";
+    }
+    if (!native_libs.empty()) {
+        mf << ",\n  \"native_libs\": {\n";
+        size_t pidx = 0;
+        for (const auto& [plat, items] : native_libs) {
+            mf << "    " << json_escape(plat) << ": [";
+            for (size_t i = 0; i < items.size(); ++i) {
+                if (i) mf << ", ";
+                mf << json_escape(items[i]);
+            }
+            mf << "]" << (++pidx < native_libs.size() ? "," : "") << "\n";
+        }
+        mf << "  }";
+    }
+    mf << "\n}\n";
+
+    fs::path tmp_path = canon_proj / "hua.package.json.tmp";
+    {
+        std::ofstream tf(tmp_path, std::ios::binary | std::ios::trunc);
+        tf << mf.str();
+        tf.flush();
+        if (!tf) {
+            err << "error[E7005]: failed to write " << to_utf8(tmp_path) << "\n";
+            return 1;
+        }
+    }
+    fs::rename(tmp_path, manifest_path, ec);
+    if (ec) {
+        ec.clear();
+        fs::copy_file(tmp_path, manifest_path, fs::copy_options::overwrite_existing, ec);
+        fs::remove(tmp_path, ec);
+        if (ec) {
+            err << "error[E7005]: failed to update " << to_utf8(manifest_path) << "\n";
+            return 1;
+        }
+    }
+    out << "Updated `" << to_utf8(manifest_path) << "` with dependency";
+    for (const auto& [dep_name, _] : new_deps) out << " `" << dep_name << "`";
+    out << "\n";
+    return 0;
+}
+
 } // namespace
 
 int pkg_bind_command(const std::vector<std::string>& args,
@@ -1653,8 +2178,8 @@ int pkg_bind_command(const std::vector<std::string>& args,
                      std::ostream& err) {
     if (args.empty()) {
         err << "usage:\n"
-            << "  hua pkg bind python <module> [-o <dir>] [--name <pkg>] [--venv <dir>] [--sys-path <dir>]\n"
-            << "  hua pkg bind cpp <header.h/.hpp> [-o <dir>] [--name <pkg>] [--lib <lib>] [-I <inc>] [--source <src.cpp>] [--namespace <ns>]\n"
+            << "  hua pkg bind python <module> [-o <dir>] [--name <pkg>] [--venv <dir>] [--sys-path <dir>] [--add] [--project <dir>]\n"
+            << "  hua pkg bind cpp <header.h/.hpp> [-o <dir>] [--name <pkg>] [--lib <lib>] [-I <inc>] [--source <src.cpp>] [--namespace <ns>] [--add] [--project <dir>]\n"
             << "  hua pkg bind --refresh [<dir>]\n";
         return 1;
     }
@@ -1674,6 +2199,8 @@ int pkg_bind_command(const std::vector<std::string>& args,
     std::string target = args[1];
     std::string pkg_name;
     fs::path out_dir;
+    fs::path project_dir = fs::current_path();
+    bool auto_add = false;
     std::string venv_dir, py_exe, extra_sys_path, filter_ns;
     std::vector<std::string> libs, includes, sources;
 
@@ -1684,6 +2211,8 @@ int pkg_bind_command(const std::vector<std::string>& args,
         };
         if (a == "-o" || a == "--out") out_dir = from_utf8(next_val());
         else if (a == "--name") pkg_name = next_val();
+        else if (a == "--add") auto_add = true;
+        else if (a == "--project") project_dir = from_utf8(next_val());
         else if (a == "--venv") venv_dir = next_val();
         else if (a == "--python") py_exe = next_val();
         else if (a == "--sys-path") extra_sys_path = next_val();
@@ -1701,14 +2230,29 @@ int pkg_bind_command(const std::vector<std::string>& args,
 
     if (mode == "python") {
         std::string def_name = pkg_name.empty() ? ("py_" + sanitize_ident(target)) : sanitize_ident(pkg_name);
-        if (out_dir.empty()) out_dir = fs::current_path() / "packages" / def_name;
-        return bind_python_package(target, pkg_name.empty() ? def_name : pkg_name,
-                                   out_dir, venv_dir, py_exe, extra_sys_path, root, out, err);
+        std::string final_name = pkg_name.empty() ? def_name : sanitize_ident(pkg_name, "_pkg");
+        if (out_dir.empty()) out_dir = project_dir / "packages" / final_name;
+        int rc = bind_python_package(target, final_name, out_dir, venv_dir, py_exe, extra_sys_path, root, out, err);
+        if (rc != 0 || !auto_add) return rc;
+        std::vector<std::pair<std::string, fs::path>> add_list = {{final_name, out_dir}};
+        std::error_code ec;
+        fs::path sibling_py = out_dir.parent_path() / "python";
+        fs::path vendor_py = out_dir / "vendor" / "python";
+        if (fs::is_regular_file(sibling_py / "hua.package.json", ec)) {
+            add_list.emplace_back("python", sibling_py);
+        } else if (fs::is_regular_file(vendor_py / "hua.package.json", ec)) {
+            add_list.emplace_back("python", vendor_py);
+        } else if (auto src_py = find_python_pkg_source(root); !src_py.empty()) {
+            add_list.emplace_back("python", src_py);
+        }
+        return update_project_manifest_deps(project_dir, add_list, out, err);
     } else {
         fs::path hp = from_utf8(target);
         std::string def_name = pkg_name.empty() ? sanitize_ident(to_utf8(hp.stem())) : sanitize_ident(pkg_name);
-        if (out_dir.empty()) out_dir = fs::current_path() / "packages" / def_name;
-        return bind_cpp_package(hp, def_name, out_dir, libs, includes, sources, filter_ns, root, out, err);
+        if (out_dir.empty()) out_dir = project_dir / "packages" / def_name;
+        int rc = bind_cpp_package(hp, def_name, out_dir, libs, includes, sources, filter_ns, root, out, err);
+        if (rc != 0 || !auto_add) return rc;
+        return update_project_manifest_deps(project_dir, {{def_name, out_dir}}, out, err);
     }
 }
 

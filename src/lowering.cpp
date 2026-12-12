@@ -366,7 +366,7 @@ struct Lower {
       return;
     }
     if (n.kind == N::Call) {
-      const bool launch = n.children[0]->text == "$core$task_start";
+      const bool launch = n.children[0]->text == "$core$task_start" || n.children[0]->text == "$core$$task_move";
       for (std::size_t i = 0; i < n.children.size(); ++i)
         lexical(*n.children[i], false, i == 0 || (launch && i == 1));
       const auto& callee = *n.children[0];

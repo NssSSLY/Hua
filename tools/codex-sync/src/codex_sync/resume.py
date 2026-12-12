@@ -28,9 +28,12 @@ def render(root: Path) -> str:
     if checkpoints:
         sections.append(f"## 最新检查点（{checkpoints[-1].name}）\n\n{_read(checkpoints[-1], 8000)}")
     recent_history = sorted((directory / "history").glob("*.jsonl"))[-3:]
-    if recent_history:
+    if recent_history and not data.get("compact_context"):
         sections.append("## 近期历史\n\n" + "\n".join(
             f"- {path.name}: {_read(path, 1000)}" for path in recent_history
         ))
-    sections.append("## 当前工作区\n\n" + ("\n".join(git.status_lines(root)) or "干净"))
+    status = git.status_lines(root)
+    if data.get("compact_context") and len(status) > 12:
+        status = [f"共 {len(status)} 项变动，详见 git status --short"]
+    sections.append("## 当前工作区\n\n" + ("\n".join(status) or "干净"))
     return "\n\n".join(sections) + "\n"

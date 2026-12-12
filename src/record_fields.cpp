@@ -9,7 +9,7 @@ std::vector<std::string> sorted_names(std::vector<std::string> names){
     std::sort(names.begin(),names.end());names.erase(std::unique(names.begin(),names.end()),names.end());return names;
 }
 }
-RecordLayout::RecordLayout(std::vector<std::string> fields,std::string name,std::map<std::string,std::string> types):names(sorted_names(std::move(fields))),nominal_name(std::move(name)),annotations(std::move(types)){}
+RecordLayout::RecordLayout(std::vector<std::string> fields,std::string name,std::map<std::string,std::string> types,std::vector<std::string> ordered,bool is_repr_c):names(sorted_names(std::move(fields))),nominal_name(std::move(name)),annotations(std::move(types)),declared_fields(std::move(ordered)),repr_c(is_repr_c){}
 std::size_t RecordLayout::index(const std::string& name)const{
     auto found=std::lower_bound(names.begin(),names.end(),name);
     return found!=names.end()&&*found==name?static_cast<std::size_t>(found-names.begin()):missing;
@@ -17,8 +17,10 @@ std::size_t RecordLayout::index(const std::string& name)const{
 std::shared_ptr<const RecordLayout> record_layout(const Node& declaration){
     std::vector<std::string> names;names.reserve(declaration.children.size());
     for(const auto& field:declaration.children)names.push_back(field->text);
+    std::vector<std::string> ordered = names;
+    const bool is_repr_c = declaration.text.find(" @repr=c") != std::string::npos;
     std::map<std::string,std::string> types;for(const auto& field:declaration.children)if(!field->children.empty())types.emplace(field->text,type_name(*field->children[0]));
-    return std::make_shared<const RecordLayout>(std::move(names),declared_name(declaration),std::move(types));
+    return std::make_shared<const RecordLayout>(std::move(names),declared_name(declaration),std::move(types),std::move(ordered),is_repr_c);
 }
 RecordFields::iterator RecordFields::find(const std::string& name){
     detach();

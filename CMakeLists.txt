@@ -12,7 +12,7 @@ else()
     target_compile_options(hua_frontend PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 add_library(hua_semantics src/entry.cpp src/resume.cpp src/resources.cpp src/file_stdlib.cpp src/stream_stdlib.cpp src/url_stdlib.cpp src/http_winhttp.cpp src/http_stdlib.cpp src/http_server.cpp src/tcp_stdlib.cpp src/signal_stdlib.cpp src/regex_stdlib.cpp src/compress_stdlib.cpp src/gc.cpp src/simd.cpp src/tasks.cpp src/task_engines.cpp src/concurrency_lowering.cpp src/lowering.cpp src/enum_value.cpp src/numeric.cpp src/array.cpp src/record_fields.cpp
-    src/plain_record.cpp src/value.cpp src/sema.cpp src/runtime.cpp src/runtime_abi.cpp src/method_jit.cpp src/interpreter.cpp src/bytecode.cpp src/vm.cpp src/register_vm.cpp src/native.cpp src/native_rt.cpp src/native_external.cpp src/module.cpp src/external.cpp src/archive.cpp src/stdlib.cpp src/text_stdlib.cpp src/unicode_case.cpp src/process_stdlib.cpp src/collections_stdlib.cpp src/callback_stdlib.cpp src/encoding_stdlib.cpp src/random_stdlib.cpp src/crypto_stdlib.cpp src/deque_stdlib.cpp src/time_stdlib.cpp src/timezone.cpp src/zoned_time_stdlib.cpp src/report_stdlib.cpp src/error_stdlib.cpp src/json.cpp src/binary_stdlib.cpp src/algorithm_stdlib.cpp src/math_arithmetic_stdlib.cpp src/system_stdlib.cpp src/filesystem_stdlib.cpp src/hir.cpp src/mir.cpp src/ir_verify.cpp src/ir_bytecode.cpp src/lsp.cpp src/dap.cpp src/pkg_lock.cpp src/pkg_bind.cpp src/embed.cpp)
+    src/plain_record.cpp src/c_layout.cpp src/value.cpp src/sema.cpp src/runtime.cpp src/runtime_abi.cpp src/method_jit.cpp src/interpreter.cpp src/bytecode.cpp src/vm.cpp src/register_vm.cpp src/native.cpp src/native_rt.cpp src/native_external.cpp src/module.cpp src/external.cpp src/archive.cpp src/stdlib.cpp src/text_stdlib.cpp src/unicode_case.cpp src/process_stdlib.cpp src/collections_stdlib.cpp src/callback_stdlib.cpp src/encoding_stdlib.cpp src/random_stdlib.cpp src/crypto_stdlib.cpp src/deque_stdlib.cpp src/time_stdlib.cpp src/timezone.cpp src/zoned_time_stdlib.cpp src/report_stdlib.cpp src/error_stdlib.cpp src/json.cpp src/binary_stdlib.cpp src/algorithm_stdlib.cpp src/math_arithmetic_stdlib.cpp src/system_stdlib.cpp src/filesystem_stdlib.cpp src/hir.cpp src/mir.cpp src/ir_verify.cpp src/ir_bytecode.cpp src/lsp.cpp src/dap.cpp src/pkg_lock.cpp src/pkg_bind.cpp src/embed.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(hua_semantics PUBLIC hua_frontend Threads::Threads)
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -540,6 +540,17 @@ endif()
 
 # D002-c continuation and bounded blocking integration.
 if(BUILD_TESTING)
+    if(WIN32)
+        add_executable(hua_sdk_fiber_stack_tests tests/sdk_fiber_stack_tests.cpp)
+        target_link_libraries(hua_sdk_fiber_stack_tests PRIVATE hua_semantics)
+        if(MSVC)
+            target_link_options(hua_sdk_fiber_stack_tests PRIVATE /STACK:67108864)
+        else()
+            target_link_options(hua_sdk_fiber_stack_tests PRIVATE -static -Wl,--stack,67108864)
+        endif()
+        add_test(NAME sdk_fiber_stack COMMAND hua_sdk_fiber_stack_tests)
+        set_tests_properties(sdk_fiber_stack PROPERTIES TIMEOUT 15 LABELS "runtime-contract")
+    endif()
     add_executable(hua_task_resume_tests tests/task_resume_tests.cpp)
     target_link_libraries(hua_task_resume_tests PRIVATE hua_semantics)
     if(MINGW)
@@ -901,6 +912,34 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/enum_contract_tests.py
         $<TARGET_FILE:hua> ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(enum_contract PROPERTIES TIMEOUT 180 LABELS "runtime-contract")
+    set(HUA_AUDIT_BRIDGE_ARGS "")
+    if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/packages/python/python_native.dll")
+        set(HUA_AUDIT_BRIDGE_ARGS --bridge "${CMAKE_CURRENT_SOURCE_DIR}/packages/python/python_native.dll")
+    endif()
+    add_test(NAME stdlib_p1 COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/stdlib_p1_tests.py $<TARGET_FILE:hua> ${CMAKE_CURRENT_SOURCE_DIR}/huaBin)
+    set_tests_properties(stdlib_p1 PROPERTIES TIMEOUT 90 LABELS "stdlib-contract")
+    if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/huaBin/lib/compiler/hua-generator.exe")
+        add_test(NAME d047_native_sdk COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/d047_native_tests.py --sdk ${CMAKE_CURRENT_SOURCE_DIR}/huaBin)
+        set_tests_properties(d047_native_sdk PROPERTIES TIMEOUT 300 LABELS "native-contract;runtime-contract")
+        add_test(NAME d046_native_sdk COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/d046_native_tests.py
+            --sdk ${CMAKE_CURRENT_SOURCE_DIR}/huaBin nested wrapped_file example)
+        set_tests_properties(d046_native_sdk PROPERTIES TIMEOUT 240 LABELS "native-contract;stdlib-contract")
+    endif()
+    if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/huaBin/lib/compiler/hua-generator.exe")
+        add_test(NAME task_return_sdk COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/task_return_tests.py --sdk ${CMAKE_CURRENT_SOURCE_DIR}/huaBin
+            --bootstrap --release round tcp_back fault deadline)
+        set_tests_properties(task_return_sdk PROPERTIES TIMEOUT 240 LABELS "native-contract;runtime-contract")
+    endif()
+    add_test(NAME ownership_functions COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/p0_ownership_function_tests.py $<TARGET_FILE:hua> ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(ownership_functions PROPERTIES TIMEOUT 90 LABELS "runtime-contract;language-contract")
+    add_test(NAME audit_regressions COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/audit_regressions.py $<TARGET_FILE:hua> ${HUA_AUDIT_BRIDGE_ARGS})
+    set_tests_properties(audit_regressions PROPERTIES TIMEOUT 90 LABELS "runtime-contract;stdlib-contract")
     add_test(NAME stdlib_contract COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/sync_stdlib_contract.py
         --repo ${CMAKE_CURRENT_SOURCE_DIR} --check --self-test)

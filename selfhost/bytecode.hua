@@ -39,6 +39,7 @@ pub struct Structure { name string
     published bool
     enumeration bool
     iface bool
+    repr_c bool
     fields []Field }
 pub struct Function { name string
     site int
@@ -529,7 +530,7 @@ fn generate_verified(c lower.Core, model types.Model) Result<Image> {
                 let field = get(c,child)
                 list.append(fields,Field{name:field.text,type_name:type_text(c,field.children[0]),site:site(s,field)?})?
             }
-            list.append(s.image.structures,Structure{name:name(n),site:site(s,n)?,published:unwrap_or(s.published[n.module+":"+str(n.origin)],false),enumeration:strings.ends_with(n.text," enum"),iface:strings.ends_with(n.text," interface"),fields:list.snapshot(fields)})?
+            list.append(s.image.structures,Structure{name:name(n),site:site(s,n)?,published:unwrap_or(s.published[n.module+":"+str(n.origin)],false),enumeration:strings.ends_with(n.text," enum"),iface:strings.ends_with(n.text," interface"),repr_c:strings.ends_with(n.text," repr_c"),fields:list.snapshot(fields)})?
         }
     }
     for init in list.snapshot(c.initialization) { for id in init.roots {

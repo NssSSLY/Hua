@@ -1,0 +1,2 @@
+pub struct Row { value int }
+struct Hidden { value string }

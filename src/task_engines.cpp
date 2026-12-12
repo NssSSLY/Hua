@@ -1,3 +1,4 @@
+#include "task_handoff.hpp"
 #include "hua/enum_value.hpp"
 #include "hua/interpreter.hpp"
 #include "hua/vm.hpp"
@@ -6,6 +7,18 @@
 #include <limits>
 namespace hua {namespace {
 using I=std::int64_t;
+struct Handoff {
+    std::shared_ptr<Value> slot;
+    TaskPrepare prepare;
+    Handoff(bool moving,const std::vector<Value>& args,RuntimeContext* parent,const SourceSpan& span) {
+        if(!moving)return;
+        if(args.empty()) runtime_error(span,"missing ownership operand","E4104");
+        slot=std::make_shared<Value>();
+        prepare=[target=slot,&args,parent,&span](RuntimeContext& child){
+            *target=receive_move(args[0],*parent,child,span);
+        };
+    }
+};
 Value snapshot(const Value& input,const std::function<Callable(const Callable&,unsigned)>& copy,unsigned depth=0){
     if(depth>64)runtime_error({},"task snapshot contains a cycle or is too deep","E4104");
     if (hua::holds_alternative<TcpAcceptorValue>(input.data)) return input;
@@ -76,15 +89,21 @@ Value Interpreter::isolated(const Value& value,unsigned depth){
 }
 Routine<Value> Interpreter::launch(const Callable& callable,const std::vector<Value>& args,const Node& site,std::vector<I> batch,std::string element,bool contextual){
     validate_callable(callable,site.span);auto type=task_result_type(callable);
+    if(site.text=="$task_move" && type.starts_with("Task<"))
+        runtime_error(site.span,"cannot move into async wrapper","E4104");
     if(batch.empty()&&element.empty()&&type.starts_with("Task<")&&!declared_name(*callable.function).starts_with("$async$"))co_return co_await call(callable,args,site);
     auto heap=std::make_shared<ManagedHeap>(context_->execution_limits.collection_interval);HeapScope heap_scope(*heap);
     auto globals=std::make_shared<Environment>();
     for(const auto& [name,b]:global_.bindings)globals->bindings.emplace(name,Binding{isolated(b.value),b.type,false});
     for(const auto& [name,b]:builtins_.bindings)globals->bindings.emplace(name,b);
     auto fn=cget<Callable>(isolated(Value(callable)).data);std::vector<Value> values;
-    for(const auto& arg:args)values.push_back(isolated(arg));auto copy_site=std::make_shared<Node>(site.kind,site.span);for(const auto& c:site.children)copy_site->add(std::make_unique<Node>(c->kind,c->span,c->text));
+    Handoff handoff(site.text=="$task_move",args,context_,site.span);
+    if(handoff.slot)values.emplace_back();
+    for(std::size_t i=values.size();i<args.size();++i)values.push_back(isolated(args[i]));
+    auto copy_site=std::make_shared<Node>(site.kind,site.span);for(const auto& c:site.children)copy_site->add(std::make_unique<Node>(c->kind,c->span,c->text));
     auto* model=&model_;
-    co_return context_->tasks->start_resumable([model,globals,fn,values=std::move(values),copy_site,batch=std::move(batch),element,contextual](RuntimeContext& context,std::ostream& output)mutable->Routine<Value>{
+    co_return start_admitted(*context_->tasks,[slot=handoff.slot,model,globals,fn,values=std::move(values),copy_site,batch=std::move(batch),element,contextual](RuntimeContext& context,std::ostream& output)mutable->Routine<Value>{
+        if(slot)values.front()=std::move(*slot);
         Interpreter child(*model,output,&context);ExecutionScope execution(child.context_,output);context.type_relations=&model->relations;
         child.global_.bindings=std::move(globals->bindings);child.global_.parent=&child.builtins_;child.environment_=&child.global_;
         // Closures are snapshot environments; only their private global parent is reattached.
@@ -102,7 +121,7 @@ Routine<Value> Interpreter::launch(const Callable& callable,const std::vector<Va
         }catch(...){error=std::current_exception();}
         try{co_await execution.finish_async(bool(error));}catch(...){if(!error)error=std::current_exception();}
         child.global_.bindings.clear();if(error)std::rethrow_exception(error);co_return result;
-    },element.empty()?type:"[]"+element,site.span,heap);
+    },element.empty()?type:"[]"+element,site.span,heap,handoff.prepare);
 }
 Routine<Value> Interpreter::parallel(const std::vector<Value>& args,const Node& site){
     auto work=indices(args,site.span);auto f=cget_if<Callable>(&args[0].data);if(!f)runtime_error(site.span,"parallel requires a Hua kernel","E4104");
@@ -117,11 +136,17 @@ Value VirtualMachine::isolated(const Value& value,unsigned depth){
 }
 Routine<Value> VirtualMachine::launch(const Callable& callable,const std::vector<Value>& args,const Instruction& site,std::vector<I> batch,std::string element,bool contextual){
     validate_callable(callable,site.span);auto type=task_result_type(callable);
+    if(site.text=="$task_move" && type.starts_with("Task<"))
+        runtime_error(site.span,"cannot move into async wrapper","E4104");
     if(batch.empty()&&element.empty()&&type.starts_with("Task<")&&!declared_name(*callable.function).starts_with("$async$")){auto depth=frames_.size(),base=stack_.size();co_await call(callable,args,site);co_await dispatch(depth);if(stack_.size()!=base+1)runtime_error(site.span,"invalid task wrapper result","E6001");co_return pop(site.span);}
     auto heap=std::make_shared<ManagedHeap>(context_->execution_limits.collection_interval);HeapScope heap_scope(*heap);auto globals=std::make_shared<Environment>();
     for(auto env=global_;env;env=env->parent)env->each([&](const auto& name,const auto& b){if(!globals->bindings.contains(name))globals->bindings.emplace(name,Binding{isolated(b.value),b.type,false});});
-    auto fn=cget<Callable>(isolated(Value(callable)).data);std::vector<Value> values;for(const auto& arg:args)values.push_back(isolated(arg));auto* model=&model_;auto* bytecode=bytecode_;
-    co_return context_->tasks->start_resumable([model,bytecode,globals,fn,values=std::move(values),site,batch=std::move(batch),element,contextual](RuntimeContext& context,std::ostream& output)mutable->Routine<Value>{
+    auto fn=cget<Callable>(isolated(Value(callable)).data);std::vector<Value> values;Handoff handoff(site.text=="$task_move",args,context_,site.span);
+    if(handoff.slot)values.emplace_back();
+    for(std::size_t i=values.size();i<args.size();++i)values.push_back(isolated(args[i]));
+    auto* model=&model_;auto* bytecode=bytecode_;
+    co_return start_admitted(*context_->tasks,[slot=handoff.slot,model,bytecode,globals,fn,values=std::move(values),site,batch=std::move(batch),element,contextual](RuntimeContext& context,std::ostream& output)mutable->Routine<Value>{
+        if(slot)values.front()=std::move(*slot);
         VirtualMachine child(*model,output,&context);ExecutionScope execution(child.context_,output);context.type_relations=&model->relations;child.bytecode_=bytecode;child.global_=globals;
         auto attach=[&](const Callable& f){if(f.closure())std::static_pointer_cast<Environment>(f.closure())->parent=child.global_;};attach(fn);for(auto& [_,b]:globals->bindings)if(auto f=cget_if<Callable>(&b.value.data))attach(*f);
         auto invoke=[&](const std::vector<Value>& args)->Routine<Value>{
@@ -142,7 +167,7 @@ Routine<Value> VirtualMachine::launch(const Callable& callable,const std::vector
         if(error)co_await child.cleanup_error();
         try{co_await execution.finish_async(bool(error));}catch(...){if(!error)error=std::current_exception();}
         globals->bindings.clear();if(error)std::rethrow_exception(error);co_return result;
-    },element.empty()?type:"[]"+element,site.span,heap);
+    },element.empty()?type:"[]"+element,site.span,heap,handoff.prepare);
 }
 Routine<Value> VirtualMachine::parallel(const std::vector<Value>& args,const Instruction& site){
     auto work=indices(args,site.span);auto f=cget_if<Callable>(&args[0].data);if(!f)runtime_error(site.span,"parallel requires a Hua kernel","E4104");

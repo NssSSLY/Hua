@@ -1,0 +1,24 @@
+import std.group as g
+struct Row {
+    name string
+    cost int
+}
+fn key(r Row) string { return r.name }
+fn main() {
+    let rows = [Row{name:"a",cost:2}, Row{name:"b",cost:3}, Row{name:"a",cost:5}]
+    let groups = unwrap(g.group_by<Row,string>(rows, key))
+    let counts = g.count_by<Row,string>(rows, key)
+    print(unwrap(counts["a"]), unwrap(groups["a"])[0].cost, unwrap(groups["a"])[1].cost)
+    let unique = unwrap(g.distinct_by<Row,string>(rows, key))
+    let index = unwrap(g.index_by<Row,string>(unique, key))
+    print(unique[0].name, unique[1].name, unwrap(index["a"]).cost)
+    print(unwrap_err(g.index_by<Row,string>(rows, key)))
+    let bad = g.try_count_by<Row,string,string>(rows, fn(r Row) Result<string> {
+        print("key", r.name)
+        if r.cost == 3 { return err("bad key") }
+        return ok(r.name)
+    })
+    print(unwrap_err(bad))
+    var empty []Row = []
+    print(len(g.count_by<Row,string>(empty,key)), len(unwrap(g.group_by<Row,string>(empty,key))))
+}

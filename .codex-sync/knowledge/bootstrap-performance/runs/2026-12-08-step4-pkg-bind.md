@@ -49,3 +49,30 @@
    - `python tests/p3_pkg_lock_tests.py tests/build/hua.exe`：**通过**；
    - `python tests/step2_2_ergonomics_tests.py tests/build/hua.exe` 与 `python tests/step2_2_concurrency_tests.py tests/build/hua.exe`：**通过**。
 3. **平台边界说明**：Windows x64 已在本地完整编译并端到端实测通过；Linux x86_64 代码路径（`dlopen` `libpython3.XX.so` 与 `-fPIC` `.so` 编译）已同步实现，待 Linux 机器实机复验。
+
+## 4. 第 1 批性能优化与易用性增强（同日跟进）
+
+- **改动**：
+  1. `hua_api_v2` 追加 `slice_copy_ints` / `slice_copy_floats`（`HUA_API_HAS_BULK_SLICE`），消除逐元素 `slice_get` 装箱与 `NativeCall::get` `O(N^2)` 线性扫描（`NativeCall::get` 同步升级为尾项快路径 + `>16` 元素哈希索引 O(1) 查找）；
+  2. `packages/python` 增加进程级模块与可调用对象缓存（`call_module_fn` / `call_module_fn_kw`）及 `sys.path` 注入去重，生成的 Python 包装改用直接切片字面量并即时释放临时参数/返回值句柄；
+  3. `hua pkg bind` 新增 `--add [--project <dir>]` 自动创建或原子更新项目 `hua.package.json` 的 `"deps"`（Python 绑定同步登记 `"python"` 运行库）。
+- **同机同输入 A/B 实测对比（Windows x64 `hua.exe run --execution-profile compiler`）**：
+  - C++ `[]int` 切片输入（10,000 元素 × 200 次 = 200 万元素）：`7,396.79 ms` → **`3.05 ms`**（`3,698.4 ns/elem` → **`1.525 ns/elem`**，**提速 `2,424.7×`**）；
+  - C++ 标量调用（100,000 次 `fast_add`）：`269.70 ms` → **`162.30 ms`**（`2.70 µs/call` → **`1.62 µs/call`**，**提速 `1.66×`**）；
+  - Python 绑定函数调用（5,000 次 `pm.sqrt`）：`103.69 ms` → **`67.96 ms`**（`20.74 µs/call` → **`13.59 µs/call`**，**提速 `1.53×`**，追平手动缓存句柄 `12.17 µs/call` 且零临时句柄残留）；
+  - C++ `Bytes` 1 MiB × 200 次往返：保持 **`1,214 MB/s` 单向（`2.43 GB/s` 双向）**；
+  - 真实三方 Python 包探测：`math`、`zlib`、`yaml`（32 类 26 函数）、`numpy`（32 类 128 函数 4 常量）一键 `hua pkg bind python` 全部零修改通过 `hua check`。
+
+## 5. 第 2 批：`HUA-D047` 第二片 `@repr(C)` 结构体互传（同日跟进）
+
+- **身份/输入**：用户确认语法偏好 `@repr(C)`，指示不等 `iede` 电脑合流直接在 `master` 开启第 2 批，完成后再合流校验；约束保持不递增 HUAB（沿用 format 30 + 结构元数据 `repr_c` 标记）。
+- **改动**：
+  - 新增 [include/hua/c_layout.hpp](../../../../include/hua/c_layout.hpp)、[src/c_layout.cpp](../../../../src/c_layout.cpp)：按声明顺序（`RecordLayout::declared_fields`，因 `names` 按字母排序）计算 C ABI 偏移/对齐/尾填充与 64 位 FNV-1a 布局哈希，实现 `cstruct_pack`/`cstruct_bytes`/`cstruct_unpack`；`CStruct` 以保留名结构承载，不新增 `Value` 变体。
+  - 宿主前端/运行时：`parser.cpp`（`@repr(C)` 仅 struct，其余 E2002）、`sema.cpp`（字段白名单、非空、无环 E3004；`sizeof`/`alignof`；三个内建类型规则）、`array.cpp`、`record_fields.cpp`、`runtime.cpp`（`cstruct_unpack` 二元参数）、`archive.cpp`、`module.cpp`（`CStruct` 进入保留名与链接原语表，修复 `$10$CStruct` 前缀误链接）、`lsp.cpp`。
+  - Native ABI：`HUA_CSTRUCT = 10`、`cstruct_read`/`cstruct_new`、`HUA_API_HAS_CSTRUCT`。
+  - `selfhost/`：parser/modules/types/lowering/bytecode/bytecode_verify/archive 同步；`stdlib_manifest.json` 核心内建追加 3 项并经 `sync_stdlib_contract.py --write` 重新生成 `catalog.hua` 等。
+  - `hua pkg bind cpp`：无基类、无用户声明成员函数、字段公开非位域且均在白名单的记录自动生成 `@repr(C) pub struct` + `_zero_<T>()`，桥接 C++ 生成 `static_assert(sizeof/alignof)` 与 `cstruct_read`/`cstruct_new`（按值、`const T&`、`T&&`、输入 `const T*`）。
+- **过程中失败与修复**：① `c_layout.cpp` 误含不存在的 `hua/diagnostic.hpp`；② 链接器未把 `CStruct` 视为原语（`unknown type '$10$CStruct'`）；③ 运行时 `cstruct_unpack` 仍按一元参数校验（`E4003 builtin argument count mismatch`）；④ 负例夹具含分号（E1001）改为换行；⑤ 自举 `catalog.core` 缺 `cstruct_*`（E3001）→ 补清单重新生成；⑥ 测试中 `hua run selfhost/archive_main.hua` 超 90 秒（宿主构建自举编译器约 214–224 秒，`HUA-D036`）→ 改为先 `hua build` 编译器 HUAB（600 秒上限，可用 `HUA_SELFHOST_COMPILER_HUAB` 复用）。
+- **验证（Windows x64）**：`python tests/step4_pkg_bind_tests.py` 全过，含 C++ `Vec2`（8B/4）与带填充嵌套 `PacketHeader`（32B/8）POD 绑定与 `static_assert`、`interpret`/`run`/无源码 HUAB、6 项 `@repr(C)` 编译期负例，以及自举编译器产出 HUAB 执行输出 `16 8 9 123456789`。CTest 回归结果见下行。
+- **CTest（2026-12-09 记录）**：`semantics_runtime`、`record_layout`、`archives_extensions`、`vm_modules`、`lsp_protocol`、`frontend`、`cli_contract`、`binary_collections`、`struct_cow` 通过；`stdlib_contract` 仅报 SDK 漂移（`huaBin/src/compiler/` 的 `stdlib_manifest.json`/`catalog.hua`/`archive.hua`/`types.hua`/`modules.hua` 与 `selfhost/` 不同），属于 `selfhost/` 修改后未重装配 `huaBin` 的预期结果，`sync_stdlib_contract.py --repo .` 检查模式本身通过。`hua_operand_stack_tests` 目标因缺少 `experimental/s2-1/operand_stack.hpp` 无法编译，为既有问题，与本批无关。
+- **未验证**：Linux x86_64；`--release` 原生后端对 `cstruct_*` 未接入（`native_mode = pending`）。

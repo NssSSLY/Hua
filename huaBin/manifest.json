@@ -1,13 +1,13 @@
 {
   "compiler_entry": "src/compiler/archive_main.hua",
   "compiler_seed": {
-    "crc32": 2307833782,
+    "crc32": 1942364147,
     "format": 17,
     "invocation": "bin/hua.exe run <compiler.huab> --execution-profile compiler -- <source> <output.huab>",
     "native_abi": 1,
     "path": "lib/bootstrap/compiler.huab",
     "producer": "bin/hua.exe build",
-    "producer_sha256": "44ae3e4f0f55e298c34661e7ef23955e8483157104d014bc603dd3ebeec0f3ff"
+    "producer_sha256": "a48e2dd75a205e3e0df922d85e1739870cd9dd759382d87913ce6e595aa83bd4"
   },
   "files": {
     "bin/hua-build.ps1": {
@@ -17,16 +17,16 @@
       "source": "scripts/hua-build.ps1"
     },
     "bin/hua.exe": {
-      "bytes": 7881216,
+      "bytes": 8352256,
       "role": "host",
-      "sha256": "44ae3e4f0f55e298c34661e7ef23955e8483157104d014bc603dd3ebeec0f3ff",
-      "source": "tests/build/hua.exe"
+      "sha256": "a48e2dd75a205e3e0df922d85e1739870cd9dd759382d87913ce6e595aa83bd4",
+      "source": "hua.exe"
     },
     "bin/wasmtime.dll": {
       "bytes": 22389760,
       "role": "host_dependency",
       "sha256": "2867257c069c5fa01f2a823bdb66c9ae3ab98dfcea016991cfd0f709f35fc837",
-      "source": "tests/build/wasmtime.dll"
+      "source": "wasmtime.dll"
     },
     "examples/frontend_modules/main.hua": {
       "bytes": 216,
@@ -47,9 +47,9 @@
       "source": "include/hua/archive.hpp"
     },
     "include/hua/ast.hpp": {
-      "bytes": 1709,
+      "bytes": 1722,
       "role": "runtime_header",
-      "sha256": "1429d9d1ea50df1d5bc959593d065d954add0930d68425b6db7601b9fc7b559f",
+      "sha256": "60d1ce4669ae56cf87943e7f590b79d2b89d01e2651364ec386b5da08f706193",
       "source": "include/hua/ast.hpp"
     },
     "include/hua/bytecode.hpp": {
@@ -57,6 +57,12 @@
       "role": "runtime_header",
       "sha256": "76fc6828276e7625cee4ee86741f2697e9941f0ee428747da0381d4b208f4490",
       "source": "include/hua/bytecode.hpp"
+    },
+    "include/hua/c_layout.hpp": {
+      "bytes": 3767,
+      "role": "runtime_header",
+      "sha256": "f8f65814f04bc45cb96238cb78dcbc0004c350bb31fe374bb7ab82312178eaaa",
+      "source": "include/hua/c_layout.hpp"
     },
     "include/hua/callback.hpp": {
       "bytes": 1227,
@@ -160,6 +166,12 @@
       "sha256": "f9f5c174325ddfe82e8aee1917cea98bc128dd7ffb4992c41727fd05cb069a51",
       "source": "include/hua/gc_index.hpp"
     },
+    "include/hua/generated_sdk_modules.inc": {
+      "bytes": 829,
+      "role": "runtime_header",
+      "sha256": "aef09507f8e614f90e0e4b50ff4b77c83ab1768e89ae92c3b0c945b7cfc7c7cd",
+      "source": "include/hua/generated_sdk_modules.inc"
+    },
     "include/hua/http_backend.hpp": {
       "bytes": 2289,
       "role": "runtime_header",
@@ -227,9 +239,9 @@
       "source": "include/hua/module.hpp"
     },
     "include/hua/native.h": {
-      "bytes": 4188,
+      "bytes": 6206,
       "role": "runtime_header",
-      "sha256": "0842022b52467ebaddc0dce169bf761ec1bfbc2d121ba638af3e4185173187aa",
+      "sha256": "1ae12fd2ddbc63d98ec108d2e0b40b099653c17d570a6df8184bc672ab21f457",
       "source": "include/hua/native.h"
     },
     "include/hua/native_backend.hpp": {
@@ -245,9 +257,9 @@
       "source": "include/hua/native_external.hpp"
     },
     "include/hua/native_rt.hpp": {
-      "bytes": 97384,
+      "bytes": 97502,
       "role": "runtime_header",
-      "sha256": "19cc39d65d4a22d722dc61fff5d561c7b95204f67ad23053710d70ce46b105cf",
+      "sha256": "72baed4e5885b3e1ccb17c988e3548da3f23a42e00bbe60cabcc7817d0ae2488",
       "source": "include/hua/native_rt.hpp"
     },
     "include/hua/native_scalar.hpp": {
@@ -267,6 +279,12 @@
       "role": "runtime_header",
       "sha256": "a5c67a4cc025cbf62d96c7d2c0c15be5f4209ccb5b32d2a835086464865c50bb",
       "source": "include/hua/performance.hpp"
+    },
+    "include/hua/pkg_bind.hpp": {
+      "bytes": 447,
+      "role": "runtime_header",
+      "sha256": "5051de1c8a9fb1964c6ff05ad84ee9fda8a3bd67531a8f20d56e43430b920c1d",
+      "source": "include/hua/pkg_bind.hpp"
     },
     "include/hua/pkg_lock.hpp": {
       "bytes": 378,
@@ -301,13 +319,13 @@
     "include/hua/release_runtime.json": {
       "bytes": 140225,
       "role": "precompiled_header",
-      "sha256": "7691122d69a52677d09484a70ebe108864b878752ff04e1d88057d8367ce04f0",
+      "sha256": "404e7b6d1865ebc3a6ed7a5d69a40edecc0f3b475367da1804c6138c9ca44132",
       "source": "include/hua/native_rt.hpp"
     },
     "include/hua/release_runtime.pch": {
-      "bytes": 35531588,
+      "bytes": 35607120,
       "role": "precompiled_header",
-      "sha256": "4698653743c254529549359475f0f4afec4bdf6f44e4fc9454a3053d6f93a66d",
+      "sha256": "c8d3dc32aa798f8ffa8c5cd8ae56080cb5cac9eff580fb74cc56c60fe25f2a55",
       "source": "include/hua/native_rt.hpp"
     },
     "include/hua/resources.hpp": {
@@ -317,9 +335,9 @@
       "source": "include/hua/resources.hpp"
     },
     "include/hua/resume.hpp": {
-      "bytes": 1847,
+      "bytes": 1966,
       "role": "runtime_header",
-      "sha256": "21974e30413f8c63f33770d1351819321ebffbc6119b089d4c86bba75a672497",
+      "sha256": "ff4dc6554824b1ca1d18612a6677911e741c7ae9fd2da8913bb5bda711ce2939",
       "source": "include/hua/resume.hpp"
     },
     "include/hua/routine.hpp": {
@@ -329,9 +347,9 @@
       "source": "include/hua/routine.hpp"
     },
     "include/hua/runtime.hpp": {
-      "bytes": 1836,
+      "bytes": 1881,
       "role": "runtime_header",
-      "sha256": "2ecfd54fffbabf8e8cca2d562c42573f96300a5cb94bece36439908b53a26587",
+      "sha256": "1790c7b9d178b61e25bfd5c9838ca5a72bfd7c94862db9a686b9aee05315d640",
       "source": "include/hua/runtime.hpp"
     },
     "include/hua/runtime_abi.hpp": {
@@ -341,9 +359,9 @@
       "source": "include/hua/runtime_abi.hpp"
     },
     "include/hua/sema.hpp": {
-      "bytes": 6279,
+      "bytes": 6491,
       "role": "runtime_header",
-      "sha256": "60906c7e34294ee5cfb1787ad9c03668ce5a4e5ee0acaa1768dd146d46660e63",
+      "sha256": "35cfa2a45f4ff38a82044c9e52a3efbe777a47f34859409ef10f7804ad1aabe4",
       "source": "include/hua/sema.hpp"
     },
     "include/hua/sema_profile.hpp": {
@@ -383,9 +401,9 @@
       "source": "include/hua/tagged.hpp"
     },
     "include/hua/tasks.hpp": {
-      "bytes": 3445,
+      "bytes": 3807,
       "role": "runtime_header",
-      "sha256": "65ebfcb96e5733f3d264a361df8dbb3d393c4553fa3deaa77872100dff443d6d",
+      "sha256": "1e38c845bef7655fb53b93ff430e59b052da07d36039188461b004aefa44e535",
       "source": "include/hua/tasks.hpp"
     },
     "include/hua/tcp_socket.hpp": {
@@ -401,9 +419,9 @@
       "source": "include/hua/token.hpp"
     },
     "include/hua/value.hpp": {
-      "bytes": 30659,
+      "bytes": 30906,
       "role": "runtime_header",
-      "sha256": "00a9e56018f6d27370273df58990b0368f00f6b2870232735b6cc2a9975e5868",
+      "sha256": "70019619094f4ada863cbcb5ba9f924fb533a7373b8216ebc71bc7525a7ffa16",
       "source": "include/hua/value.hpp"
     },
     "include/hua/vm.hpp": {
@@ -413,52 +431,52 @@
       "source": "include/hua/vm.hpp"
     },
     "lib/bootstrap/compiler.huab": {
-      "bytes": 6124832,
+      "bytes": 6258560,
       "role": "compiler_seed",
-      "sha256": "2c080711bf2237d9dcf1a7dafafb21484f986f57408eb8877fbd02535fa0cd18",
+      "sha256": "38a30893d693cc1ea81c02ab35f9fce1b77b161f4fdbc0205911071913f101a3",
       "source": "src/compiler/archive_main.hua"
     },
     "lib/compiler/format.huab": {
-      "bytes": 1485246,
+      "bytes": 1515461,
       "role": "formatter",
-      "sha256": "c159c019c334adf1b56793215a14041b00589569692a07889bd57f288e653ef8",
+      "sha256": "59de6edd86d8749c153068d14726eef0d2f6777d63b5bb3cc27ad46f618b1599",
       "source": "src/compiler/format_main.hua"
     },
     "lib/compiler/hua-archive.exe": {
-      "bytes": 35075072,
+      "bytes": 24726016,
       "role": "native_compiler",
-      "sha256": "752744665cc331be0abbcb31a408653301219dd49b92a52dc2d1558fc44bd83d",
-      "source": "tests/build/archive.exe"
+      "sha256": "181f078412bfc477600a029d5aa02f2f653219fd5a5fde831505551175ce047d",
+      "source": "archive.exe"
     },
     "lib/compiler/hua-generator.exe": {
-      "bytes": 37607936,
+      "bytes": 27209216,
       "role": "native_compiler",
-      "sha256": "46bb715c9e562b75437cf49ad576c7ff31ab2d874177c2d13661f874cb4ed91e",
-      "source": "tests/build/generator.exe"
+      "sha256": "bd00bc8672a6197f642d87766002cc8e2337ce06a8d036e618b63c581e5954be",
+      "source": "generator.exe"
     },
     "lib/compiler/release.huab": {
-      "bytes": 318049,
+      "bytes": 321234,
       "role": "release_driver",
-      "sha256": "a3c38d51616cfb6b29d5d37705cad3d2873f688f5e465c53f43c82aa75659541",
+      "sha256": "c94769ce1f9985c8918e37998fdbcde40b2191889d53901af1c30f23d27dcf10",
       "source": "src/compiler/release_main.hua"
     },
     "lib/windows-x86_64/hua_native_scalar.obj": {
       "bytes": 57946,
       "role": "target_runtime",
-      "sha256": "b49ce3a1ad57a66307260de9846afa627fea3f6c7763415d2d23315967c81128",
+      "sha256": "e5c25cef6d633dc13aae709f1b7138d0947c2b54eda5a151780cc7ce04869561",
       "source": "src/native_scalar.cpp"
     },
     "lib/windows-x86_64/libhua_frontend.a": {
-      "bytes": 349192,
+      "bytes": 365528,
       "role": "target_runtime",
-      "sha256": "829b116752d282dc1ee6a529a83f97fec45cc2ba5059972de45974bc0d01090a",
-      "source": "tests/build/libhua_frontend.a"
+      "sha256": "d9024cbc6966897de1f2dbfd56b79b04de9af269a1bfc3c7d93326469460da91",
+      "source": "libhua_frontend.a"
     },
     "lib/windows-x86_64/libhua_semantics.a": {
-      "bytes": 15839932,
+      "bytes": 17056310,
       "role": "target_runtime",
-      "sha256": "652824ba88eb51cf16a37cfd95b0076d9dcdaef41bc27744465e88c24f7dfc8c",
-      "source": "tests/build/libhua_semantics.a"
+      "sha256": "b3e607a95a030075b1a4b427b7fac391c7788f40af57601c50e155a299945673",
+      "source": "libhua_semantics.a"
     },
     "licenses/Hua.txt": {
       "bytes": 11357,
@@ -476,7 +494,7 @@
       "bytes": 12243,
       "role": "license",
       "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
-      "source": "tests/build/wasmtime-LICENSE.txt"
+      "source": "wasmtime-LICENSE.txt"
     },
     "licenses/timezone-data.txt": {
       "bytes": 14497,
@@ -484,10 +502,34 @@
       "sha256": "23fffa4a1f45135ba81528321681680e5c915f3df3d3cc18bdca97415107647d",
       "source": "src/timezone-data.NOTICE"
     },
+    "packages/python/hua.package.json": {
+      "bytes": 209,
+      "role": "python_bridge",
+      "sha256": "34ff23e58372914e8c111d9d9e4c3f5160bc1c5227dc0b7d0b4a56fca7871974",
+      "source": "packages/python/hua.package.json"
+    },
+    "packages/python/package.hua": {
+      "bytes": 7672,
+      "role": "python_bridge",
+      "sha256": "6a4141e745427a1d1830afeef5e4087a5c0772cf8b46363dd88b81b31c7024ac",
+      "source": "packages/python/package.hua"
+    },
+    "packages/python/python_native.dll": {
+      "bytes": 1627648,
+      "role": "python_bridge",
+      "sha256": "77e076f181b538fd847d96e69baa5608e81e5a3b2585fd44ba044e781ff583a8",
+      "source": "packages/python/python_native.dll"
+    },
+    "packages/python/python_native.huam": {
+      "bytes": 3201,
+      "role": "python_bridge",
+      "sha256": "fc8c6efc5948e1d7ae6d64165009115649bd8a93cd2a5b45f3c823ca81b66c9a",
+      "source": "packages/python/python_native.huam"
+    },
     "src/compiler/archive.hua": {
-      "bytes": 17091,
+      "bytes": 17547,
       "role": "compiler_source",
-      "sha256": "c974e9b2b9c0036282793c19dfbf5afe3f9ddc9639cf45a30f6b1bc8eda8a7a2",
+      "sha256": "e87afec820a1b2b5f87d93ade5a7fc5a6e5f3d8bd076a2c20c3506a53da34eaa",
       "source": "selfhost/archive.hua"
     },
     "src/compiler/archive_main.hua": {
@@ -497,33 +539,33 @@
       "source": "selfhost/archive_main.hua"
     },
     "src/compiler/ast_pool.hua": {
-      "bytes": 15320,
+      "bytes": 15342,
       "role": "compiler_source",
-      "sha256": "390364c55e23116d1c62d5ebf15401c2f7b5b1387143dd3062d1bfb94112a9cc",
+      "sha256": "d8b87618c1d8d682756017c2c11f56cbabd36ef4a035310b2e29585b6d519c9e",
       "source": "selfhost/ast_pool.hua"
     },
     "src/compiler/bytecode.hua": {
-      "bytes": 27002,
+      "bytes": 27061,
       "role": "compiler_source",
-      "sha256": "e07edb40684c820ba31f995c484929759b6d0951e505099f7206b7a3e273c919",
+      "sha256": "8ee7da23e19ab39c83aa18f69f1a2a1ad250d86e5cbb550d07f0c3281325edbc",
       "source": "selfhost/bytecode.hua"
     },
     "src/compiler/bytecode_verify.hua": {
-      "bytes": 17942,
+      "bytes": 17976,
       "role": "compiler_source",
-      "sha256": "bf385e65aede359eccfeff0f41817af61d6a0064fa56326b00d44ed08b4d0623",
+      "sha256": "17e62830953fa923f31b5348781976c4722e6a5cf071a875e3deb1faec26b267",
       "source": "selfhost/bytecode_verify.hua"
     },
     "src/compiler/capabilities.hua": {
-      "bytes": 74174,
+      "bytes": 74380,
       "role": "compiler_source",
-      "sha256": "cf364dd6761d4d7cbfdd41c1f5352ff4a7087fdff8a6e3e9bb8f148b6fca2ead",
+      "sha256": "03686a20e7bd7465dd1e0017c33829ef7ce77d18ebb33133b2973d22ee46b3ec",
       "source": "selfhost/capabilities.hua"
     },
     "src/compiler/catalog.hua": {
-      "bytes": 9639,
+      "bytes": 10400,
       "role": "compiler_source",
-      "sha256": "2c1f0f253b18f36ac17b9fe8db4b3f11529d9d97322db9cb5b1833e5e9bc0d13",
+      "sha256": "34cf27ac79f67a76482fdc2396c53e2f74572c6b54eb983bc6bc2f61f34933b7",
       "source": "selfhost/catalog.hua"
     },
     "src/compiler/contract.json": {
@@ -539,9 +581,9 @@
       "source": "selfhost/format_main.hua"
     },
     "src/compiler/generics.hua": {
-      "bytes": 12728,
+      "bytes": 13215,
       "role": "compiler_source",
-      "sha256": "56dbfdd1563e5c828c5b3787f07d44081d0361fd16d00b7e9a6d3e1dcb0ac5f9",
+      "sha256": "beac96d8b72b5e49db48415e3eebb48297ed429fb607bdec038cd2a869efde43",
       "source": "selfhost/generics.hua"
     },
     "src/compiler/lexer.hua": {
@@ -551,21 +593,21 @@
       "source": "selfhost/lexer.hua"
     },
     "src/compiler/lowering.hua": {
-      "bytes": 28401,
+      "bytes": 28999,
       "role": "compiler_source",
-      "sha256": "d10a4661b1536850c628530b99971b15122135d8b45861c91a0a105546765f0e",
+      "sha256": "cbe47906307227b4b8534b0290974a353e56dd2cb30e292a65e86a2040343715",
       "source": "selfhost/lowering.hua"
     },
     "src/compiler/modules.hua": {
-      "bytes": 54503,
+      "bytes": 55029,
       "role": "compiler_source",
-      "sha256": "bb1a9f84404d3a3f724f72859516e7cb3b1f1f2d1ba2eadf858e5e4a977ae2aa",
+      "sha256": "a2576a09b897471a04b9206c80bf2855f29b07c231062fd11fa148aefa54bbce",
       "source": "selfhost/modules.hua"
     },
     "src/compiler/native_cpp.hua": {
-      "bytes": 104006,
+      "bytes": 119272,
       "role": "compiler_source",
-      "sha256": "ef65ab04e47733bca54c0912006ee77dd9a7ef357d8b4d871c0a4b3538d14b09",
+      "sha256": "79566be7cf63db0e77a12883dd7b8c7c18d7888184707903068568225860ae87",
       "source": "selfhost/native_cpp.hua"
     },
     "src/compiler/native_main.hua": {
@@ -581,9 +623,9 @@
       "source": "selfhost/origin_pool.hua"
     },
     "src/compiler/parser.hua": {
-      "bytes": 53160,
+      "bytes": 55795,
       "role": "compiler_source",
-      "sha256": "49b61c925971f293b901ae9bc516b01abf867f998b953a9c453a883ba297e417",
+      "sha256": "ea13d3fdaae3a500df07dbe9b8789f0c8bbfa11006d3d7d9aeb20d0d98927731",
       "source": "selfhost/parser.hua"
     },
     "src/compiler/release_cache.hua": {
@@ -593,21 +635,21 @@
       "source": "selfhost/release_cache.hua"
     },
     "src/compiler/release_main.hua": {
-      "bytes": 21608,
+      "bytes": 22125,
       "role": "driver_source",
-      "sha256": "1e48a7e7bd350ade81110f9274ee085c39ae82a951db319afb362b9a8f625f67",
+      "sha256": "5752c38e9b6115d9e59ed8ae0ba7da5494c84eea67da7a8c06d8346d4fc0ba90",
       "source": "selfhost/release_main.hua"
     },
     "src/compiler/signatures.hua": {
-      "bytes": 66698,
+      "bytes": 67306,
       "role": "compiler_source",
-      "sha256": "87dc36eb1b79790cd0f9477770c46de6b38cc1f4f213073cd2a47a5c14de5cb4",
+      "sha256": "7f99ab94d486cb65c7af8042a0e4a7bce06c4b6ffd8404ab3d05b3eee1dfb5d0",
       "source": "selfhost/signatures.hua"
     },
     "src/compiler/stdlib_manifest.json": {
-      "bytes": 316270,
+      "bytes": 319512,
       "role": "compiler_contract",
-      "sha256": "376775f2800ce827f23a24df7d0ffb9ab15967c1964a4dbc1aff117d44a625ff",
+      "sha256": "3268e966b159e07e57d243ea5f946e4b280a61c00738b295dddc9f146f1ec99a",
       "source": "selfhost/stdlib_manifest.json"
     },
     "src/compiler/type_rules.hua": {
@@ -617,9 +659,9 @@
       "source": "selfhost/type_rules.hua"
     },
     "src/compiler/types.hua": {
-      "bytes": 104620,
+      "bytes": 111225,
       "role": "compiler_source",
-      "sha256": "7e1daf7c76c000638016d59be27639471945f84a6e463e19159dd3358aa6d534",
+      "sha256": "e66064ee2bba707088413c9606bf1917b547289e8f8683631819401f522bfdc9",
       "source": "selfhost/types.hua"
     },
     "src/std/alg_integer.hua": {
@@ -634,17 +676,41 @@
       "sha256": "5d75dde2ca2c498229d60cb00e9f4ac48062aa104c82336bbf819bcce421be92",
       "source": "std/cli.hua"
     },
-    "src/std/csv.hua": {
-      "bytes": 9472,
+    "src/std/conc.hua": {
+      "bytes": 4017,
       "role": "stdlib_source",
-      "sha256": "0231c5357f2cb0b916ae1fe20adbe07de1e465cf9b8e04595ae967147fb1d473",
+      "sha256": "18ac056adba96a73adafc98b16d405e01dada793967f534a8823df5e11e3fadc",
+      "source": "std/conc.hua"
+    },
+    "src/std/csv.hua": {
+      "bytes": 10413,
+      "role": "stdlib_source",
+      "sha256": "bd0b0f6a9d028de922e2bca6b823acc26d3e770d4d6283035ac10edad5a4ac10",
       "source": "std/csv.hua"
+    },
+    "src/std/group.hua": {
+      "bytes": 1747,
+      "role": "stdlib_source",
+      "sha256": "9c770dab6444fd856587da8a1e438731f951be50c6b4227d2191b4b6d1198762",
+      "source": "std/group.hua"
     },
     "src/std/ini.hua": {
       "bytes": 10675,
       "role": "stdlib_source",
       "sha256": "01a04d9c95c3c313a6ceabe95a8880a50eef8fd6795fe2f7667f23d57b1f8ebd",
       "source": "std/ini.hua"
+    },
+    "src/std/iter.hua": {
+      "bytes": 4525,
+      "role": "stdlib_source",
+      "sha256": "7eac6d85b4a33bda5cd05f551543d425506172b121d0258269781e9c715416c9",
+      "source": "std/iter.hua"
+    },
+    "src/std/result.hua": {
+      "bytes": 1063,
+      "role": "stdlib_source",
+      "sha256": "8e211294a910afa014dbddbee9fc7673d545d199d550bd429beeec661c26a84f",
+      "source": "std/result.hua"
     },
     "src/std/sse.hua": {
       "bytes": 6350,
@@ -663,12 +729,6 @@
       "role": "toolchain_inventory",
       "sha256": "6bd66c4e8f536772d5e61406211bfa0fb30c7ef64f31e1579adbaad961e2c4fb",
       "source": "toolchain/windows-x86_64/bin/clang++.exe"
-    },
-    "src/std/conc.hua": {
-      "bytes": 3707,
-      "role": "stdlib_source",
-      "sha256": "8123b2377cd22bc6db5e533c75c1211e92b807881064e72e5f699a83cf43f2c7",
-      "source": "std/conc.hua"
     }
   },
   "host_runtime_dependencies": [
@@ -693,7 +753,7 @@
     "clang_version": "clang version 23.1.2 (https://github.com/llvm/llvm-project.git 85ac560262434c9ccfc0c183ec22d4138ed647fb)",
     "driver": "lib/compiler/release.huab",
     "driver_archive": {
-      "crc32": 1738107985,
+      "crc32": 3875095267,
       "format": 28,
       "native_abi": 1
     },
@@ -714,11 +774,14 @@
   "source_modules": {
     "std.alg_integer": "src/std/alg_integer.hua",
     "std.cli": "src/std/cli.hua",
+    "std.conc": "src/std/conc.hua",
     "std.csv": "src/std/csv.hua",
+    "std.group": "src/std/group.hua",
     "std.ini": "src/std/ini.hua",
+    "std.iter": "src/std/iter.hua",
+    "std.result": "src/std/result.hua",
     "std.sse": "src/std/sse.hua",
-    "std.toml": "src/std/toml.hua",
-    "std.conc": "src/std/conc.hua"
+    "std.toml": "src/std/toml.hua"
   },
   "target": "windows-x86_64"
 }

@@ -1,0 +1,10 @@
+import std.iter as it
+fn main(){
+    let s = it.generate<int>(fn(i int) Result<int?> {
+        if i >= 100000000 { return ok(nil) }
+        if i > 10000 { return err("read too far") }
+        return ok(i)
+    })
+    let f = it.filter<int>(s,fn(i int) bool {return i % 5000 == 0})
+    print(unwrap(it.take<int>(f,3)))
+}

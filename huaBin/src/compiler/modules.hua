@@ -127,7 +127,7 @@ fn collect(g mut Graph, u Unit) Result<void> {
         let name = declared(ast.payload_text(n.payload))
         if alg.contains(["Function","Struct","Enum","Interface","Let","Var","Const"],k) {
             if strings.starts_with(name,"__") { return err(error(u.id,n,"E8201","internal declaration name")) }
-            if (k == "Struct" || k == "Interface") && alg.contains(["Json","Bytes","Buffer","List","Task","NativeHandle"],name) { return err(error(u.id,n,"E3002","reserved standard type")) }
+            if (k == "Struct" || k == "Interface") && alg.contains(["Json","Bytes","Buffer","List","Task","NativeHandle","CStruct"],name) { return err(error(u.id,n,"E3002","reserved standard type")) }
             let published = strings.contains(ast.payload_text(n.payload)," pub")
             add_global(g,u,n,name,k,published)?
             if k == "Enum" { for variant in n.children {
@@ -191,7 +191,7 @@ fn valid_package_name(name string) bool {
     return !alg.contains([
         "std","int","float","bool","string","byte","i8","i16","i32","i64",
         "u8","u16","u32","u64","f32","f64","usize","isize","void",
-        "Json","Bytes","Buffer","List","Deque","Result","Task","NativeHandle","map",
+        "Json","Bytes","Buffer","List","Deque","Result","Task","NativeHandle","CStruct","map",
         "fn","struct","enum","interface","import","as","let","var","const",
         "pub","mut","async","await","spawn","taskgroup","parallel","simd",
         "match","if","else","while","for","in","by","break","continue",
@@ -805,14 +805,8 @@ fn visit(g mut Graph, filename string, site ast.Node, parent string, sdk_id stri
         if sdk_id != "" && !(strings.starts_with(name,"std.") || name == "std") {
             return err(error(id,n,"E5001","SDK source modules can only import standard modules"))
         }
-        if name == "std.alg_integer" || name == "std.sse" || name == "std.csv" || name == "std.cli" || name == "std.toml" || name == "std.ini" || name == "std.conc" {
-            var rel = "src/std/alg_integer.hua"
-            if name == "std.sse" { rel = "src/std/sse.hua" }
-            else if name == "std.csv" { rel = "src/std/csv.hua" }
-            else if name == "std.cli" { rel = "src/std/cli.hua" }
-            else if name == "std.toml" { rel = "src/std/toml.hua" }
-            else if name == "std.ini" { rel = "src/std/ini.hua" }
-            else if name == "std.conc" { rel = "src/std/conc.hua" }
+        let rel = catalog.source_path(name)
+        if rel != "" {
             let sdk_key = "@sdk/" + rel
             let loaded = unit_index(g,sdk_key)
             var source = ""
@@ -864,6 +858,26 @@ fn reference(g mut Graph, e Environment, n ast.Node, name string, type_name bool
     var target = ""
     let base = namespace_root(name)
     let l = local(e,base)
+    if type_name && (strings.starts_with(name,"$own$") || strings.starts_with(name,"$pub$")) {
+        let key = strings.slice(name,5,len(name))?
+        if strings.starts_with(key,"builtin:") {
+            let parts = strings.split(key,"#")
+            if len(parts) != 2 || !catalog.type_export(strings.slice(parts[0],8,len(parts[0]))?,parts[1]) {
+                return err(error(u,n,"E5003","module has no public type "+key))
+            }
+            target = key
+        } else {
+            if !has(g.globals,key) { return err(error(u,n,"E3004","undefined type argument "+key)) }
+            let sym = list.get(g.symbols,unwrap(g.globals[key]))?
+            if strings.starts_with(name,"$pub$") && !sym.published {
+                return err(error(u,n,"E5003","type argument is not public "+key))
+            }
+            if !alg.contains(["Struct","Enum","Interface"],sym.kind) {
+                return err(error(u,n,"E3004","type argument is not a type "+key))
+            }
+            target = sym.target
+        }
+    }
     if !type_name && is_some(l) { target = unwrap(l).target }
     if target == "" {
         for edge in e.imports {
@@ -898,7 +912,7 @@ fn reference(g mut Graph, e Environment, n ast.Node, name string, type_name bool
     }
     if target == "" {
         if type_name && name == "std.error.Value" { target = "builtin:std.error#Value" }
-        else if type_name && catalog.primitive(name) { target = "builtin:type:"+name }
+        else if type_name && (name=="fn" || catalog.primitive(name)) { target = "builtin:type:"+name }
         else if !type_name && (name=="$task_group_begin" || name=="$task_group_end") {
             target = "builtin:core:"+unwrap(strings.slice(name,1,len(name)))
         }

@@ -129,15 +129,34 @@ NodePtr Parser::statement() {
         std::vector<std::string> attributes;
         while(accept(K::At)) {
             auto name=expect(K::Identifier,"expected attribute name");std::string value=name.text;
-            if(value!="deprecated"&&value!="doc"&&value!="inline"&&value!="noinline"&&value!="entry"&&value!="test"&&value!="bench")fail(name,"unsupported attribute `"+value+"`","E2002");
-            if(accept(K::LParen)){auto argument=expect(K::String,"attribute argument must be a string");if(name.text!="deprecated"&&name.text!="doc")fail(name,"attribute takes no arguments","E2002");value+="=";for(unsigned char c:argument.text){constexpr char hex[]="0123456789abcdef";value+=hex[c>>4];value+=hex[c&15];}expect(K::RParen,"expected ) after attribute");}
+            if(value!="deprecated"&&value!="doc"&&value!="inline"&&value!="noinline"&&value!="entry"&&value!="test"&&value!="bench"&&value!="repr")fail(name,"unsupported attribute `"+value+"`","E2002");
+            if(accept(K::LParen)){
+                if(name.text=="repr"){
+                    Token arg{};
+                    if(at(K::Identifier)||at(K::String))arg=take();
+                    else fail(peek(),"@repr argument must be C","E2002");
+                    if(arg.text!="C")fail(arg,"unsupported @repr layout `"+arg.text+"` (expected C)","E2002");
+                    value="repr=c";
+                    expect(K::RParen,"expected ) after attribute");
+                } else {
+                    auto argument=expect(K::String,"attribute argument must be a string");
+                    if(name.text!="deprecated"&&name.text!="doc")fail(name,"attribute takes no arguments","E2002");
+                    value+="=";for(unsigned char c:argument.text){constexpr char hex[]="0123456789abcdef";value+=hex[c>>4];value+=hex[c&15];}
+                    expect(K::RParen,"expected ) after attribute");
+                }
+            }
             else if(value=="deprecated"||value=="doc")fail(name,"attribute requires a string argument","E2002");
+            else if(value=="repr")fail(name,"@repr requires layout argument C","E2002");
             for(const auto& old:attributes)if(old.substr(0,old.find('='))==name.text)fail(name,"duplicate attribute","E2002");
             attributes.push_back(value);newlines();
         }
         bool pub=accept(K::Pub);
         if(accept(K::Async)){node=function(pub,false);node->text+=" async";}else if(at(K::Fn))node=function(pub,false);else if(at(K::Struct))node=structure(pub);else fail(peek(),"attributes require a function or struct declaration","E2002");
-        for(const auto& attribute:attributes){if(node->kind!=N::Function&&(attribute=="inline"||attribute=="noinline"||attribute=="entry"||attribute=="test"||attribute=="bench"))fail(peek(),"function attribute used on a struct","E2002");node->text+=" @"+attribute;}
+        for(const auto& attribute:attributes){
+            if(node->kind!=N::Function&&(attribute=="inline"||attribute=="noinline"||attribute=="entry"||attribute=="test"||attribute=="bench"))fail(peek(),"function attribute used on a struct","E2002");
+            if(node->kind!=N::Struct&&attribute=="repr=c")fail(peek(),"@repr(C) attribute requires a struct declaration","E2002");
+            node->text+=" @"+attribute;
+        }
         if(node->text.find(" @inline")!=std::string::npos&&node->text.find(" @noinline")!=std::string::npos)fail(peek(),"conflicting inline attributes","E2002");
     }
     else if (at(K::Let) || at(K::Var) || at(K::Const)) node = variable();
@@ -239,7 +258,9 @@ NodePtr Parser::variable() {
 }
 NodePtr Parser::function(bool is_public, bool is_unsafe, bool prototype) {
     const auto token = expect(K::Fn, "expected fn");
-    auto name = expect(K::Identifier, "expected function name");
+    const bool anonymous=at(K::LParen) && function_depth_ && !prototype && !is_public && !is_unsafe;
+    auto name=anonymous ? token : expect(K::Identifier,"expected function name");
+    if (anonymous) name.text="$lambda$"+std::to_string(token.span.start_offset);
     if (accept(K::Dot)) name.text += "." + expect(K::Identifier, "expected method name").text;
     auto node = make(N::Function, token, name.text + (is_public ? " pub" : "") + (is_unsafe ? " unsafe" : ""));
     if(at(K::Less))node->add(generic_parameters());
@@ -257,6 +278,7 @@ NodePtr Parser::function(bool is_public, bool is_unsafe, bool prototype) {
         } while (accept(K::Comma));
     }
     expect(K::RParen, "expected ) after parameters");
+    if (anonymous && accept(K::Minus)) expect(K::Greater,"expected -> before lambda result");
     if (!at(K::LBrace) && !(prototype&&(at(K::Newline)||at(K::RBrace)))) {
         auto result = make(N::ReturnTypes, peek());
         if (accept(K::LParen)) {
@@ -351,11 +373,29 @@ NodePtr Parser::block() {
     auto node = make(N::Block, expect(K::LBrace, "expected { to start block"));
     Restore scope(block_depth_, block_depth_ + 1);
     newlines();
+    // Materialize anonymous functions in their innermost statement block.
+    // Existing lexical lowering then supplies unique names and capture snapshots.
+    auto append = [&](NodePtr stmt) {
+        auto lift = [&](auto&& self,NodePtr& expr)->void {
+            if(expr->kind==N::Block) return;
+            if(expr->kind==N::Function) {
+                if(expr->text.starts_with("$lambda$")) {
+                    auto use=std::make_unique<Node>(N::Name,expr->span,expr->text);
+                    node->add(std::move(expr));
+                    expr=std::move(use);
+                }
+                return;
+            }
+            for(auto& child:expr->children)self(self,child);
+        };
+        lift(lift,stmt);
+        node->add(std::move(stmt));
+    };
     if (recovery_errors_) {
         while (!at(K::RBrace) && !at(K::End)) {
             const std::size_t before = pos_;
             try {
-                node->add(statement());
+                append(statement());
             } catch (const Diagnostic& err) {
                 if (recovery_errors_->size() < check_diagnostic_limit) recovery_errors_->push_back(err);
                 if (pos_ == before && !at(K::RBrace) && !at(K::End)) take();
@@ -370,7 +410,7 @@ NodePtr Parser::block() {
         finish(*node);
         return node;
     }
-    while (!at(K::RBrace) && !at(K::End)) node->add(statement());
+    while (!at(K::RBrace) && !at(K::End)) append(statement());
     expect(K::RBrace, "expected } to close block"); finish(*node); return node;
 }
 NodePtr Parser::conditional() {
@@ -422,7 +462,23 @@ NodePtr Parser::for_loop() {
 NodePtr Parser::type() {
     Depth depth(depth_, peek().span);
     const auto token = peek(); NodePtr result;
-    if (at(K::Identifier) && peek().text == "mut") {
+    if (accept(K::Fn)) {
+        result=make(N::GenericType,token,"fn");
+        expect(K::LParen,"expected ( in function type");
+        newlines();
+        if (!at(K::RParen)) {
+            do {
+                newlines();
+                result->add(type());
+                newlines();
+            } while(accept(K::Comma));
+        }
+        expect(K::RParen,"expected ) in function type");
+        expect(K::Minus,"expected -> in function type");
+        expect(K::Greater,"expected -> in function type");
+        result->add(type());
+        finish(*result);
+    } else if (at(K::Identifier) && peek().text == "mut") {
         take(); result = make(N::MutableType, token); result->add(type());
     } else if (accept(K::LBracket)) {
         if (at(K::Integer)) {
@@ -478,6 +534,10 @@ NodePtr Parser::primary(bool multiline) {
     if (multiline) newlines();
     auto token = take();
     switch (token.kind) {
+    case K::Fn:
+        if(!function_depth_ || !at(K::LParen)) fail(token,"anonymous functions require a function body");
+        --pos_;
+        return function(false,false);
     case K::Integer: return make(N::Integer, token, token.text);
     case K::Float: return make(N::Float, token, token.text);
     case K::String: return make(N::String, token, token.text);
@@ -613,7 +673,12 @@ NodePtr Parser::expression(int minimum, bool multiline) {
     NodePtr left;
     if (at(K::Await) || at(K::Spawn) || at(K::Not) || at(K::BitNot) || at(K::Plus) || at(K::Minus) || at(K::BitAnd)) {
         auto op = take();if((op.kind==K::Await||op.kind==K::Spawn)&&!function_depth_)fail(op,"await/spawn requires a function scope","E2004");left = make(N::Unary, op, op.text);
-        newlines(); left->add(expression(12, multiline)); finish(*left);
+        newlines();
+        if(op.kind==K::Spawn && at(K::Identifier) && peek().text=="move" && peek(1).kind==K::Identifier) {
+            take();
+            left->text="spawn_move";
+        }
+        left->add(expression(12, multiline)); finish(*left);
         if(op.kind==K::Await&&left->children[0]->kind==N::Propagate){auto propagation=std::move(left->children[0]);left->add(std::move(propagation->children[0]));left->children.erase(left->children.begin());propagation->children.clear();propagation->add(std::move(left));left=std::move(propagation);}
     } else left = postfix(primary(multiline), multiline);
     std::size_t operators = 0;

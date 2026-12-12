@@ -1,0 +1,63 @@
+# key 按输入顺序执行一次。键必须是 Hua 支持的 map 键类型。
+import std.list as list
+
+pub fn count_by<T,K>(values []T, key fn(T) -> K) map[K]int {
+    var counts = map[K]int{}
+    for item in values {
+        let k = key(item)
+        counts[k] = unwrap_or(counts[k], 0) + 1
+    }
+    return counts
+}
+
+pub fn try_count_by<T,K,E>(values []T, key fn(T) -> Result<K,E>) Result<map[K]int,E> {
+    var counts = map[K]int{}
+    for item in values {
+        let k = key(item)?
+        counts[k] = unwrap_or(counts[k], 0) + 1
+    }
+    return ok(counts)
+}
+
+# 每个分组独立追加，避免逐项拼接切片。
+pub fn group_by<T,K>(values []T, key fn(T) -> K) Result<map[K][]T> {
+    var groups = map[K]List<T>{}
+    for item in values {
+        let k = key(item)
+        if !has(groups, k) {
+            var empty []T = []
+            groups[k] = list.from_slice(empty)
+        }
+        list.append(unwrap(groups[k]), item)?
+    }
+    var result = map[K][]T{}
+    for k, items in groups {
+        result[k] = list.snapshot(items)
+    }
+    return ok(result)
+}
+
+# 同键重复时报错，避免无意覆盖。
+pub fn index_by<T,K>(values []T, key fn(T) -> K) Result<map[K]T> {
+    var result = map[K]T{}
+    for item in values {
+        let k = key(item)
+        if has(result, k) { return err("group: duplicate key") }
+        result[k] = item
+    }
+    return ok(result)
+}
+
+pub fn distinct_by<T,K>(values []T, key fn(T) -> K) Result<[]T> {
+    var seen = map[K]bool{}
+    var empty []T = []
+    var result = list.from_slice(empty)
+    for item in values {
+        let k = key(item)
+        if !has(seen, k) {
+            list.append(result, item)?
+            seen[k] = true
+        }
+    }
+    return ok(list.snapshot(result))
+}

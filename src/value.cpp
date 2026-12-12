@@ -1,3 +1,4 @@
+#include "function_signature.hpp"
 #include "hua/enum_value.hpp"
 #include "hua/performance.hpp"
 #include <set>
@@ -619,6 +620,12 @@ Value copy_value(Value&& v,bool deep,unsigned depth,bool resource_alias) {
 }
 Value enforce_type(Value v,const std::string& expected,const SourceSpan& span,bool contextual) {
     HUA_PROFILE_COUNT(enforce_type_calls);
+    if(expected.starts_with("fn<") && expected.ends_with('>')) {
+        auto fn=cget_if<Callable>(&v.data);
+        if(!fn||!fn->function||callable_signature(*fn->function)!=expected)
+            runtime_error(span,"incompatible function signature","E4003");
+        return v;
+    }
     // Exact scalar/record matches leave the value unchanged on the general path
     // below; decide them without parsing type strings.
     switch(value_kind(v)){

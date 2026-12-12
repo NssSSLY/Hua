@@ -1,4 +1,5 @@
 #include "hua/external.hpp"
+#include "hua/c_layout.hpp"
 #include "hua/native.h"
 #ifdef HUA_HAVE_WASMTIME
 #include <wasmtime.h>
@@ -257,7 +258,7 @@ std::string normalize_native_v2_type(std::string_view raw) {
 }
 bool native_v2_base(const std::string& t) {
     return t == "nil" || t == "bool" || t == "int" || t == "float" || t == "string" ||
-           t == "Bytes" || t == "NativeHandle";
+           t == "Bytes" || t == "NativeHandle" || t == "CStruct";
 }
 bool native_v2_non_nil_base(const std::string& t) {
     return t != "nil" && native_v2_base(t);
@@ -294,16 +295,36 @@ struct NativeCell {
 };
 struct NativeCall {
     std::deque<NativeCell> values;
+    std::unordered_set<NativeCell*> index_set;
     std::string failure;
     ExternalRegistry::HandleTable* handles{};
     std::uint32_t module_token{};
     hua_value put(Value value) {
         values.push_back({std::move(value)});
-        return reinterpret_cast<hua_value>(&values.back());
+        auto* cell = &values.back();
+        if (values.size() > 16) {
+            if (index_set.empty()) {
+                index_set.reserve(64);
+                for (auto& c : values) index_set.insert(&c);
+            } else {
+                index_set.insert(cell);
+            }
+        }
+        return reinterpret_cast<hua_value>(cell);
     }
     Value* get(hua_value h) {
-        for (auto& c : values)
-            if (reinterpret_cast<hua_value>(&c) == h) return &c.value;
+        auto* target = reinterpret_cast<NativeCell*>(h);
+        if (!target) {
+            failure = "invalid or expired native value handle";
+            return nullptr;
+        }
+        if (!values.empty() && &values.back() == target) return &target->value;
+        if (values.size() <= 16) {
+            for (auto& c : values)
+                if (&c == target) return &c.value;
+        } else if (index_set.contains(target)) {
+            return &target->value;
+        }
         failure = "invalid or expired native value handle";
         return nullptr;
     }
@@ -408,6 +429,9 @@ std::uint32_t n_kind(hua_env e, hua_value h) {
     if (!p) return HUA_VOID;
     if (cget_if<SliceValue>(&p->data)) return HUA_SLICE;
     if (cget_if<MapValue>(&p->data)) return HUA_MAP;
+    std::uint64_t cs_h = 0;
+    std::shared_ptr<const std::string> cs_b;
+    if (extract_cstruct_value(*p, cs_h, cs_b) || c_layout_of_value(*p)) return HUA_CSTRUCT;
     auto k = value_kind(*p);
     if (k <= 4) return static_cast<std::uint32_t>(k);
     if (k == 12) return HUA_BYTES;
@@ -652,6 +676,96 @@ int n_map_put_str(hua_env e, hua_value map, const char* key, std::size_t key_len
     }
     return 1;
 }
+int n_slice_copy_ints(hua_env e, hua_value slice, std::int64_t* dst, std::size_t cap, std::size_t* out_len) {
+    auto& c = ctx(e);
+    auto* p = c.get(slice);
+    const auto* sv = p ? cget_if<SliceValue>(&p->data) : nullptr;
+    if (!sv || !out_len) {
+        c.failure = "native slice_copy_ints requires a Slice argument";
+        return 0;
+    }
+    const std::size_t len = sv->length;
+    *out_len = len;
+    if (len == 0) return 1;
+    if (!dst || cap < len) return 0;
+    if (!sv->packed && sv->storage && sv->start + len <= sv->storage->size()) {
+        const Value* base = sv->storage->data() + sv->start;
+        for (std::size_t i = 0; i < len; ++i) {
+            const auto* iv = cget_if<std::int64_t>(&base[i].data);
+            if (!iv) {
+                c.failure = "native slice_copy_ints element is not int";
+                return 0;
+            }
+            dst[i] = *iv;
+        }
+        return 1;
+    }
+    for (std::size_t i = 0; i < len; ++i) {
+        Value elem = sequence_copy_source(*sv, i);
+        const auto* iv = cget_if<std::int64_t>(&elem.data);
+        if (!iv) {
+            c.failure = "native slice_copy_ints element is not int";
+            return 0;
+        }
+        dst[i] = *iv;
+    }
+    return 1;
+}
+int n_slice_copy_floats(hua_env e, hua_value slice, double* dst, std::size_t cap, std::size_t* out_len) {
+    auto& c = ctx(e);
+    auto* p = c.get(slice);
+    const auto* sv = p ? cget_if<SliceValue>(&p->data) : nullptr;
+    if (!sv || !out_len) {
+        c.failure = "native slice_copy_floats requires a Slice argument";
+        return 0;
+    }
+    const std::size_t len = sv->length;
+    *out_len = len;
+    if (len == 0) return 1;
+    if (!dst || cap < len) return 0;
+    if (!sv->packed && sv->storage && sv->start + len <= sv->storage->size()) {
+        const Value* base = sv->storage->data() + sv->start;
+        for (std::size_t i = 0; i < len; ++i) {
+            const auto* fv = cget_if<double>(&base[i].data);
+            if (!fv) {
+                c.failure = "native slice_copy_floats element is not float";
+                return 0;
+            }
+            dst[i] = *fv;
+        }
+        return 1;
+    }
+    for (std::size_t i = 0; i < len; ++i) {
+        Value elem = sequence_copy_source(*sv, i);
+        const auto* fv = cget_if<double>(&elem.data);
+        if (!fv) {
+            c.failure = "native slice_copy_floats element is not float";
+            return 0;
+        }
+        dst[i] = *fv;
+    }
+    return 1;
+}
+int n_cstruct_read(hua_env e, hua_value val, std::uint64_t expected_layout_hash, void* dst, std::size_t dst_size) {
+    auto& c = ctx(e);
+    auto* p = c.get(val);
+    if (!p) return 0;
+    std::string err;
+    if (!pack_c_struct_bytes(*p, expected_layout_hash, dst, dst_size, err)) {
+        c.failure = err;
+        return 0;
+    }
+    return 1;
+}
+hua_value n_cstruct_new(hua_env e, std::uint64_t layout_hash, const void* src, std::size_t src_size) {
+    auto& c = ctx(e);
+    if (src_size == 0 || src_size > 64 * 1024 * 1024 || !src) {
+        c.failure = "invalid native cstruct_new pointer or size";
+        return nullptr;
+    }
+    auto data = std::make_shared<std::string>(reinterpret_cast<const char*>(src), src_size);
+    return c.put(make_cstruct_value(layout_hash, std::move(data)));
+}
 const hua_api_v1 api_v1 = {
     HUA_NATIVE_ABI, sizeof(hua_api_v1),
     n_nil, n_bool, n_int, n_float, n_string, n_error,
@@ -665,7 +779,9 @@ const hua_api_v2 api_v2 = {
     n_handle_new, n_handle_get, n_handle_close,
     n_bytes_uninit,
     n_slice_len, n_slice_get, n_slice_new, n_slice_ints_new, n_slice_floats_new,
-    n_map_len, n_map_keys_str, n_map_get_str, n_map_new_str, n_map_put_str
+    n_map_len, n_map_keys_str, n_map_get_str, n_map_new_str, n_map_put_str,
+    n_slice_copy_ints, n_slice_copy_floats,
+    n_cstruct_read, n_cstruct_new
 };
 } // namespace
 

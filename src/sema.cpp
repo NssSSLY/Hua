@@ -1,4 +1,6 @@
+#include "function_signature.hpp"
 #include "hua/sema.hpp"
+#include "hua/c_layout.hpp"
 #include "hua/runtime.hpp"
 #include <algorithm>
 #include <functional>
@@ -14,6 +16,18 @@ std::string result_type(const Node& fn) {
 }
 std::vector<const Node*> parameters(const Node& fn) {
     std::vector<const Node*> out; for(const auto& c:fn.children) if(c->kind==N::Parameter)out.push_back(c.get());return out;
+}
+// Both concrete callbacks and erased function values obey the same shape.
+std::vector<std::string> callback_shape(const SemanticModel& model,const std::string& type,
+                                        const Node& site,std::size_t arity) {
+    auto t=type;
+    if(type.starts_with("fn:"))t=callable_signature(*model.functions.at(type.substr(3)));
+    auto parts=type_arguments(t,"fn");
+    if(parts.empty())error(site,"callback requires a non-mut annotated Hua function","E3004");
+    if(parts.size()!=arity+1)error(site,"callback parameter count mismatch","E3005");
+    if(parts.back().empty()||parts.back()=="void"||parts.back().starts_with("Task<")||parts.back().starts_with("multi<"))
+        error(site,"callback requires one annotated non-async result","E3004");
+    return parts;
 }
 bool file_type(const std::string& type,const SemanticModel& model,std::set<std::string> seen={},bool allow_acceptor=false,bool signal_only=false){
     if(type=="std.signal.Subscription")return true;
@@ -68,6 +82,7 @@ SemanticAnalyzer::Symbol& SemanticAnalyzer::lookup(const std::string& name,const
             throw InvalidDiagnosticBinding{};
         return found->second;
     }
+    if(auto it=declarations_.find(name);it!=declarations_.end())return it->second;
     throw Diagnostic("E3001",span,"undefined name `"+name+"`");
 }
 void SemanticAnalyzer::define(const std::string& name,Symbol symbol,const SourceSpan& span) {
@@ -77,7 +92,7 @@ void SemanticAnalyzer::define(const std::string& name,Symbol symbol,const Source
 void SemanticAnalyzer::validate_type(const Node& n,bool allow_void) {
     if(n.kind==N::TypeName&&n.text=="void"&&!allow_void)error(n,"void is only a no-value function/Result/Task success type","E3004");
     if(n.kind==N::ArrayType){auto count=fixed_extent(n.text);if(!count||*count>1000000)error(n,"fixed array size must be an integer literal in 0..1000000","E3004");}
-    static const std::unordered_set<std::string> types={"int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Result","std.error.Value","std.random.Rng","std.file.File","std.file.IOFailure","std.stream.Reader","std.stream.Writer","std.http.Response","std.http.StreamResponse","std.http.IncomingRequest","std.regex.Pattern","std.regex.Match","std.time.Zone","std.time.Layout","std.signal.Subscription","std.process.Child","std.tcp.Listener","std.tcp.Connection","std.tcp.Acceptor","Json","Bytes","Buffer","Task","NativeHandle"};
+    static const std::unordered_set<std::string> types={"int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Result","std.error.Value","std.random.Rng","std.file.File","std.file.IOFailure","std.stream.Reader","std.stream.Writer","std.http.Response","std.http.StreamResponse","std.http.IncomingRequest","std.regex.Pattern","std.regex.Match","std.time.Zone","std.time.Layout","std.signal.Subscription","std.process.Child","std.tcp.Listener","std.tcp.Connection","std.tcp.Acceptor","Json","Bytes","Buffer","Task","NativeHandle","CStruct"};
     if(n.kind==N::TypeName&&n.text.empty())return;
     if(n.kind==N::TypeName && !types.contains(n.text) && !model_.structures.contains(n.text)) {
         if(n.text.find('.')==std::string::npos)error(n,"unknown type `"+n.text+"`","E3004");
@@ -92,9 +107,24 @@ void SemanticAnalyzer::validate_type(const Node& n,bool allow_void) {
     }
     if(n.kind==N::GenericType && n.text=="Result"&&n.children.size()>1&&type_name(*n.children[1])=="void")error(n,"Result error type cannot be void","E3004");
     if(n.kind==N::OptionalType && type_name(*n.children[0]).starts_with("Result<"))error(n,"Optional<Result> is not supported; use Result<T?>","E3004");
+    if(n.kind==N::GenericType && n.text=="fn") {
+        for(std::size_t i=0;i<n.children.size();++i) {
+            const auto& part=*n.children[i];
+            if(part.kind==N::MutableType)error(part,"function values require non-mut signatures","E3004");
+            validate_type(part,i+1==n.children.size());
+        }
+        return;
+    }
     for(std::size_t i=0;i<n.children.size();++i)validate_type(*n.children[i],n.kind==N::GenericType&&(n.text=="Result"||n.text=="Task")&&i==0);
 }
 void SemanticAnalyzer::require(const std::string& expected,const Info& actual,const Node& n) {
+    if(expected.starts_with("fn<") && actual.type.starts_with("fn:")) {
+        const auto key=actual.type.substr(3);
+        const auto* fn=model_.functions.at(key);
+        if(callable_signature(*fn)!=expected || model_.mutating[key])
+            error(n,"function signature mismatch, expected "+expected,"E3004");
+        return;
+    }
     if(expected.ends_with('?')&&actual.type!="nil"&&!actual.type.ends_with('?')){require(expected.substr(0,expected.size()-1),actual,n);return;}
     if(numeric_spec(expected)&&numeric_spec(actual.type)&&numeric_literal(n)&&(numeric_spec(expected)->category=='f'||numeric_spec(actual.type)->category!='f'))return;
     if(expected.starts_with('[')&&n.kind==N::Array){auto close=expected.find(']');if(close==std::string::npos)error(n,"invalid array type","E3004");auto count=fixed_extent(expected.substr(1,close-1));if(close>1&&(!count||*count!=n.children.size()))error(n,"fixed array length mismatch","E3004");auto element=expected.substr(close+1);for(const auto& c:n.children)require(element,{model_.types.at(c.get()),model_.writable.at(c.get())},*c);return;}
@@ -225,7 +255,7 @@ SemanticModel SemanticAnalyzer::analyze_impl(const Node& program,std::shared_ptr
     static_assert(std::is_nothrow_move_constructible_v<Info>&&std::is_nothrow_move_constructible_v<Symbol>);
     if(sema_profile::active)sema_profile::active->layouts={sizeof(Origin),sizeof(Info),sizeof(Symbol)};
 #endif
-    infos_.clear();model_={};model_.external=std::move(external);scopes_.clear();scopes_.emplace_back();current_function_=nullptr;
+    declarations_.clear();infos_.clear();model_={};model_.external=std::move(external);scopes_.clear();scopes_.emplace_back();current_function_=nullptr;
     for(const auto& name:builtin_names()){define(name,{"builtin:"+name,false,false,{}},program.span);define("$core$"+name,{"builtin:"+name,false,false,{}},program.span);}
     scopes_.emplace_back();
     for(const auto& n:program.children) {
@@ -245,7 +275,7 @@ SemanticModel SemanticAnalyzer::analyze_impl(const Node& program,std::shared_ptr
                     error(*n,attribute+" functions return void or Result<void,E> and are not async","E3004");
             }
         } else if(n->kind==N::Struct) {
-            auto name=declared_name(*n);if(name=="Json"||name=="Bytes"||name=="Buffer"||name=="List"||name=="Deque")error(*n,"reserved standard value type","E3002");define(name,{"struct:"+name,false,false,{}},n->span);model_.structures.emplace(name,n.get());
+            auto name=declared_name(*n);if(name=="Json"||name=="Bytes"||name=="Buffer"||name=="List"||name=="Deque"||name=="CStruct")error(*n,"reserved standard value type","E3002");define(name,{"struct:"+name,false,false,{}},n->span);model_.structures.emplace(name,n.get());
         }
     }
     std::function<void(const Node&)> collect_nested=[&](const Node& n){for(const auto& c:n.children){if(c->kind==N::Function){model_.functions.emplace(declared_name(*c),c.get());model_.nested[c.get()]=true;}collect_nested(*c);}};for(const auto& n:program.children)if(n->kind==N::Function)collect_nested(*n);
@@ -253,6 +283,7 @@ SemanticModel SemanticAnalyzer::analyze_impl(const Node& program,std::shared_ptr
         std::unordered_set<std::string> fields;
         for(const auto& f:structure->children){if(!fields.insert(f->text).second)error(*f,"duplicate struct field `"+f->text+"`","E3002");validate_type(*f->children[0],f->text.starts_with("$")&&f->text.ends_with("#void"));}
     }
+    validate_and_compute_model_c_layouts(model_.structures);
     for(const auto& [name,fn]:model_.functions) {
         if(auto dot=name.find('.');dot!=std::string::npos && !model_.structures.contains(name.substr(0,dot)))error(*fn,"method owner is not a declared struct","E3004");
         for(const auto& p:parameters(*fn))if(!p->children.empty())validate_type(*p->children[0]);
@@ -260,6 +291,18 @@ SemanticModel SemanticAnalyzer::analyze_impl(const Node& program,std::shared_ptr
     }
     infer_mutating_methods();infer_return_capabilities();model_.relations=interface_relations(model_);TypeRelationScope relation_scope(model_.relations);
     for(const auto& n:program.children)if(n->kind!=N::Function && n->kind!=N::Struct)statement(*n);
+    // Module declarations shadow builtins. Keep all bindings with storage
+    // (including immutable handles) in their original lexical scope.
+    for(auto& scope:scopes_){
+        for(auto it=scope.begin();it!=scope.end();){
+            const auto& s=it->second;
+            if(!s.declaration&&!s.mutable_binding&&!s.writable&&!s.constant&&
+               (s.type.starts_with("builtin:")||s.type.starts_with("fn:")||s.type.starts_with("struct:"))){
+                declarations_.insert_or_assign(it->first,std::move(it->second));
+                it=scope.erase(it);
+            }else ++it;
+        }
+    }
     infer_field_capabilities(errors);
     if (errors && !errors->empty()) return {};
     // Function bodies see all module-level bindings; local bindings remain declaration-ordered.
@@ -743,7 +786,14 @@ SemanticAnalyzer::Info SemanticAnalyzer::expression(const Node& n) {
         auto callee=expression(*n.children[0]);std::vector<Info> args;
         for(std::size_t i=1;i<n.children.size();++i){auto a=expression(*n.children[i]);if(!type_arguments(a.type,"multi").empty())error(n,"multiple values require positional binding","E3006");if(a.type=="void")error(*n.children[i],"void cannot be passed as a value","E3004");args.push_back(a);}
         if(defer_site_==&n)for(auto& arg:args)arg=copied(arg);
-        if(callee.type.starts_with("fn:")) {
+        if(callee.type.starts_with("fn<")) {
+            auto signature=type_arguments(callee.type,"fn");
+            if(signature.size()!=args.size()+1)error(n,"function argument count mismatch","E3005");
+            for(std::size_t i=0;i<args.size();++i)require(signature[i],args[i],*n.children[i+1]);
+            out={signature.back(),false};
+            if(probing_) pending_effects_.unknown=true;
+            forget_unknown(n);
+        } else if(callee.type.starts_with("fn:")) {
             auto key=callee.type.substr(3);auto fn=model_.functions.at(key);if(fn->text.find(" abstract")!=std::string::npos&&n.children[0]->kind!=N::Member)error(n,"interface prototype requires a concrete receiver","E3004");auto ps=parameters(*fn);
             if(ps.size()!=args.size())error(n,"function argument count mismatch","E3005");
             for(std::size_t i=0;i<args.size();++i) {
@@ -761,19 +811,25 @@ SemanticAnalyzer::Info SemanticAnalyzer::expression(const Node& n) {
 #endif
             if(auto facts=return_facts_.find(key);facts!=return_facts_.end()){
                 auto value=instantiate(facts->second.value,n);value.type=out.type;out=std::move(value);node_views_[&n]=instantiate(facts->second.views,n);
-                node_positions_[&n].clear();for(auto position:facts->second.positions)node_positions_[&n].push_back(instantiate(std::move(position),n));
+                node_positions_[&n].clear();node_position_views_[&n].clear();for(auto position:facts->second.positions)node_positions_[&n].push_back(instantiate(std::move(position),n));
                 for(auto views:facts->second.position_views)node_position_views_[&n].push_back(instantiate(std::move(views),n));
             }
             if(auto effect=effects_.find(key);effect!=effects_.end())apply_effects(effect->second,n);
             actual_origins_=std::move(previous_origins);actual_views_=std::move(previous_views);
         } else if(callee.type.starts_with("builtin:")) {
             auto name=callee.type.substr(8);
-            if(name=="task_start"){
+            if(name=="task_start"||name=="$task_move"){
                 if(args.empty()||!args[0].type.starts_with("fn:"))error(n,"spawn requires a Hua function","E3004");
                 auto fn=model_.functions.at(args[0].type.substr(3));auto ps=parameters(*fn);if(ps.size()+1!=args.size())error(n,"spawn argument count mismatch","E3005");
                 if(fn->text.find(" external")!=std::string::npos||fn->text.find(" unsafe")!=std::string::npos)error(n,"Native/WASM functions cannot be spawned","E3008");
                 for(std::size_t i=0;i<ps.size();++i){if(mutable_parameter(*ps[i]))error(n,"spawn cannot pass mutable borrows","E3003");if(!ps[i]->children.empty())require(type_name(*ps[i]->children[0]),args[i+1],*n.children[i+2]);}
-                for(std::size_t i=1;i<args.size();++i){
+                const bool moving=name=="$task_move";
+                if(moving && (ps.empty() || n.children[2]->kind!=N::Name ||
+                    (args[1].type!="std.file.File" && args[1].type!="std.tcp.Connection") ||
+                    ps[0]->children.empty() || type_name(*ps[0]->children[0])!=args[1].type ||
+                    result_type(*fn).starts_with("Task<")))
+                    error(n,"spawn move requires an owned File or TCP Connection as first named argument","E3008");
+                for(std::size_t i=moving?2:1;i<args.size();++i){
                     if(file_type(args[i].type,model_,{},true,true))
                         error(n,"signal subscriptions cannot cross a Task boundary","E4104");
                     if(file_type(args[i].type,model_,{},true))
@@ -802,18 +858,10 @@ SemanticAnalyzer::Info SemanticAnalyzer::expression(const Node& n) {
                         break;
                     }
                     const auto& site = *n.children[2];
-                    if (!types[1].starts_with("fn:"))
-                        error(site, "callback requires a known Hua function", "E3004");
-                    const auto& fn = *model_.functions.at(types[1].substr(3));
-                    const auto params = parameters(fn);
-                    if (params.size() != 1) error(site, "callback parameter count mismatch", "E3005");
-                    if (params[0]->children.empty() || mutable_parameter(*params[0]) ||
-                        !compatible(type_name(*params[0]->children[0]), parts[1]))
-                        error(site, "callback requires a non-mut parameter accepting the Result error type", "E3004");
-                    const auto result = result_type(fn);
-                    if (fn.text.find(" async") != std::string::npos || result.empty() || result == "void" ||
-                        result.starts_with("Task<") || result.starts_with("multi<"))
-                        error(site, "callback requires one annotated non-async value result", "E3004");
+                    const auto shape=callback_shape(model_,types[1],site,1);
+                    if(!compatible(shape[0],parts[1]))
+                        error(site,"callback must accept the Result error type","E3004");
+                    const auto& result=shape.back();
                     if (f->name == "unwrap_or_else" && (parts[0] == "void" || !compatible(parts[0], result)))
                         error(site, "recovery callback must return the Result success type", "E3004");
                     if (probing_) pending_effects_.unknown = true;
@@ -835,14 +883,13 @@ SemanticAnalyzer::Info SemanticAnalyzer::expression(const Node& n) {
                     if(update&&!types[0].empty()){auto kv=type_arguments(types[0],"map");if(kv.size()!=2)error(*n.children[1],"expected map","E3004");require(kv[0],args[1],*n.children[2]);require(kv[1],args[2],*n.children[3]);element=kv[1];}
                     const std::size_t arity=fold||zip||name=="sorted_by"||name=="sort_by"?2:1;std::string result;
                     if(!types[at].empty()){
-                        if(!types[at].starts_with("fn:"))error(site,"callback requires a Hua function","E3004");
-                        auto fn=model_.functions.at(types[at].substr(3));auto ps=parameters(*fn);
-                        if(ps.size()!=arity)error(site,"callback parameter count mismatch","E3005");
-                        for(auto p:ps)if(p->children.empty()||mutable_parameter(*p))error(site,"callback parameters require non-mut type annotations","E3004");
-                        result=result_type(*fn);
-                        if(result.empty()||result.starts_with("multi<")||result.starts_with("Task<"))error(site,"callback requires one annotated non-async result","E3004");
-                        for(std::size_t i=fold?1:0;i<ps.size();++i){const auto& want=zip&&i==1?other:element;if(!want.empty()&&!compatible(type_name(*ps[i]->children[0]),want))error(site,"callback parameter does not accept the element type","E3004");}
-                        if(fold){auto acc=type_name(*ps[0]->children[0]);require(acc,args[1],*n.children[2]);if(!compatible(acc,result))error(site,"fold callback must return its accumulator type","E3004");}
+                        auto shape=callback_shape(model_,types[at],site,arity);
+                        result=shape.back();
+                        for(std::size_t i=fold?1:0;i<arity;++i) {
+                            const auto& want=zip&&i==1?other:element;
+                            if(!want.empty()&&!compatible(shape[i],want))error(site,"callback parameter does not accept the element type","E3004");
+                        }
+                        if(fold){require(shape[0],args[1],*n.children[2]);if(!compatible(shape[0],result))error(site,"fold callback must return its accumulator type","E3004");}
                         if(update&&!element.empty()&&!compatible(element,result))error(site,"update callback must return the map value type","E3004");
                         const bool predicate=name=="filter"||name=="partition"||name=="any"||name=="all"||name=="find"||name=="find_index"||name=="sorted_by"||name=="sort_by"||name=="retain";
                         if(predicate&&result!="bool")error(site,"callback must return bool","E3004");
@@ -919,8 +966,32 @@ SemanticAnalyzer::Info SemanticAnalyzer::expression(const Node& n) {
                 if(f->mutates_first&&probing_)for(const auto& origin:args[0].origins)pending_effects_.required.insert(origin);
                 out={signature.result,f->writable_result};break;
             }
-            const std::size_t arity=(name=="min"||name=="max"||name=="has"||name=="delete"||name=="unwrap_or")?2:name=="clamp"?3:1;
+            const std::size_t arity=(name=="min"||name=="max"||name=="has"||name=="delete"||name=="unwrap_or"||name=="cstruct_unpack")?2:name=="clamp"?3:1;
             if(name!="print" && !(name=="ok"&&args.empty()) && args.size()!=arity)error(n,"builtin argument count mismatch","E3005");
+            auto is_repr_c_struct = [&](const std::string& tname) {
+                auto it = model_.structures.find(tname);
+                return it != model_.structures.end() && it->second && it->second->text.find(" @repr=c") != std::string::npos;
+            };
+            if(name=="cstruct_pack"){
+                if(!args[0].type.empty() && !is_repr_c_struct(args[0].type))
+                    error(n,"cstruct_pack requires a @repr(C) struct value","E3004");
+                out={"CStruct",true};
+                break;
+            }
+            if(name=="cstruct_bytes"){
+                if(!args[0].type.empty() && args[0].type!="CStruct" && !is_repr_c_struct(args[0].type))
+                    error(n,"cstruct_bytes requires a @repr(C) struct or CStruct value","E3004");
+                out={"Bytes",true};
+                break;
+            }
+            if(name=="cstruct_unpack"){
+                if(!args[0].type.empty() && !is_repr_c_struct(args[0].type))
+                    error(n,"cstruct_unpack prototype requires a @repr(C) struct value","E3004");
+                if(!args[1].type.empty() && args[1].type!="CStruct" && args[1].type!="Bytes")
+                    error(n,"cstruct_unpack source requires CStruct or Bytes","E3004");
+                out={"Result<"+args[0].type+",std.error.Value>",true};
+                break;
+            }
             if(numeric_spec(name)&&name!="int"&&name!="float"){if(!args[0].type.empty()&&!numeric_spec(args[0].type)&&args[0].type!="string")error(n,"numeric conversion requires a number or string","E3004");out={name,false};break;}
             if(name=="ok"&&args.empty()){out={"Result<void,>",false};break;}
             if(name=="ok"||name=="err"){out={name=="ok"?"Result<"+args[0].type+",>":"Result<,"+args[0].type+">",args[0].writable};if(args[0].type!="void"&&args[0].type!="nil"&&!args[0].type.starts_with('[')&&!args[0].type.starts_with("map<")&&!args[0].type.starts_with("List<")&&!shared_handle(args[0].type)&&!args[0].type.starts_with("Result<")&&!record(args[0].type))out.writable=true;out.readonly_children=args[0].readonly_children;if(args[0].type=="void")error(n,"Result payload cannot be void","E3004");break;}
@@ -936,7 +1007,7 @@ SemanticAnalyzer::Info SemanticAnalyzer::expression(const Node& n) {
                 if((name=="min" || name=="max" || name=="clamp") && !numeric_spec(t) && t!="string")error(n,"comparison builtin requires matching scalar types","E3004");
             }
             if(name=="print")out={"void",false};else if(name=="str" || name=="type")out={"string",false};
-            else if(name=="sizeof"||name=="alignof"){if(!numeric_spec(args[0].type)&&args[0].type!="bool"&&(!args[0].type.starts_with('[')||args[0].type.starts_with("[]")))error(n,"layout query requires scalar or fixed array","E3004");out={"int",false};}
+            else if(name=="sizeof"||name=="alignof"){if(!numeric_spec(args[0].type)&&args[0].type!="bool"&&!is_repr_c_struct(args[0].type)&&(!args[0].type.starts_with('[')||args[0].type.starts_with("[]")))error(n,"layout query requires scalar, fixed array, or @repr(C) struct","E3004");out={"int",false};}
             else if(name=="int" || name=="len")out={"int",false};else if(name=="float" || name=="sqrt")out={"float",false};
             else if(name=="clone"){if(file_type(args[0].type,model_))error(n,"File cannot be cloned, including inside containers","E3008");out={args[0].type,true};}else out={args[0].type,false};
             if(name=="min" || name=="max" || name=="clamp")for(std::size_t i=1;i<args.size();++i)require(args[0].type,args[i],*n.children[i+1]);
@@ -1191,9 +1262,27 @@ void SemanticAnalyzer::infer_field_capabilities(std::vector<Diagnostic>* errors)
     HUA_SEMA_PHASE(summaries);
     auto globals=HUA_SEMA_SNAPSHOT(scopes_,global_snapshot);auto functions=model_.functions;
     for(auto& scope:globals)for(auto& [name,symbol]:scope)if(symbol.declaration){symbol.origins={{symbol.declaration,"",!symbol.writable,false}};for(auto& [path,view]:symbol.views)view.origins={{symbol.declaration,path,!symbol.writable,false}};}
+    // Revisit a body only when a summary it reads has changed. The keys are
+    // the resolved fn: types used by expression(), including methods and aliases.
+    // Keep source traversal order and the original conservative 32-pass fallback.
+    std::unordered_map<std::string,std::unordered_set<const Node*>> callers;
+    std::unordered_set<const Node*> dirty, nested_owners;
+    auto dependencies=[&](auto&& walk,const Node& n,const Node* owner)->void {
+        if(n.kind==N::Function)nested_owners.insert(owner);
+        if(n.kind==N::Call&&!n.children.empty()){
+            auto it=model_.types.find(n.children.front().get());
+            if(it!=model_.types.end()&&it->second.starts_with("fn:"))
+                callers[it->second.substr(3)].insert(owner);
+        }
+        for(const auto& child:n.children)walk(walk,*child,owner);
+    };
     probing_=true;bool changed=true;unsigned pass=0;
     while(changed&&pass++<32){auto previous_returns=HUA_SEMA_SNAPSHOT(return_facts_,summary_snapshot);auto previous_effects=HUA_SEMA_SNAPSHOT(effects_,summary_snapshot);
         for(const auto& [name,fn]:functions){if(model_.nested.contains(fn)||fn->text.find(" external")!=std::string::npos||fn->text.find(" abstract")!=std::string::npos)continue;
+            // Nested declarations write several summaries in a single visit.
+            // Always rescan their owner. Keep the first two full passes for
+            // initialization and for programs with no interprocedural changes.
+            if(!dirty.erase(fn)&&pass>2&&!nested_owners.contains(fn))continue;
             HUA_SEMA_FUNCTION(name,pass,true);
             HUA_SEMA_RESTORE(scopes_,globals,function_reset);scopes_.emplace_back();current_function_=fn;pending_return_={};pending_effects_={};effect_roots_.clear();exit_views_.clear();saw_return_=false;
             defer_site_ = nullptr;
@@ -1208,7 +1297,16 @@ void SemanticAnalyzer::infer_field_capabilities(std::vector<Diagnostic>* errors)
 #ifdef HUA_SEMA_PROFILE
                 if(sema_profile::active)sema_profile::summary_change(name,!return_facts_.contains(name)||return_facts_.at(name)!=pending_return_,!effects_.contains(name)||effects_.at(name)!=pending_effects_);
 #endif
-                {HUA_SEMA_AREA(summary_store);return_facts_[name]=pending_return_;effects_[name]=pending_effects_;}
+                dependencies(dependencies,*fn->children.back(),fn);
+                const bool updated=!return_facts_.contains(name)||return_facts_.at(name)!=pending_return_||
+                                   !effects_.contains(name)||effects_.at(name)!=pending_effects_;
+                if(updated){
+                    HUA_SEMA_AREA(summary_store);
+                    return_facts_[name]=std::move(pending_return_);
+                    effects_[name]=std::move(pending_effects_);
+                    if(auto it=callers.find(name);it!=callers.end())
+                        dirty.insert(it->second.begin(),it->second.end());
+                }
             } catch (const Diagnostic& error) {
                 if (!errors) throw;
                 errors->push_back(error);
@@ -1222,6 +1320,15 @@ void SemanticAnalyzer::infer_field_capabilities(std::vector<Diagnostic>* errors)
             break;
         }
         changed=previous_returns!=return_facts_||previous_effects!=effects_;
+        if(changed){
+            for(const auto& [key,readers]:callers){
+                auto it=return_facts_.find(key);
+                if(it==return_facts_.end())continue;
+                if(!previous_returns.contains(key)||previous_returns.at(key)!=it->second||
+                   !previous_effects.contains(key)||previous_effects.at(key)!=effects_.at(key))
+                    dirty.insert(readers.begin(),readers.end());
+            }
+        }
 #ifdef HUA_SEMA_PROFILE
         sema_profile::finish_pass(pass,changed);
 #endif

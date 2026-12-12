@@ -1792,6 +1792,7 @@ decltype(auto) module_value(Slot& slot,const SourceSpan& site,const char* name) 
     }else return (slot);
 }
 using TaskBody = std::function<Value()>;
+TaskHandle start_move_task(Value source, std::function<Value(Value)> body, const char* type, const SourceSpan& span);
 TaskHandle start_task(TaskBody body, const char* type, const SourceSpan& span);
 Value await_task(const TaskHandle&, const SourceSpan&);
 Value task_wait(const char* name, std::vector<Value> args, const SourceSpan&);

@@ -200,12 +200,17 @@ def assemble(build, destination, toolchain=None):
         copy(ROOT / "LICENSE", "licenses/Hua.txt", "license")
         copy(ROOT / "src/timezone-data.NOTICE", "licenses/timezone-data.txt", "license")
         copy(ROOT / "scripts/hua-build.ps1", "bin/hua-build.ps1", "launcher")
-        copy(ROOT / "std/alg_integer.hua", "src/std/alg_integer.hua", "stdlib_source")
-        copy(ROOT / "std/sse.hua", "src/std/sse.hua", "stdlib_source")
-        copy(ROOT / "std/csv.hua", "src/std/csv.hua", "stdlib_source")
-        copy(ROOT / "std/cli.hua", "src/std/cli.hua", "stdlib_source")
-        copy(ROOT / "std/toml.hua", "src/std/toml.hua", "stdlib_source")
-        copy(ROOT / "std/ini.hua", "src/std/ini.hua", "stdlib_source")
+        catalog = json.loads((ROOT / "selfhost/stdlib_manifest.json").read_text(encoding="utf-8"))
+        source_modules = {}
+        for item in catalog["source_modules"]:
+            name = item["module"]
+            stem = name.removeprefix("std.")
+            if (not name.startswith("std.") or not stem.isidentifier() or name in source_modules
+                    or item["repo_path"] != f"std/{stem}.hua"
+                    or item["sdk_path"] != f"src/std/{stem}.hua"):
+                raise ValueError(f"Invalid SDK module entry: {item!r}")
+            source_modules[name] = item["sdk_path"]
+            copy(ROOT / item["repo_path"], item["sdk_path"], "stdlib_source")
         entries = (ENTRY, "native_main.hua", "format_main.hua") if toolchain else (ENTRY, "format_main.hua")
         for module in compiler_sources(*entries):
             copy(ROOT / "selfhost" / module, f"src/compiler/{module}", "compiler_source")
@@ -248,14 +253,7 @@ def assemble(build, destination, toolchain=None):
             "host_version": version.splitlines(),
             "host_runtime_dependencies": ["bin/wasmtime.dll", "Windows system DLLs and UCRT"],
             "compiler_entry": compiler_entry,
-            "source_modules": {
-                "std.alg_integer": "src/std/alg_integer.hua",
-                "std.sse": "src/std/sse.hua",
-                "std.csv": "src/std/csv.hua",
-                "std.cli": "src/std/cli.hua",
-                "std.toml": "src/std/toml.hua",
-                "std.ini": "src/std/ini.hua",
-            },
+            "source_modules": source_modules,
             "compiler_seed": {
                 "path": seed_name, "producer": "bin/hua.exe build",
                 "producer_sha256": files["bin/hua.exe"]["sha256"], **info,
@@ -264,6 +262,10 @@ def assemble(build, destination, toolchain=None):
             "files": files,
         }
         if toolchain:
+            # Only the optional bridge is bundled. CPython is resolved at use time.
+            for name in ("hua.package.json", "package.hua", "python_native.huam", "python_native.dll"):
+                rel = f"packages/python/{name}"
+                copy(ROOT / rel, rel, "python_bridge")
             release = native_configuration(toolchain, build, sdk, copy)
             prepare_release_assets(sdk, release, record)
             for module in ("release_main.hua", "release_cache.hua"):

@@ -1,6 +1,6 @@
 # VM与自举性能改造分析
 
-更新于 2026-12-04。本文维护当前双端性能基线、自举性能结论、测量验收合同与后续性能待办；历次逐轮试验、失败与撤回的完整原始记录归档于 [项目记忆索引](../.codex-sync/knowledge/bootstrap-performance/INDEX.md)。
+更新于 2026-12-13。本文维护当前双端性能基线、自举性能结论、测量验收合同与后续性能待办；历次逐轮试验、失败与撤回的完整原始记录归档于 [项目记忆索引](../.codex-sync/knowledge/bootstrap-performance/INDEX.md)。
 
 <a id="0-当前进度"></a>
 ## 0. 当前基线与阶段结论
@@ -11,6 +11,8 @@
 - **原生 `--release` 后端优化**：`selfhost/native_cpp.hua` + `native_rt.hpp` 落地整型位运算/无分支整除/浮点转换直发、`std.list` 23/23 全内联与基数排序、24B SSO `Str`、小型纯值函数内联、N3 整次/按模块增量缓存与 Windows/Linux 便携发行。
 - **自举编译器算法改造**：C04 能力分析引入 50-bit 内联短来源池 `selfhost/origin_pool.hua`、`UnitPlan`、按字段返回需求与 Kosaraju SCC 局部不动点求解，将整次编译步数由 ~12.6 亿压降至 ~8.63 亿（16 模块闭包，C04 阶段原生提速 `6.80×`、VM 提速 `4.58×`）。
 - **网络热路径**：`src/tcp_socket.cpp` 统一开启 `TCP_NODELAY`，消除 Linux 40 ms Delayed ACK 尖峰。
+
+- **宿主静态检查**　2026-12-13 在 Windows 对 `hua check selfhost/native_cpp.hua` 单次测得原版 173.50 秒、安装版 44.391 秒。按摘要依赖重访并将固定声明移出控制流快照，6 条警告逐字一致。此项只测宿主检查，不能据此推算 VM 或自举提速。[范围与复验](../.codex-sync/knowledge/bootstrap-performance/runs/2026-12-13-d002-native.md)
 
 ### 0.2 最新双端实测基线（`main@687320b`，`tests/tools/bench_cross_platform.py`）
 

@@ -12,7 +12,13 @@
 #include <thread>
 namespace hua {
 struct RuntimeContext;
-struct Cancellation {std::atomic<bool> requested{false};std::shared_ptr<Cancellation> parent;bool stopped()const{return requested||(parent&&parent->stopped());}};
+struct TaskReturn;
+struct Cancellation {
+    std::atomic<bool> requested{false};
+    std::shared_ptr<Cancellation> parent;
+    // Shared by a child execution context and its task state, never inherited.
+    std::shared_ptr<TaskReturn> handoff;
+    bool stopped()const{return requested||(parent&&parent->stopped());}};
 struct TaskState {
     std::mutex mutex;std::condition_variable changed;
     bool finished{},observed{},emitted{},canceled_failure{};Value result;std::exception_ptr error;
@@ -53,6 +59,7 @@ struct ExecutionScope {
 void release_task_admission()noexcept;
 void enqueue_task(const std::shared_ptr<TaskState>&,TaskResumeJob,RuntimeContext);
 Routine<Value> invoke_resumable(std::string name,std::vector<Value> args,SourceSpan,std::ostream&,std::vector<bool> contextual,std::string inferred,RuntimeContext*);
+bool try_invoke_resumable_fast(const std::string& name,const std::vector<Value>& args,const SourceSpan&,std::ostream&,const std::vector<bool>& contextual,const std::string& inferred,RuntimeContext*,Value&);
 void task_checkpoint(RuntimeContext*,const SourceSpan&);
 // task_checkpoint split for the VM hot path: the file pump part is exact (only when a
 // resource was ever created), cancellation is polled by the caller every few hundred steps.

@@ -1,0 +1,8 @@
+import left as l
+import right as r
+import std.group as group
+fn main(){
+    let a = group.count_by<l.Row,int>([l.Row{value:5}], fn(x l.Row) int {return x.value})
+    let b = group.count_by<r.Row,int>([r.Row{value:"five"}], fn(x r.Row) int {return len(x.value)})
+    print(unwrap(a[5]),unwrap(b[4]))
+}

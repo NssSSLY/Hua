@@ -14,7 +14,7 @@ int main(){try{
  for(const std::string& op:{"&&","||"}){
   auto logic=inspect("fn work(flag bool){var x=1\nflag"+op+"flag\n}\nfn main(){}\n");
   auto row=logic.copies[std::size_t(sema_profile::Area::binary_logic)];check(logic.passes.size()==2);check(logic.area_calls[std::size_t(sema_profile::Area::binary_logic)]==3);
-  check(row[4]+row[5]==3*(2*builtin_names().size()+2+1+1));check(row[0]+row[1]==0);
+  check(row[4]+row[5]==3*(1+1));check(row[0]+row[1]==0);
  }
  auto again=inspect("fn work() int{var a=1\nvar b=2\na+b\nreturn a}\nfn main(){}\n");check(again.copies==eager.copies);check(again.passes.size()==eager.passes.size());
  // Distinct collector scopes never inherit previous dependency versions or counters.

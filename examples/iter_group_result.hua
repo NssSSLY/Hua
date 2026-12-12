@@ -1,0 +1,21 @@
+# 仅统计前三条非空记录。示例只依赖 SDK 中的纯 Hua 模块。
+import std.iter as iter
+import std.group as group
+import std.result as result
+
+fn main() {
+    let rows = iter.from_slice<string>(["info", "", "warn", "info", "error"])
+    let valid = iter.filter<string>(rows, fn(s string) bool { return s != "" })
+    let page = iter.take<string>(valid, 3)
+    let summary = result.map<[]string,map[string]int,string>(page, fn(items []string) map[string]int {
+        return group.count_by<string,string>(items, fn(s string) string { return s })
+    })
+    if is_err(summary) {
+        print(unwrap_err(summary))
+        return
+    }
+    let counts = unwrap(summary)
+    print("info", unwrap_or(counts["info"], 0))
+    print("warn", unwrap_or(counts["warn"], 0))
+    print("error", unwrap_or(counts["error"], 0))
+}

@@ -76,10 +76,15 @@ def create(
         f"## 当前目标\n\n{context.goal or '未提供'}\n\n"
         f"## 阶段摘要\n\n{context.summary or '未提供'}\n\n"
         f"## 关键决策\n\n{_list(context.decisions)}\n\n"
-        f"## 修改文件\n\n{_list(snapshot['modified_files'])}\n\n"
-        f"## Git 工作区状态\n\n{_list(snapshot['git_status'])}\n\n"
-        f"## Git 差异摘要\n\n{_list(snapshot['git_diff_summary'])}\n\n"
-        f"## 最近提交\n\n{_list(snapshot['recent_commits'])}\n\n"
+    )
+    if not metadata.get("compact_context"):
+        markdown += (
+            f"## 修改文件\n\n{_list(snapshot['modified_files'])}\n\n"
+            f"## Git 工作区状态\n\n{_list(snapshot['git_status'])}\n\n"
+            f"## Git 差异摘要\n\n{_list(snapshot['git_diff_summary'])}\n\n"
+            f"## 最近提交\n\n{_list(snapshot['recent_commits'])}\n\n"
+        )
+    markdown += (
         f"## 待办事项\n\n{_list(context.todos)}\n\n"
         f"## 阻塞\n\n{_list(context.blockers)}\n"
     )
@@ -95,8 +100,10 @@ def create(
     (history_dir / f"{stamp}.jsonl").write_text(
         json.dumps(snapshot, ensure_ascii=False) + "\n", encoding="utf-8"
     )
-    _append_unique(directory / "DECISIONS.md", context.decisions if decisions else [])
-    _append_unique(directory / "TODO.md", context.todos if todos else [])
+    # Compact projects maintain one curated snapshot. A checkpoint is historical.
+    if not metadata.get("compact_context"):
+        _append_unique(directory / "DECISIONS.md", context.decisions if decisions else [])
+        _append_unique(directory / "TODO.md", context.todos if todos else [])
     metadata["updated_at"] = project.utc_now()
     project.save_project(root, metadata)
     return md_path

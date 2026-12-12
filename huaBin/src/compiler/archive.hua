@@ -97,7 +97,7 @@ fn type_format(t string) int {
     if strings.contains(t,"std.tcp.") || strings.contains(t,"std.http.IncomingRequest") { return 34 }
     if strings.contains(t,"std.regex.") || strings.contains(t,"std.process.Child") { return 32 }
     if strings.contains(t,"std.stream.") || strings.contains(t,"std.http.") { return 31 }
-    if strings.contains(t,"NativeHandle") { return 30 }
+    if strings.contains(t,"NativeHandle") || strings.contains(t,"CStruct") { return 30 }
     if strings.contains(t,"std.file.") { return 8 }
     if strings.contains(t,"std.error.Value") || strings.contains(t,"Result<void,") { return 7 }
     return 6
@@ -128,6 +128,7 @@ fn load_format(text string) int {
     if strings.starts_with(text,"$core$$std$error$") { return 7 }
     if strings.starts_with(text,"$core$$std$file$") {
         let name=rules.cut(text,16,len(text))
+        if alg.contains(["give_back"],name) { return 39 }
         if alg.contains(["read_line","read_all","read_exact","write_all"],name) { return 29 }
         return 8
     }
@@ -206,7 +207,16 @@ fn load_format(text string) int {
         if alg.contains(["last_index","count","repeat","split_n","fields","lines","trim_start","trim_end","trim_prefix","trim_suffix","pad_left","pad_right","replace_n","is_empty","parse_int","parse_float","format_int","format_float","format"],name) { return 9 }
         return 6
     }
-    if strings.starts_with(text,"$core$$std$tcp$") { return 34 }
+    if strings.starts_with(text,"$core$$std$task$") {
+        let name=rules.cut(text,16,len(text))
+        if alg.contains(["take_file","take_connection"],name) { return 39 }
+        return 6
+    }
+    if strings.starts_with(text,"$core$$std$tcp$") {
+        let name=rules.cut(text,15,len(text))
+        if alg.contains(["give_back"],name) { return 39 }
+        return 34
+    }
     if strings.starts_with(text,"$core$$std$test$") { return 18 }
     if strings.starts_with(text,"$core$$std$time$") {
         let name=rules.cut(text,16,len(text))
@@ -274,6 +284,7 @@ pub fn encode(image bc.Image, model types.Model) Result<Artifact> {
         var raw=name
         if s.enumeration { raw+=" enum" }
         if s.iface { raw+=" interface" }
+        if s.repr_c { raw+=" repr_c" }
         text(out,raw)?
         span(out,sites[s.site],ids)?
         boolean(out,s.published)?

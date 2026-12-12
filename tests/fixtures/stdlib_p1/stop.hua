@@ -1,0 +1,23 @@
+import std.iter as it
+fn read(i int) Result<int?> {
+    print("read", i)
+    if i == 3 { return err("source failed") }
+    return ok(i)
+}
+fn main() {
+    let source = it.generate<int>(read)
+    let mapped = it.try_map<int,int>(source, fn(x int) Result<int> {
+        if x == 1 { return err("map failed") }
+        return ok(x)
+    })
+    print(unwrap_err(it.take<int>(mapped, 8)))
+    print(unwrap_err(it.take<int>(source, 8)))
+    print(unwrap_err(it.try_fold<int,int>(source, 0, fn(a int,x int) Result<int> {
+        if x == 2 { return err("fold failed") }
+        return ok(a+x)
+    })))
+    var empty []int = []
+    let none = it.from_slice<int>(empty)
+    print(is_none(unwrap(it.first<int>(none))))
+    print(unwrap(it.try_fold<int,int>(none, 17, fn(a int,x int) Result<int> {return ok(a+x)})))
+}

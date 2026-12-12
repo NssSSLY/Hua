@@ -93,6 +93,16 @@ fn runtime_name(s State, target string) string {
 }
 fn runtime_type(s mut State, t string) string {
     if has(s.type_cache,t) { return unwrap(s.type_cache[t]) }
+    # A lexical callable annotation must match the actual declaration name,
+    # including scope separators encoded by runtime_name.
+    if strings.starts_with(t,"fn:") {
+        let target=rules.cut(t,3,len(t))
+        if rules.lexical_target(target) {
+            let local="fn:"+runtime_name(s,target)
+            s.type_cache[t]=local
+            return local
+        }
+    }
     var result = t
     result = strings.replace(result,"builtin:core:","builtin:")
     result = strings.replace(result,"builtin:std.","builtin:$std$")
@@ -185,8 +195,10 @@ fn lowered(s mut State, u modules.Unit, id ast.NodeId, depth int, role string) R
     if k=="Name" && len(s.recursive_async)>0 && has(s.recursive_async,ref) {
         return err(fail(u,n,"E3008","local async self reference requires a direct call"))
     }
-    if k == "Unary" && text == "spawn" {
-        let callee = add(s,u,n,"Name","$core$task_start","builtin:task_start",false,[],role)?
+    if k == "Unary" && (text == "spawn" || text == "spawn_move") {
+        var builtin="task_start"
+        if text=="spawn_move" { builtin="$task_move" }
+        let callee = add(s,u,n,"Name","$core$"+builtin,"builtin:"+builtin,false,[],role)?
         let call = get(u,n.children[0])
         var operands = list.from_slice([callee])
         for child in call.children { list.append(operands,lowered(s,u,child,depth+1,role)?)? }
@@ -235,6 +247,7 @@ fn lowered(s mut State, u modules.Unit, id ast.NodeId, depth int, role string) R
             t = "fn:"+text
         }
         if k == "Parameter" && (strings.ends_with(ast.payload_text(n.payload)," mut") || (len(n.children)>0 && ast.kind(get(u,n.children[0]).payload)=="MutableType")) { text += " mut" }
+        if k == "Struct" && strings.contains(ast.payload_text(n.payload)," @repr=c") { text += " repr_c" }
     }
     if k=="Function" && rules.lexical_target(decl) {
         return add(s,u,n,k,text,t,w,list.snapshot(children),"local-function")

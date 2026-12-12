@@ -1,0 +1,5 @@
+import left as l
+import std.group as group
+fn main(){
+    let a = group.count_by<l.Hidden,int>([],fn(x int) int {return x})
+}

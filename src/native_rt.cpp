@@ -1,4 +1,5 @@
 #include "hua/native_rt.hpp"
+#include "task_handoff.hpp"
 #include "hua/native_external.hpp"
 #include <sstream>
 #include <string_view>
@@ -179,7 +180,11 @@ public:
         owner = GetCurrentThreadId();
         controller = fiber_thread.controller;
         if (!controller) fail(site, "cannot initialize native Task fiber thread", "E4103");
-        fiber = CreateFiberEx(64 * 1024, 8 * 1024 * 1024, FIBER_FLAG_FLOAT_SWITCH, entry, this);
+        // The root executes the program's main body, so honor the stack
+        // reserve selected at link time (zero inherits the executable default).
+        // Child tasks keep their independent 8 MiB limit, even in SDK tools.
+        const SIZE_T reserve = context.in_task ? 8 * 1024 * 1024 : 0;
+        fiber = CreateFiberEx(64 * 1024, reserve, FIBER_FLAG_FLOAT_SWITCH, entry, this);
         if (!fiber) fail(site, "cannot allocate native Task stack", "E4099");
     }
     ~NativeFiber() { DeleteFiber(fiber); }
@@ -259,6 +264,26 @@ static hua::Routine<Value> execute_child(TaskBody& body, hua::RuntimeContext& ch
     co_return returned;
 }
 #endif
+
+TaskHandle start_move_task(Value source, std::function<Value(Value)> body,
+                           const char* type, const SourceSpan& span) {
+#ifdef _WIN32
+    auto& parent = *current_state().context;
+    auto slot = std::make_shared<Value>();
+    TaskBody invoke = [slot, body = std::move(body)]() mutable {
+        return body(std::move(*slot));
+    };
+    auto job = [invoke = std::move(invoke), span](hua::RuntimeContext& child, std::ostream& out) mutable {
+        return execute_child(invoke, child, out, span);
+    };
+    auto prepare = [&](hua::RuntimeContext& child) {
+        *slot = hua::receive_move(source, parent, child, span);
+    };
+    return {hua::start_admitted(*parent.tasks, std::move(job), type, span, {}, prepare)};
+#else
+    fail(span, "native Task requires Windows", "E4103");
+#endif
+}
 
 TaskHandle start_task(TaskBody body, const char* type, const SourceSpan& span) {
 #ifdef _WIN32

@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #ifdef _WIN32
@@ -95,6 +96,7 @@ struct BridgeState {
     PyObj json_dumps{};
     PyObj tb_format_exc{};
     PyObj memoryview_type{};
+    std::unordered_set<std::string> added_sys_paths;
 };
 
 BridgeState& bridge() {
@@ -544,17 +546,22 @@ hua_value fn_version(const hua_api_v2* api, hua_env env, const hua_value*, uint3
     return api->ok_value(env, api->string(env, s.data(), s.size()));
 }
 
+// CPython maintains sys.modules. Resolve attributes on each named call so
+// setattr, reload and module replacement are visible. Keep both references
+// alive under the GIL through argument construction and the call.
 hua_value fn_add_path(const hua_api_v2* api, hua_env env, const hua_value* args, uint32_t) {
     std::string path;
     if (!get_str_arg(api, env, args[0], path)) return api->abort_error(env, "expected string");
     REQUIRE_INIT("");
     auto& b = bridge();
     GilScope gil(b.py);
+    if (b.added_sys_paths.contains(path)) return api->ok_void(env);
     PyObj sys_path = b.py.Sys_GetObject("path");
     if (!sys_path) return py_err(api, env, "RuntimeError", "sys.path is unavailable");
     PyRef p_str(b.py, b.py.Unicode_FromStringAndSize(path.data(), static_cast<PySsize>(path.size())));
     if (!p_str.p) return current_py_exception(api, env, b);
     if (b.py.List_Insert(sys_path, 0, p_str.p) != 0) return current_py_exception(api, env, b);
+    b.added_sys_paths.insert(std::move(path));
     return api->ok_void(env);
 }
 
@@ -649,16 +656,28 @@ hua_value fn_from_bytes(const hua_api_v2* api, hua_env env, const hua_value* arg
 hua_value fn_from_ints(const hua_api_v2* api, hua_env env, const hua_value* args, uint32_t) {
     size_t n = 0;
     if (!api->slice_len(env, args[0], &n)) return api->abort_error(env, "expected []int");
+    std::vector<int64_t> bulk;
+    bool has_bulk = false;
+    if (HUA_API_HAS_BULK_SLICE(api)) {
+        bulk.resize(n);
+        if (!api->slice_copy_ints(env, args[0], bulk.data(), n, &n))
+            return api->abort_error(env, "expected int element");
+        has_bulk = true;
+    }
     REQUIRE_INIT("");
     auto& b = bridge();
     GilScope gil(b.py);
     PyRef lst(b.py, b.py.List_New(static_cast<PySsize>(n)));
     if (!lst.p) return current_py_exception(api, env, b);
     for (size_t i = 0; i < n; ++i) {
-        hua_value elem = nullptr;
         int64_t val = 0;
-        if (!api->slice_get(env, args[0], i, &elem) || !api->as_int(env, elem, &val))
-            return api->abort_error(env, "expected int element");
+        if (has_bulk) {
+            val = bulk[i];
+        } else {
+            hua_value elem = nullptr;
+            if (!api->slice_get(env, args[0], i, &elem) || !api->as_int(env, elem, &val))
+                return api->abort_error(env, "expected int element");
+        }
         PyObj item = b.py.Long_FromLongLong(static_cast<long long>(val));
         if (!item) return current_py_exception(api, env, b);
         b.py.List_SetItem(lst.p, static_cast<PySsize>(i), item);
@@ -669,16 +688,28 @@ hua_value fn_from_ints(const hua_api_v2* api, hua_env env, const hua_value* args
 hua_value fn_from_floats(const hua_api_v2* api, hua_env env, const hua_value* args, uint32_t) {
     size_t n = 0;
     if (!api->slice_len(env, args[0], &n)) return api->abort_error(env, "expected []float");
+    std::vector<double> bulk;
+    bool has_bulk = false;
+    if (HUA_API_HAS_BULK_SLICE(api)) {
+        bulk.resize(n);
+        if (!api->slice_copy_floats(env, args[0], bulk.data(), n, &n))
+            return api->abort_error(env, "expected float element");
+        has_bulk = true;
+    }
     REQUIRE_INIT("");
     auto& b = bridge();
     GilScope gil(b.py);
     PyRef lst(b.py, b.py.List_New(static_cast<PySsize>(n)));
     if (!lst.p) return current_py_exception(api, env, b);
     for (size_t i = 0; i < n; ++i) {
-        hua_value elem = nullptr;
-        double val = 0;
-        if (!api->slice_get(env, args[0], i, &elem) || !api->as_float(env, elem, &val))
-            return api->abort_error(env, "expected float element");
+        double val = 0.0;
+        if (has_bulk) {
+            val = bulk[i];
+        } else {
+            hua_value elem = nullptr;
+            if (!api->slice_get(env, args[0], i, &elem) || !api->as_float(env, elem, &val))
+                return api->abort_error(env, "expected float element");
+        }
         PyObj item = b.py.Float_FromDouble(val);
         if (!item) return current_py_exception(api, env, b);
         b.py.List_SetItem(lst.p, static_cast<PySsize>(i), item);
@@ -1155,6 +1186,40 @@ hua_value fn_call_method_kw(const hua_api_v2* api, hua_env env, const hua_value*
     return wrap_pyobj(api, env, b, b.py.Object_Call(fn.p, tup.p, kw.p));
 }
 
+hua_value fn_call_module_fn(const hua_api_v2* api, hua_env env, const hua_value* args, uint32_t) {
+    std::string mod_name, fn_name;
+    if (!get_str_arg(api, env, args[0], mod_name) || !get_str_arg(api, env, args[1], fn_name))
+        return api->abort_error(env, "expected module and function name");
+    REQUIRE_INIT("");
+    auto& b = bridge();
+    GilScope gil(b.py);
+    PyRef mod(b.py, b.py.Import_ImportModule(mod_name.c_str()));
+    if (!mod.p) return current_py_exception(api, env, b);
+    PyRef fn(b.py, b.py.Object_GetAttrString(mod.p, fn_name.c_str()));
+    if (!fn.p) return current_py_exception(api, env, b);
+    hua_value err = nullptr;
+    PyRef tup(b.py), kw(b.py);
+    if (!build_call_args_locked(api, env, b, args[2], false, nullptr, tup, kw, err)) return err;
+    return wrap_pyobj(api, env, b, b.py.Object_Call(fn.p, tup.p, nullptr));
+}
+
+hua_value fn_call_module_fn_kw(const hua_api_v2* api, hua_env env, const hua_value* args, uint32_t) {
+    std::string mod_name, fn_name;
+    if (!get_str_arg(api, env, args[0], mod_name) || !get_str_arg(api, env, args[1], fn_name))
+        return api->abort_error(env, "expected module and function name");
+    REQUIRE_INIT("");
+    auto& b = bridge();
+    GilScope gil(b.py);
+    PyRef mod(b.py, b.py.Import_ImportModule(mod_name.c_str()));
+    if (!mod.p) return current_py_exception(api, env, b);
+    PyRef fn(b.py, b.py.Object_GetAttrString(mod.p, fn_name.c_str()));
+    if (!fn.p) return current_py_exception(api, env, b);
+    hua_value err = nullptr;
+    PyRef tup(b.py), kw(b.py);
+    if (!build_call_args_locked(api, env, b, args[2], true, args[3], tup, kw, err)) return err;
+    return wrap_pyobj(api, env, b, b.py.Object_Call(fn.p, tup.p, kw.p));
+}
+
 const char* const P_STR[] = {"string"};
 const char* const P_HANDLE[] = {"NativeHandle"};
 const char* const P_BOOL[] = {"bool"};
@@ -1174,6 +1239,8 @@ const char* const P_CALL[] = {"NativeHandle", "[]NativeHandle"};
 const char* const P_CALL_KW[] = {"NativeHandle", "[]NativeHandle", "map[string]NativeHandle"};
 const char* const P_MCALL[] = {"NativeHandle", "string", "[]NativeHandle"};
 const char* const P_MCALL_KW[] = {"NativeHandle", "string", "[]NativeHandle", "map[string]NativeHandle"};
+const char* const P_MODCALL[] = {"string", "string", "[]NativeHandle"};
+const char* const P_MODCALL_KW[] = {"string", "string", "[]NativeHandle", "map[string]NativeHandle"};
 
 const hua_export_v2 EXPORTS[] = {
     {"init", 1, P_STR, "Result<string,std.error.Value>", fn_init},
@@ -1214,6 +1281,8 @@ const hua_export_v2 EXPORTS[] = {
     {"call_kw", 3, P_CALL_KW, "Result<NativeHandle,std.error.Value>", fn_call_kw},
     {"call_method", 3, P_MCALL, "Result<NativeHandle,std.error.Value>", fn_call_method},
     {"call_method_kw", 4, P_MCALL_KW, "Result<NativeHandle,std.error.Value>", fn_call_method_kw},
+    {"call_module_fn", 3, P_MODCALL, "Result<NativeHandle,std.error.Value>", fn_call_module_fn},
+    {"call_module_fn_kw", 4, P_MODCALL_KW, "Result<NativeHandle,std.error.Value>", fn_call_module_fn_kw},
 };
 
 const hua_module_v2 MODULE_DESC = {

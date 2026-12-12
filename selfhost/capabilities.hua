@@ -872,6 +872,10 @@ fn expression_body(s mut State, p mut opool.Pool, e mut Environment, ops []NodeO
         var items=list.from_slice(empty)
         for i in 1..len(n.children) { list.append(items,expression(s,p,e,ops,n.children[i],arg_demand)?)? }
         let args=list.snapshot(items)
+        if strings.starts_with(name,"fn<") {
+            let shape=rules.arguments(name,"fn")
+            if len(shape)>0 { return ok(value(shape[len(shape)-1],false)) }
+        }
         if strings.starts_with(name,"fn:") { let fn_name=rules.cut(name,3,len(name))
             if has(s.functions,fn_name) {
                 let f=unwrap(s.functions[fn_name])
@@ -1021,7 +1025,7 @@ fn expression_body(s mut State, p mut opool.Pool, e mut Environment, ops []NodeO
         else if k==8 { out.fields=field_defaults(s,p,out.root,0)
             out.prefixes=prefix_index(out.fields) }
         return ok(out) }
-    if k==10 && n.text=="spawn" {
+    if k==10 && (n.text=="spawn" || n.text=="spawn_move") {
         let call=ops[n.children[0]]
         let callee=expression(s,p,e,ops,call.children[0],"!")?
         for i in 1..len(call.children) { expression(s,p,e,ops,call.children[i],"!")? }

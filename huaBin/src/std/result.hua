@@ -1,0 +1,32 @@
+# 结果组合保持未选分支惰性。? 保留错误值和传播信息。
+import std.error as error
+
+pub fn map<T,U,E>(input Result<T,E>, transform fn(T) -> U) Result<U,E> {
+    let value = input?
+    return ok(transform(value))
+}
+
+pub fn and_then<T,U,E>(input Result<T,E>, next fn(T) -> Result<U,E>) Result<U,E> {
+    let value = input?
+    return next(value)
+}
+
+pub fn or_else<T,E>(input Result<T,E>, recover fn(E) -> Result<T,E>) Result<T,E> {
+    if is_ok(input) { return input }
+    return recover(unwrap_err(input))
+}
+
+# 从当前错误起，向内查找首个 domain、code 均匹配的错误。
+pub fn find_cause(problem error.Value, domain string, code string) error.Value? {
+    var current error.Value? = problem
+    while is_some(current) {
+        let item = unwrap(current)
+        if error.domain(item) == domain && error.code(item) == code { return item }
+        current = error.cause(item)
+    }
+    return nil
+}
+
+pub fn is_error(problem error.Value, domain string, code string) bool {
+    return is_some(find_cause(problem, domain, code))
+}

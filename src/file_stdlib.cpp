@@ -1,3 +1,4 @@
+#include "task_handoff.hpp"
 #include "hua/performance.hpp"
 #include "hua/file.hpp"
 #include "hua/tasks.hpp"
@@ -288,6 +289,8 @@ Opened native_open(const std::filesystem::path& path,Mode m,[[maybe_unused]] boo
 }
 }
 struct FileNativeState {
+    bool moved{};
+    std::atomic<unsigned> views{};
     std::mutex mutex;std::unique_ptr<FileBackend> backend;Mode mode;FileHostFailure first_close_error;
     // Read-ahead of read_line: bytes already taken from the host but not yet delivered.
     // Invisible to programs: read* consume it first, tell subtracts it, seek and write drop it.
@@ -338,6 +341,7 @@ Value publish(const std::shared_ptr<FileScope>& scope,R::Handle h,std::shared_pt
 FileHostFailure check(const std::shared_ptr<FileData>& f,RuntimeContext* c,bool open=true){
     if(!f||!c||!c->files||c->task_id!=f->scope->owner||c->files.get()!=f->scope.get())
         return failure("wrong_owner","File belongs to another logical Task");
+    if(f->native->moved)return failure("wrong_owner","File ownership has been transferred");
     if(!open)return {};
     auto s=f->handle.snapshot().state;
     if(s==R::Lifecycle::poisoned)return failure("poisoned","physical release is unknown");
@@ -485,6 +489,41 @@ Routine<Value> bulk_operation(const std::string& name,FileData& file,FileNativeS
     }
     co_return ok_bytes(std::move(out),exact?"Bytes?":"Bytes");
 }
+}
+std::shared_ptr<void> borrow_file(const Value& file) {
+    auto state=cget<FileValue>(file.data).data->native;
+    ++state->views;
+    return std::shared_ptr<void>(state.get(),[state](void*){--state->views;});
+}
+
+Value move_file(const FileValue& value,RuntimeContext& parent,RuntimeContext& child,const SourceSpan& span){
+    const auto& src=value.data;
+    if(auto failure=check(src,&parent))runtime_error(span,failure.message,"E4104");
+    auto& from=*src->native;
+    std::unique_lock lock(from.mutex,std::try_to_lock);
+    if(!lock || !from.backend || from.views || src->handle.snapshot().active)
+        runtime_error(span,"cannot move a busy or borrowed File","E4104");
+    // Reserve target-side quota before changing any source state. Preserve
+    // the logical cursor, including read_line's host read-ahead.
+    auto to=std::make_shared<FileNativeState>(from.mode);
+    auto dst=managed<FileData>();
+    dst->scope=child.files;
+    dst->native=to;
+    if(auto issue=charge_pending(*dst,*to,from.pending_charged))
+        runtime_error(span,issue.message,"E4099");
+    auto handle=admit(*child.files,to);
+    if(!handle)runtime_error(span,handle.error.message,"E4099");
+    dst->handle=*handle.value;
+    auto closed=src->scope->protocol.close(src->handle,parent.task_id);
+    if(!closed)runtime_error(span,"File transfer admission failed","E4104");
+    to->backend=std::move(from.backend);
+    to->pending.swap(from.pending);
+    to->pending_at=from.pending_at;
+    from.drop_pending();
+    from.moved=true;
+    lock.unlock();
+    src->scope->pump(); // Empty old control retires without touching the backend.
+    return Value(FileValue{std::move(dst)});
 }
 Value FileScope::adopt(std::unique_ptr<FileBackend> backend,std::string_view text){
     auto m=mode(text);if(!m||!backend)return failed(failure("bad_mode","invalid native File adoption"),"open","std.file.File");

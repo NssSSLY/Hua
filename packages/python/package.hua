@@ -2,7 +2,7 @@
 Official CPython Native ABI v2.1 Bridge Package (`packages/python`).
 - Dynamic runtime `libpython` discovery (system Python 3.9+ & `.venv` / `VIRTUAL_ENV` auto-detection)
 - Generational type-safe `py.Object` handles with automatic GIL-guarded `Py_DecRef`
-- Zero-JSON scalar/slice/dict passing, keyword arguments (`**kwargs`), and Buffer Protocol zero-copy `Bytes`
+- Zero-JSON scalar/slice/dict passing, keyword arguments (`**kwargs`), and Buffer Protocol conversion to owned `Bytes`
 - Structured `std.error.Value` (`domain = "python"`, `code = <PythonExceptionClass>`)
 **#
 
@@ -218,4 +218,12 @@ pub fn Object.call_method(method string, args []Object) Result<Object, error.Val
 
 pub fn Object.call_method_kw(method string, args []Object, kwargs map[string]Object) Result<Object, error.Value> {
     return ok(Object{raw: native.call_method_kw(self.raw, method, unwrap_args(args), unwrap_kwargs(kwargs))?})
+}
+
+pub fn call_module_fn(module string, method string, args []Object) Result<Object, error.Value> {
+    return ok(Object{raw: native.call_module_fn(module, method, unwrap_args(args))?})
+}
+
+pub fn call_module_fn_kw(module string, method string, args []Object, kwargs map[string]Object) Result<Object, error.Value> {
+    return ok(Object{raw: native.call_module_fn_kw(module, method, unwrap_args(args), unwrap_kwargs(kwargs))?})
 }

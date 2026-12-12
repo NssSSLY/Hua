@@ -24,7 +24,8 @@ enum hua_kind {
     HUA_BYTES = 6,
     HUA_HANDLE = 7,
     HUA_SLICE = 8,
-    HUA_MAP = 9
+    HUA_MAP = 9,
+    HUA_CSTRUCT = 10
 };
 enum hua_handle_status {
     HUA_HANDLE_OK = 0,
@@ -98,8 +99,19 @@ typedef struct hua_api_v2 {
     int (*map_get_str)(hua_env, hua_value map, const char *key, size_t key_len, hua_value *out_val);
     hua_value (*map_new_str)(hua_env, const char *val_type);
     int (*map_put_str)(hua_env, hua_value map, const char *key, size_t key_len, hua_value val);
+    /* Bulk numeric slice copy (zero per-element boxing). */
+    int (*slice_copy_ints)(hua_env, hua_value slice, int64_t *dst, size_t cap, size_t *out_len);
+    int (*slice_copy_floats)(hua_env, hua_value slice, double *dst, size_t cap, size_t *out_len);
+    /* Native ABI v2.2 @repr(C) struct C-memory layout interop (layout_hash + byte size checked). */
+    int (*cstruct_read)(hua_env, hua_value val, uint64_t expected_layout_hash, void *dst, size_t dst_size);
+    hua_value (*cstruct_new)(hua_env, uint64_t layout_hash, const void *src, size_t src_size);
 } hua_api_v2;
-#define HUA_API_HAS_V2_1(api) ((api) != NULL && (api)->struct_size >= sizeof(hua_api_v2))
+#define HUA_API_HAS_V2_1(api) \
+    ((api) != NULL && (api)->struct_size >= (offsetof(hua_api_v2, map_put_str) + sizeof((api)->map_put_str)))
+#define HUA_API_HAS_BULK_SLICE(api) \
+    ((api) != NULL && (api)->struct_size >= (offsetof(hua_api_v2, slice_copy_floats) + sizeof((api)->slice_copy_floats)))
+#define HUA_API_HAS_CSTRUCT(api) \
+    ((api) != NULL && (api)->struct_size >= (offsetof(hua_api_v2, cstruct_new) + sizeof((api)->cstruct_new)))
 typedef hua_value (*hua_native_function_v2)(const hua_api_v2 *, hua_env, const hua_value *, uint32_t);
 typedef struct hua_export_v2 {
     const char *name;

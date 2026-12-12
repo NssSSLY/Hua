@@ -6,7 +6,11 @@
     "std.csv": "src/std/csv.hua",
     "std.cli": "src/std/cli.hua",
     "std.toml": "src/std/toml.hua",
-    "std.ini": "src/std/ini.hua"
+    "std.ini": "src/std/ini.hua",
+    "std.conc": "src/std/conc.hua",
+    "std.iter": "src/std/iter.hua",
+    "std.group": "src/std/group.hua",
+    "std.result": "src/std/result.hua"
   },
   "files": {
     "src/std/alg_integer.hua": { "role": "stdlib_source" },
@@ -14,6 +18,10 @@
     "src/std/csv.hua": { "role": "stdlib_source" },
     "src/std/cli.hua": { "role": "stdlib_source" },
     "src/std/toml.hua": { "role": "stdlib_source" },
-    "src/std/ini.hua": { "role": "stdlib_source" }
+    "src/std/ini.hua": { "role": "stdlib_source" },
+    "src/std/conc.hua": { "role": "stdlib_source" },
+    "src/std/iter.hua": { "role": "stdlib_source" },
+    "src/std/group.hua": { "role": "stdlib_source" },
+    "src/std/result.hua": { "role": "stdlib_source" }
   }
 }
