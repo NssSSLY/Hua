@@ -1204,7 +1204,10 @@ fn attributed_statement(s mut State) Result<ast.NodeId> {
     if has_inline && has_noinline { return err(failure(next,"E2002","conflicting inline attributes")) }
     var payload = ast.Payload.Function(text)
     if kind == "Struct" { payload = ast.Payload.Struct(text) }
-    ast.replace(s.pool,result,payload,ast.span(s.pool,s.source,first.start,old.span.end)?,old.children)?
+    var location=ast.span(s.pool,s.source,first.start,old.span.end)?
+    # Entry conflicts refer to the function declaration, not its attributes.
+    if has(seen,"entry") { location=old.span }
+    ast.replace(s.pool,result,payload,location,old.children)?
     return ok(result)
 }
 fn extended_statement(s mut State) Result<ast.NodeId> {

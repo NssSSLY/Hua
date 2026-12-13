@@ -903,6 +903,19 @@ fn emit_call(e Emitter, n lower.Node, deferred bool) Result<string> {
         if !direct && (builtin=="is_some" || builtin=="is_none" || builtin=="unwrap" || builtin=="unwrap_or") && i==1 {
             value=optional_operand(e,arg)?
         }
+        # Constructor expressions are conversion proxies. Give a direct
+        # projection a concrete Result before calling the typed runtime.
+        if i==1 && (builtin=="unwrap_err" || builtin=="unwrap" || builtin=="is_ok" || builtin=="is_err") {
+            let parts=rules.arguments(arg.type_name,"Result")
+            if len(parts)==2 && (parts[0]=="" || parts[1]=="") {
+                var payload=parts[0]
+                var failure=parts[1]
+                if payload=="" { payload="void" }
+                if failure=="" { failure="string" }
+                let concrete=cpp_type(e,arg,"Result<"+payload+","+failure+">")?
+                value="static_cast<"+concrete+">("+value+")"
+            }
+        }
         if direct && !ext_call {
             let param=node(e.core,function.children[i-1])
             if !strings.ends_with(param.text," mut") {

@@ -923,6 +923,13 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
         add_test(NAME d047_native_sdk COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/d047_native_tests.py --sdk ${CMAKE_CURRENT_SOURCE_DIR}/huaBin)
         set_tests_properties(d047_native_sdk PROPERTIES TIMEOUT 300 LABELS "native-contract;runtime-contract")
+        add_test(NAME d024_language_coverage COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/language_coverage.py
+            --report ${CMAKE_CURRENT_BINARY_DIR}/language-coverage.json)
+        set_tests_properties(d024_language_coverage PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE LABELS "language-contract;native-contract")
+        add_test(NAME d034_archive_rejection COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/d034_archive_tests.py)
+        set_tests_properties(d034_archive_rejection PROPERTIES TIMEOUT 120 LABELS "language-contract;runtime-contract")
         add_test(NAME d046_native_sdk COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/d046_native_tests.py
             --sdk ${CMAKE_CURRENT_SOURCE_DIR}/huaBin nested wrapped_file example)

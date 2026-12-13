@@ -1,7 +1,7 @@
 {
   "compiler_entry": "src/compiler/archive_main.hua",
   "compiler_seed": {
-    "crc32": 1942364147,
+    "crc32": 2899196286,
     "format": 17,
     "invocation": "bin/hua.exe run <compiler.huab> --execution-profile compiler -- <source> <output.huab>",
     "native_abi": 1,
@@ -431,9 +431,9 @@
       "source": "include/hua/vm.hpp"
     },
     "lib/bootstrap/compiler.huab": {
-      "bytes": 6258560,
+      "bytes": 6282623,
       "role": "compiler_seed",
-      "sha256": "38a30893d693cc1ea81c02ab35f9fce1b77b161f4fdbc0205911071913f101a3",
+      "sha256": "ed2065315dbda51bcc77c784c9c80a1a1ee8a010e839aa2ceab4286d1a4de2ef",
       "source": "src/compiler/archive_main.hua"
     },
     "lib/compiler/format.huab": {
@@ -443,15 +443,15 @@
       "source": "src/compiler/format_main.hua"
     },
     "lib/compiler/hua-archive.exe": {
-      "bytes": 24726016,
+      "bytes": 24840192,
       "role": "native_compiler",
-      "sha256": "181f078412bfc477600a029d5aa02f2f653219fd5a5fde831505551175ce047d",
+      "sha256": "4af9d0e01a0c2caab464b35480a9f02e744895834048ee27bbf831dae39f22df",
       "source": "archive.exe"
     },
     "lib/compiler/hua-generator.exe": {
-      "bytes": 27209216,
+      "bytes": 27343872,
       "role": "native_compiler",
-      "sha256": "bd00bc8672a6197f642d87766002cc8e2337ce06a8d036e618b63c581e5954be",
+      "sha256": "ee4e65d21c4ce001e3fbebab6c88c7103d6ed96c2431f2c1acb1b15ee4c0d98a",
       "source": "generator.exe"
     },
     "lib/compiler/release.huab": {
@@ -593,9 +593,9 @@
       "source": "selfhost/lexer.hua"
     },
     "src/compiler/lowering.hua": {
-      "bytes": 28999,
+      "bytes": 29960,
       "role": "compiler_source",
-      "sha256": "cbe47906307227b4b8534b0290974a353e56dd2cb30e292a65e86a2040343715",
+      "sha256": "8c96fbe36ed2deefe527a936135c9d3744ef5cd8a58f7cf3eca1230d37f2ecaa",
       "source": "selfhost/lowering.hua"
     },
     "src/compiler/modules.hua": {
@@ -605,9 +605,9 @@
       "source": "selfhost/modules.hua"
     },
     "src/compiler/native_cpp.hua": {
-      "bytes": 119272,
+      "bytes": 120005,
       "role": "compiler_source",
-      "sha256": "79566be7cf63db0e77a12883dd7b8c7c18d7888184707903068568225860ae87",
+      "sha256": "31bed147b4a5f7027379e6ca97317ebe56b0649cecab517b85a721d584dfdab7",
       "source": "selfhost/native_cpp.hua"
     },
     "src/compiler/native_main.hua": {
@@ -623,9 +623,9 @@
       "source": "selfhost/origin_pool.hua"
     },
     "src/compiler/parser.hua": {
-      "bytes": 55795,
+      "bytes": 55945,
       "role": "compiler_source",
-      "sha256": "ea13d3fdaae3a500df07dbe9b8789f0c8bbfa11006d3d7d9aeb20d0d98927731",
+      "sha256": "c978f2da69d8963cdce314c9dd522b31044452235f3f441d3a6b81f5c55ed661",
       "source": "selfhost/parser.hua"
     },
     "src/compiler/release_cache.hua": {
@@ -659,9 +659,9 @@
       "source": "selfhost/type_rules.hua"
     },
     "src/compiler/types.hua": {
-      "bytes": 111225,
+      "bytes": 113006,
       "role": "compiler_source",
-      "sha256": "e66064ee2bba707088413c9606bf1917b547289e8f8683631819401f522bfdc9",
+      "sha256": "58111552f4fb7e03d58c563265d56a944f0e1874264a244fdf892213dba55085",
       "source": "selfhost/types.hua"
     },
     "src/std/alg_integer.hua": {

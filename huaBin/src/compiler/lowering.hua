@@ -430,6 +430,19 @@ pub fn verify(c Core) Result<void> {
     }
     return ok()
 }
+# A non-main @entry adds the same void forwarding main as the host.
+# Retain the original callable identity and run module initializers first.
+fn entry_wrapper(s mut State,u modules.Unit,f types.Function) Result<int> {
+    let n=get(u,ast.NodeId{pool:u.tree.pool.identity,index:f.node})
+    let name=runtime_name(s,f.target)
+    var result=f.result
+    if f.asynchronous { result="Task<"+result+">" }
+    let callee=add(s,u,n,"Name",name,"fn:"+name,false,[],"source")?
+    let call=add(s,u,n,"Call","",result,false,[callee],"source")?
+    let statement=add(s,u,n,"ExpressionStatement","","",false,[call],"source")?
+    let body=add(s,u,n,"Block","","",false,[statement],"source")?
+    return add(s,u,n,"Function","main","fn:main",false,[body],"source")
+}
 pub fn lower(model types.Model) Result<Core> {
     var empty []Node = []
     var inits []Initializer = []
@@ -513,6 +526,9 @@ pub fn lower(model types.Model) Result<Core> {
                     list.append(roots,async_wrapper(s,u,n,f)?)?
                 }
                 else { list.append(roots,lowered(s,u,id,1,"source")?)? }
+            }
+            if u.id==entry && model.entry_target!="" && model.entry_target!=entry+"#main" {
+                list.append(roots,entry_wrapper(s,u,unwrap(model.functions[model.entry_target]))?)?
             }
             list.append(s.core.initialization,Initializer{module:u.id,roots:list.snapshot(roots)})?
         }

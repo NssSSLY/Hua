@@ -1,0 +1,282 @@
+{
+  "extra": [
+    {
+      "id": "ENTRY_INIT",
+      "title": "入口前初始化与调用次序",
+      "source": "print(\"init\")\n@entry\nfn start(){print(\"entry\")}\n",
+      "phase": "execute",
+      "output": "init\nentry\n"
+    },
+    {
+      "id": "ENTRY_MAIN",
+      "title": "显式主入口只调用一次",
+      "source": "@entry\nfn main(){print(\"once\")}\n",
+      "phase": "execute",
+      "output": "once\n"
+    },
+    {
+      "id": "ENTRY_RETURN",
+      "title": "转发入口保留原函数及返回类型",
+      "source": "@entry\nfn start() int{print(\"call\")\nreturn 3}\nprint(start())\n",
+      "phase": "execute",
+      "output": "call\n3\ncall\n"
+    },
+    {
+      "id": "ENTRY_CONFLICT",
+      "title": "main 与显式入口冲突",
+      "source": "@entry\nfn start(){}\nfn main(){}\n",
+      "phase": "static",
+      "error": "E3010"
+    },
+    {
+      "id": "ENTRY_DUP",
+      "title": "重复入口",
+      "source": "@entry\nfn a(){}\n@entry\nfn b(){}\n",
+      "phase": "static",
+      "error": "E3010"
+    },
+    {
+      "id": "ENTRY_ARG",
+      "title": "入口参数",
+      "source": "@entry\nfn start(x int){}\n",
+      "phase": "static",
+      "error": "E3010"
+    },
+    {
+      "id": "ENTRY_IMPORT",
+      "title": "依赖模块不能指定入口",
+      "source": "import lib\nfn main(){}\n",
+      "phase": "static",
+      "error": "E3010",
+      "modules": {
+        "lib.hua": "@entry\npub fn start(){}\n"
+      }
+    },
+    {
+      "id": "RESULT_OK",
+      "title": "成功分支错误解包保留前序副作用",
+      "source": "fn value() int {print(\"before\")\nreturn 3}\nunwrap_err(ok(value()))\nprint(\"after\")\n",
+      "phase": "runtime",
+      "output": "before\n",
+      "error": "E4009"
+    },
+    {
+      "id": "RESULT_VOID",
+      "title": "无显式上下文的 ok() 必须拒绝",
+      "source": "unwrap_err(ok())\n",
+      "phase": "static",
+      "output": "",
+      "error": "E3004"
+    },
+    {
+      "id": "RESULT_EXPLICIT",
+      "title": "显式错误类型",
+      "source": "fn fail() Result<int,int>{return err(7)}\nprint(unwrap_err(fail()))\n",
+      "phase": "execute",
+      "output": "7\n"
+    },
+    {
+      "id": "LOCAL_INFER",
+      "title": "局部函数返回推断",
+      "source": "fn main(){\n fn plus(n int){return n+1}\n print(plus(2))\n}\n",
+      "phase": "execute",
+      "output": "3\n"
+    },
+    {
+      "id": "EXACT",
+      "title": "精确数值和固定数组",
+      "source": "let x i32=i8(-3)\nlet a [2]u16=[1,2]\nprint(int(x),int(a[1]),int(i32(3)+i32(4)))\n",
+      "phase": "execute",
+      "output": "-3 2 7\n"
+    },
+    {
+      "id": "EXACT_OVERFLOW",
+      "title": "精确整数运行时溢出",
+      "source": "let x=u8(255)\nprint(x+u8(1))\n",
+      "phase": "runtime",
+      "output": "",
+      "error": "E4002"
+    },
+    {
+      "id": "VOID_TYPED",
+      "title": "显式 Result<void> 解包错误分支",
+      "phase": "runtime",
+      "source": "let r Result<void>=ok()\nunwrap_err(r)\n",
+      "error": "E4009"
+    },
+    {
+      "id": "VOID_DISCARD",
+      "title": "丢弃无上下文 ok()",
+      "phase": "static",
+      "source": "ok()\n",
+      "error": "E3004"
+    }
+  ],
+  "locations": {
+    "F40": "main.hua:4:1",
+    "N01": "main.hua:5:1",
+    "N02": "main.hua:4:7",
+    "N03": "main.hua:5:1",
+    "N04": "main.hua:4:24",
+    "N05": "main.hua:4:7",
+    "N06": "main.hua:4:7",
+    "N07": "main.hua:4:1",
+    "R01": "main.hua:1:7",
+    "R02": "main.hua:9:1",
+    "R03": "main.hua:2:1",
+    "R04": "main.hua:1:1",
+    "R05": "main.hua:2:1",
+    "N08": "main.hua:4:1",
+    "N09": "main.hua:4:17",
+    "N10": "main.hua:6:1",
+    "N11": "main.hua:4:2",
+    "N12": "main.hua:2:1",
+    "N13": "lib.hua:1:1",
+    "N14": "main.hua:5:7",
+    "N15": "main.hua:4:8",
+    "N16": "main.hua:4:1",
+    "ENTRY_CONFLICT": "main.hua:5:1",
+    "ENTRY_DUP": "main.hua:7:1",
+    "ENTRY_ARG": "main.hua:5:1",
+    "ENTRY_IMPORT": "lib.hua:2:5",
+    "RESULT_OK": "main.hua:3:1",
+    "RESULT_VOID": "main.hua:4:12",
+    "EXACT_OVERFLOW": "main.hua:2:7",
+    "VOID_TYPED": "main.hua:2:1",
+    "VOID_DISCARD": "main.hua:4:1"
+  },
+  "files": {
+    "F34": {
+      "data.txt": "Hua"
+    },
+    "F35": {
+      "data.bin": ""
+    }
+  },
+  "known": {
+    "F15": {
+      "task": "D024-B1",
+      "routes": [
+        "exe"
+      ],
+      "code": "E8001",
+      "location": "main.hua:5:1"
+    },
+    "F22": {
+      "task": "D024-B2",
+      "routes": [
+        "seed",
+        "archive",
+        "exe"
+      ],
+      "code": "E8201",
+      "location": "main.hua:4:2"
+    },
+    "F24": {
+      "task": "D024-B1",
+      "routes": [
+        "exe"
+      ],
+      "code": "E8001",
+      "location": "main.hua:1:18"
+    },
+    "F26": {
+      "task": "D024-B1",
+      "routes": [
+        "exe"
+      ],
+      "code": "E8001",
+      "location": "main.hua:1:27"
+    },
+    "F27": {
+      "task": "D024-C",
+      "routes": [
+        "seed",
+        "archive",
+        "exe"
+      ],
+      "code": "E8201",
+      "location": "main.hua:2:1"
+    },
+    "F28": {
+      "task": "D024-C",
+      "routes": [
+        "seed",
+        "archive",
+        "exe"
+      ],
+      "code": "E8201",
+      "location": "main.hua:2:1"
+    },
+    "LOCAL_INFER": {
+      "task": "D024-B2",
+      "routes": [
+        "seed",
+        "archive",
+        "exe"
+      ],
+      "code": "E3006",
+      "location": "main.hua:2:17"
+    },
+    "F40": {
+      "task": "D024-C",
+      "routes": [
+        "seed",
+        "archive",
+        "exe"
+      ],
+      "code": "E8201",
+      "location": "main.hua:4:1"
+    },
+    "N08": {
+      "task": "D024-C",
+      "routes": [
+        "seed",
+        "archive",
+        "exe"
+      ],
+      "code": "E8201",
+      "location": "main.hua:4:1"
+    },
+    "N12": {
+      "task": "D024-C",
+      "routes": [
+        "seed",
+        "archive",
+        "exe"
+      ],
+      "code": "E8201",
+      "location": "main.hua:2:1"
+    },
+    "N14": {
+      "task": "D024-C",
+      "routes": [
+        "seed",
+        "archive",
+        "exe"
+      ],
+      "code": "E2001",
+      "location": "main.hua:5:7"
+    },
+    "N15": {
+      "task": "D024-C",
+      "routes": [
+        "seed",
+        "archive",
+        "exe"
+      ],
+      "code": "E8201",
+      "location": "main.hua:4:8"
+    },
+    "N16": {
+      "task": "D024-C",
+      "routes": [
+        "seed",
+        "archive",
+        "exe"
+      ],
+      "code": "E8201",
+      "location": "main.hua:4:1"
+    }
+  }
+}
