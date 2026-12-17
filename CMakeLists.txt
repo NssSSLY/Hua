@@ -218,7 +218,17 @@ if(BUILD_TESTING)
             add_test(NAME cli_preview_check COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_check_tests.py
                 $<TARGET_FILE:hua> $<TARGET_FILE:hua_cli_preview>)
-            set_tests_properties(cli_preview_fmt cli_preview_check PROPERTIES TIMEOUT 120)
+            add_test(NAME cli_preview_build COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_build_tests.py
+                $<TARGET_FILE:hua> $<TARGET_FILE:hua_cli_preview>)
+            set_tests_properties(cli_preview_fmt cli_preview_check cli_preview_build PROPERTIES TIMEOUT 120)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT BUILD_SHARED_LIBS AND NOT HUA_ENABLE_WASMTIME)
+                add_test(NAME cli_preview_build_linux COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_build_tests.py
+                    $<TARGET_FILE:hua> $<TARGET_FILE:hua_cli_preview>
+                    --linux-release "${CMAKE_CXX_COMPILER}" $<TARGET_FILE_DIR:hua_semantics>)
+                set_tests_properties(cli_preview_build_linux PROPERTIES TIMEOUT 300)
+            endif()
         endif()
         if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_test(NAME p2_network COMMAND ${Python3_EXECUTABLE}

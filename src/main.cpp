@@ -265,6 +265,37 @@ int check_file(const std::string& file, std::ostream& output) {
     }
 }
 
+// Both launchers use the same compiler and atomic HUAB writer. A null
+// destination requests a derived filename, distinct from an explicit empty path.
+int build_archive(const std::string& file, const std::string* destination, std::ostream& output) {
+    const auto path = std::filesystem::path(std::u8string(file.begin(), file.end()));
+    if (path.extension() == ".huab") return usage_error();
+    auto out = path;
+    if (destination) {
+        out = std::filesystem::path(std::u8string(destination->begin(), destination->end()));
+        if (out.extension() != ".huab") return usage_error();
+    } else {
+        out.replace_extension(".huab");
+    }
+    hua::ModuleLoader loader;
+    try {
+        const auto& tree = loader.load(path);
+        auto model = hua::SemanticAnalyzer{}.analyze(tree, loader.externals());
+        auto bytecode = hua::BytecodeCompiler{}.compile(tree, model);
+        if (out.extension() != ".huab") return usage_error();
+        hua::write_huab(out, bytecode, model, loader.sources());
+        const auto utf8 = out.u8string();
+        output << "Built " << std::string(utf8.begin(), utf8.end()) << '\n';
+        return 0;
+    } catch (const hua::Diagnostic& error) {
+        write_diagnostic(error, loader.source(error.span().file_id), std::cerr);
+        return hua::diagnostic_exit_code(error.code());
+    }
+}
+
+int build_release(const std::string& program, const std::string& file,
+                  const std::string* destination, std::ostream& output);
+
 int run_formatter(const std::string& program, const std::string& mode,
                   const std::string& file, std::ostream& output);
 
@@ -277,6 +308,15 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
     if(args.size()>=3&&args[1]=="test")return run_tests(args);
     if (args.size() >= 2 && args[1] == "bench") return run_benchmarks(args, output);
 #ifndef HUA_CLI_PREVIEW_ARCHIVE
+    if (args.size() >= 2 && args[1] == "build") {
+        if (args.size() >= 3 && args[2] == "--release") {
+            if (args.size() != 4 && !(args.size() == 6 && args[4] == "-o")) return usage_error();
+            return build_release(args[0], args[3], args.size() == 6 ? &args[5] : nullptr, output);
+        }
+        if (args.size() != 3 && !(args.size() == 5 && args[3] == "-o")) return usage_error();
+        (void)std::filesystem::current_path();
+        return build_archive(args[2], args.size() == 5 ? &args[4] : nullptr, output);
+    }
     if (args.size() >= 2 && args[1] == "check") {
         if (args.size() != 3) return usage_error();
         // The old runtime setup required a valid working directory even for
@@ -325,45 +365,13 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
         try{const auto& tree=typed_loader.load(std::filesystem::path(std::u8string(args[2].begin(),args[2].end())));auto model=hua::SemanticAnalyzer{}.analyze(tree,typed_loader.externals());output<<hua::dump_typed_ast(tree,model);return 0;}
         catch(const hua::Diagnostic& d){std::cerr<<"error["<<d.code()<<"]: "<<d.what()<<char(10);return 1;}
     }
-    if (args.size() >= 3 && args[1] == "build" && args[2] == "--release") {
-        if (!(args.size() == 4 || (args.size() == 6 && args[4] == "-o"))) return usage_error();
-#ifdef _WIN32
-        const std::filesystem::path binary_dir = [] {
-            std::wstring binary(32768, L'\0');
-            const auto size = GetModuleFileNameW(nullptr, binary.data(), static_cast<DWORD>(binary.size()));
-            if (size == 0 || size >= binary.size()) throw std::runtime_error("cannot locate Hua executable");
-            binary.resize(size);
-            return std::filesystem::path(binary).parent_path();
-        }();
-        const auto sdk = binary_dir.parent_path();
-        const auto driver = sdk / "lib" / "compiler" / "release.huab";
-        const auto driver_path = driver.u8string();
-        const std::string driver_utf8(driver_path.begin(), driver_path.end());
-        if (!std::filesystem::is_regular_file(driver)) {
-            std::cerr << "error[E0001]: release driver missing from Hua SDK: " << driver_utf8 << '\n';
-            return 1;
-        }
-        const auto sdk_path = sdk.u8string();
-        std::vector<std::string> command{args[0], "run",
-            driver_utf8, "--execution-profile", "compiler", "--",
-            std::string(sdk_path.begin(), sdk_path.end())};
-        command.push_back(args[3]);
-        if (args.size() == 6) command.push_back(args[5]);
-        return cli(command, output);
-#elif defined(__linux__)
-        return hua::native_linux::build(args, output);
-#else
-        std::cerr << "error[E0004]: release builds require the Windows x64 Hua SDK\n";
-        return 2;
-#endif
-    }
     if (args.size() >= 3 && args[1] == "run" && args[2] == "--release") {
         if (args.size() < 4 || (args.size() > 4 && args[4] != "--")) return usage_error();
 #ifdef _WIN32
         const hua::native_run::TemporaryProgram program;
         std::ostringstream receipt;
-        const auto status = cli({args[0], "build", "--release", args[3], "-o",
-                                 hua::native_run::utf8(program.image())}, receipt);
+        const auto destination = hua::native_run::utf8(program.image());
+        const auto status = build_release(args[0], args[3], &destination, receipt);
         if (status != 0) return status;
         return hua::native_run::execute(program.image(), args);
 #elif defined(__linux__)
@@ -373,12 +381,11 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
         return 2;
 #endif
     }
-    bool build = args.size() >= 3 && args[1] == "build";
     bool execute=args.size()>=3&&(args[1]=="run"||args[1]=="interpret");
     hua::ExecutionOptions execution;
     bool valid_size=execute?hua::execution_options(args,execution):args.size()==3;
-    if (build ? !(args.size() == 3 || (args.size() == 5 && args[3] == "-o")) :
-        (!valid_size || (args[1] != "ast" && args[1] != "run" && args[1] != "interpret" && args[1] != "bytecode"))) { return usage_error(); }
+    if (!valid_size || (args[1] != "ast" && args[1] != "run" &&
+                        args[1] != "interpret" && args[1] != "bytecode")) return usage_error();
     auto metrics=execution.report?std::make_shared<hua::ExecutionMetrics>():nullptr;
     hua::ExecutionReport budget_report{execution,metrics,std::cerr};
     std::unique_ptr<hua::Source> source;
@@ -388,7 +395,7 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
         hua::RuntimeContext context;context.input=&std::cin;context.working_directory=std::filesystem::current_path();context.execution_limits=execution.limits;context.execution_metrics=metrics;if(execute)context.arguments.assign(args.begin()+execution.arguments,args.end());
         auto path = std::filesystem::path(std::u8string(args[2].begin(), args[2].end()));
         if(path.extension()==".huab") {
-            if(build || args[1]=="ast" || args[1]=="interpret") { return usage_error(); }
+            if(args[1]=="ast" || args[1]=="interpret") { return usage_error(); }
             image=std::make_unique<hua::BytecodeImage>(hua::read_huab(path));
             if(args[1]=="bytecode")output<<hua::disassemble(image->bytecode);
             else {
@@ -400,19 +407,13 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
             }
             return 0;
         }
-        if(build&&args.size()==5&&std::filesystem::path(std::u8string(args[4].begin(),args[4].end())).extension()!=".huab")return usage_error();
         if (args[1] != "ast") {
             const auto& tree = loader.load(path);
             auto model = hua::SemanticAnalyzer{}.analyze(tree,loader.externals());
             if (args[1] == "interpret") return hua::report_entry(hua::Interpreter(model, output,&context).run(tree),std::cerr);
             else {
                 auto bytecode = hua::BytecodeCompiler{}.compile(tree, model);
-                if(build) {
-                    auto out=path;out.replace_extension(".huab");
-                    if(args.size()==5)out=std::filesystem::path(std::u8string(args[4].begin(),args[4].end()));
-                    if(out.extension()!=".huab") { return usage_error(); }
-                    hua::write_huab(out,bytecode,model,loader.sources());auto out_utf8=out.u8string();output<<"Built "<<std::string(out_utf8.begin(),out_utf8.end())<<'\n';
-                } else if (args[1] == "bytecode") output << hua::disassemble(bytecode);
+                if (args[1] == "bytecode") output << hua::disassemble(bytecode);
                 else {
                     std::unique_ptr<hua::CpuProfiler> profiler = execution.profile_cpu ? std::make_unique<hua::CpuProfiler>() : nullptr;
                     hua::VirtualMachine vm(model, output, &context, profiler.get());
@@ -447,6 +448,39 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
         write_diagnostic(error, origin, std::cerr);
         return hua::diagnostic_exit_code(error.code());
     }
+}
+
+int build_release(const std::string& program, const std::string& file,
+                  const std::string* destination, std::ostream& output) {
+#ifdef _WIN32
+    const std::filesystem::path binary_dir = [] {
+        std::wstring binary(32768, L'\0');
+        const auto size = GetModuleFileNameW(nullptr, binary.data(), static_cast<DWORD>(binary.size()));
+        if (size == 0 || size >= binary.size()) throw std::runtime_error("cannot locate Hua executable");
+        binary.resize(size);
+        return std::filesystem::path(binary).parent_path();
+    }();
+    const auto sdk = binary_dir.parent_path();
+    const auto driver = sdk / "lib" / "compiler" / "release.huab";
+    const auto driver_path = driver.u8string();
+    const std::string driver_utf8(driver_path.begin(), driver_path.end());
+    if (!std::filesystem::is_regular_file(driver)) {
+        std::cerr << "error[E0001]: release driver missing from Hua SDK: " << driver_utf8 << '\n';
+        return 1;
+    }
+    const auto sdk_path = sdk.u8string();
+    std::vector<std::string> command{program, "run",
+        driver_utf8, "--execution-profile", "compiler", "--",
+        std::string(sdk_path.begin(), sdk_path.end())};
+    command.push_back(file);
+    if (destination) command.push_back(*destination);
+    return cli(command, output);
+#elif defined(__linux__)
+    return hua::native_linux::build(file, destination, output);
+#else
+    std::cerr << "error[E0004]: release builds require the Windows x64 Hua SDK\n";
+    return 2;
+#endif
 }
 
 // Preserve the native path rules (including Windows roots), SDK lookup and
@@ -488,6 +522,10 @@ int dispatch(const std::vector<std::string>& args) {
     } catch (const hua::ProgramExit& exit) {
         // Reserved by selfhost/cli_main.hua only, never by the user's program.
         switch (exit.code) {
+        case 117: return build_archive(args.at(2), nullptr, std::cout);
+        case 118: return build_archive(args.at(2), &args.at(4), std::cout);
+        case 119: return build_release(args.front(), args.at(3), nullptr, std::cout);
+        case 120: return build_release(args.front(), args.at(3), &args.at(5), std::cout);
         case 121: return check_file(args.back(), std::cout);
         case 122: return run_formatter(args.front(), "--stdout", args.back(), std::cout);
         case 123: return run_formatter(args.front(), "--check", args.back(), std::cout);

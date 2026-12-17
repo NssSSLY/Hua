@@ -43,8 +43,37 @@ INVALID_CHECK = [
 ]
 # check takes one literal path, including empty and option-like arguments.
 CHECK_PATHS = ("", "--", "--help", "输入 文件.hua", "无后缀", "档 案.huab", ".huab", "x.HUAB")
+INVALID_BUILD = [
+    ("build",), ("build", "--release"), ("build", "x", "-o"),
+    ("build", "x", "--help"), ("build", "--", "x"), ("build", "-o", "out.huab"),
+    ("build", "x", "--release", "out.huab"), ("build", "x", "-o", ""),
+    ("build", "x", "-o", "out.exe"), ("build", "x", "-o", "out.HUAB"),
+    ("build", "x", "-o", ".huab"), ("build", "x", "-o", "dir/.huab"),
+    ("build", "x", "-o", "out.huab/"), ("build", "x", "-o", "out.huab/."),
+    ("build", "x", "-o", "a.huab", "-o", "b.huab"),
+    ("build", "in.huab"), ("build", "..huab", "-o", "out.huab"),
+    ("build", "--release", "x", "-o"), ("build", "--release", "x", "--"),
+    ("build", "--release", "x", "--output", "out"),
+    ("build", "--release", "x", "-o", "out", "--help"),
+    ("build", "--release", "x", "-o", "a", "-o", "b"),
+]
+# First operand selects the mode. A supplied empty native destination is not omitted.
+BUILD_ROUTES = {
+    ("build", name): 117 for name in
+    ("", "--", "--help", "-o", "无 后缀", "dir/.huab", "x.HUAB", "dir.huab/")
+}
+BUILD_ROUTES.update({
+    ("build", "--输入 文件.hua", "-o", "目录/程序 名.huab"): 118,
+    ("build", "x", "-o", "..huab"): 118,
+    ("build", "--release", "--help"): 119,
+    ("build", "--release", "源码 文件.hua"): 119,
+    ("build", "--release", "--release"): 119,
+    ("build", "--release", "x.huab", "-o", "程序 名"): 120,
+    ("build", "--release", "x", "-o", ""): 120,
+    ("build", "--release", "x", "-o", "a.exe"): 120,
+})
 RELEASE = ("--release-sdk-inputs", "--release-sdk-inputs-v2", "--release-sdk-digests-v2")
-HOST = ("ast", "run", "interpret", "bytecode", "build", "test", "bench",
+HOST = ("ast", "run", "interpret", "bytecode", "test", "bench",
         "pkg", "debug", "lsp", "native", "typed-ast", *RELEASE)
 
 
@@ -68,7 +97,7 @@ def baseline(work, hua):
     invalid = b"error[E0004]: invalid command arguments" + newline + usage
     cases = {args: (0, usage, b"") for args in HELP}
     cases.update({args: (0, version, b"") for args in VERSION})
-    cases.update({args: (2, b"", invalid) for args in INVALID + INVALID_FMT + INVALID_CHECK})
+    cases.update({args: (2, b"", invalid) for args in INVALID + INVALID_FMT + INVALID_CHECK + INVALID_BUILD})
     for args, expected in cases.items():
         expect(work, [hua, *args], expected)
     return cases
@@ -77,14 +106,15 @@ def baseline(work, hua):
 def check_frontend(work, prefix, cases):
     for args, expected in cases.items():
         expect(work, [*prefix, *args], expected)
-    for args, route in FMT_ROUTES.items():
-        expect(work, [*prefix, *args], (route, b"", b""))
+    for routes in (FMT_ROUTES, BUILD_ROUTES):
+        for args, route in routes.items():
+            expect(work, [*prefix, *args], (route, b"", b""))
     for path in CHECK_PATHS:
         expect(work, [*prefix, "check", path], (121, b"", b""))
     for verb in HOST:
         expect(work, [*prefix, verb, "--", "--help", ""], (125, b"", b""))
     print(f"PASS {prefix} ({len(cases)} cases, {len(FMT_ROUTES)} fmt routes, "
-          f"{len(CHECK_PATHS)} check routes, {len(HOST)} handoffs)")
+          f"{len(CHECK_PATHS)} check routes, {len(BUILD_ROUTES)} build routes, {len(HOST)} handoffs)")
 
 
 def check_preview(work, hua, preview, cases):
@@ -119,6 +149,9 @@ fn main() {
     compare("build", "--release")
     for flag in RELEASE:
         compare(flag, str(work / "linker"), str(work / "missing"))
+    compare(RELEASE[0], "", str(work))
+    for flag in RELEASE[1:]:
+        compare(flag, str(work / "链接 器"), "f:" + str(source), "|", str(work / "头 文件"))
 
     archive = source.with_suffix(".huab")
     build = ["build", source, "-o", archive]
