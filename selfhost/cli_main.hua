@@ -2,6 +2,7 @@
 # std.cli also accepts -h and can terminate parsing at a help option.
 import std.io as io
 import std.os as os
+import std.strings as strings
 
 fn usage() string {
     return "Hua language\n" +
@@ -22,12 +23,37 @@ fn usage() string {
         "       hua lsp\n"
 }
 
+# Private routes consumed only by the outer preview launcher.
+const FMT_STDOUT int = 122
+const FMT_CHECK int = 123
+const FMT_WRITE int = 124
+const HOST_COMMAND int = 125
+
+fn usage_error() int {
+    if is_err(io.write_err("error[E0004]: invalid command arguments\n" + usage())) { return 1 }
+    return 2
+}
+
+fn format_route(args []string) int {
+    if len(args) != 2 && len(args) != 3 { return usage_error() }
+    # Match the raw last component. path.ext would normalize "file.hua/.".
+    let file = args[len(args) - 1]
+    if !strings.ends_with(file, ".hua") || file == ".hua" || strings.ends_with(file, "/.hua") ||
+        (os.platform() == "windows" && strings.ends_with(file, "\\.hua")) {
+        return usage_error()
+    }
+    if len(args) == 2 { return FMT_STDOUT }
+    if args[1] == "--check" { return FMT_CHECK }
+    if args[1] == "--write" { return FMT_WRITE }
+    return usage_error()
+}
+
 # Only inspect the verb. The host owns all arguments after it, including "--".
 fn host_command(command string) bool {
     return command == "check" || command == "ast" || command == "typed-ast" ||
         command == "run" || command == "interpret" || command == "bytecode" ||
         command == "build" || command == "native" || command == "test" ||
-        command == "bench" || command == "fmt" || command == "pkg" ||
+        command == "bench" || command == "pkg" ||
         command == "debug" || command == "lsp" ||
         command == "--release-sdk-inputs" || command == "--release-sdk-inputs-v2" ||
         command == "--release-sdk-digests-v2"
@@ -44,12 +70,11 @@ fn dispatch(args []string) int {
             return 0
         }
     }
-    if len(args) > 0 && host_command(args[0]) {
-        # Private handoff to the preview launcher. No output before delegation.
-        return 125
+    if len(args) > 0 {
+        if args[0] == "fmt" { return format_route(args) }
+        if host_command(args[0]) { return HOST_COMMAND }
     }
-    if is_err(io.write_err("error[E0004]: invalid command arguments\n" + usage())) { return 1 }
-    return 2
+    return usage_error()
 }
 
 fn main() {

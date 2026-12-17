@@ -236,6 +236,9 @@ std::filesystem::path formatter_root() {
     return executable.parent_path().parent_path();
 }
 
+int run_formatter(const std::string& program, const std::string& mode,
+                  const std::string& file, std::ostream& output);
+
 int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) {
 #ifdef _WIN32
     if (args.size() >= 4 && args[1] == "--release-sdk-digests-v2") return hua::release_inputs::grouped_command(args,true);
@@ -244,33 +247,14 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
 #endif
     if(args.size()>=3&&args[1]=="test")return run_tests(args);
     if (args.size() >= 2 && args[1] == "bench") return run_benchmarks(args, output);
+#ifndef HUA_CLI_PREVIEW_ARCHIVE
     if (args.size() >= 2 && args[1] == "fmt") {
         if (args.size() != 3 && args.size() != 4) return usage_error();
         const auto mode = args.size() == 3 ? "--stdout" : args[2];
         if (args.size() == 4 && mode != "--check" && mode != "--write") return usage_error();
-        const auto& file = args.back();
-        if (std::filesystem::path(std::u8string(file.begin(),file.end())).extension() != ".hua") return usage_error();
-        const auto sdk = formatter_root();
-        if (!sdk.is_absolute()) {
-            std::cerr << "error[E0001]: cannot locate the Hua formatter SDK\n";
-            return 1;
-        }
-        auto source = sdk / "lib/compiler/format.huab";
-        if (!std::filesystem::is_regular_file(source)) source = sdk / "src/compiler/format_main.hua";
-        if (!std::filesystem::is_regular_file(source)) {
-            std::cerr << "error[E0001]: Hua formatter is missing from the SDK\n";
-            return 1;
-        }
-#ifdef _WIN32
-        if (mode == "--stdout" && _setmode(_fileno(stdout), _O_BINARY) == -1) {
-            std::cerr << "error[E0001]: cannot set binary output for hua fmt\n";
-            return 1;
-        }
-#endif
-        const auto utf8 = source.u8string();
-        return cli({args[0], "run", std::string(utf8.begin(), utf8.end()),
-            "--execution-profile", "compiler", "--", mode, file}, output);
+        return run_formatter(args[0], mode, args.back(), output);
     }
+#endif
     if (args.size() == 2 && args[1] == "lsp") return hua::run_lsp();
     if (args.size() == 2 && args[1] == "debug") return hua::run_dap();
     if (args.size() >= 3 && args[1] == "pkg" && args[2] == "bind") {
@@ -444,6 +428,33 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
     }
 }
 
+// Preserve the native path rules (including Windows roots), SDK lookup and
+// binary stdout for formatted data. The selected mode is already validated.
+int run_formatter(const std::string& program, const std::string& mode,
+                  const std::string& file, std::ostream& output) {
+    if (std::filesystem::path(std::u8string(file.begin(),file.end())).extension() != ".hua") return usage_error();
+    const auto sdk = formatter_root();
+    if (!sdk.is_absolute()) {
+        std::cerr << "error[E0001]: cannot locate the Hua formatter SDK\n";
+        return 1;
+    }
+    auto source = sdk / "lib/compiler/format.huab";
+    if (!std::filesystem::is_regular_file(source)) source = sdk / "src/compiler/format_main.hua";
+    if (!std::filesystem::is_regular_file(source)) {
+        std::cerr << "error[E0001]: Hua formatter is missing from the SDK\n";
+        return 1;
+    }
+#ifdef _WIN32
+    if (mode == "--stdout" && _setmode(_fileno(stdout), _O_BINARY) == -1) {
+        std::cerr << "error[E0001]: cannot set binary output for hua fmt\n";
+        return 1;
+    }
+#endif
+    const auto utf8 = source.u8string();
+    return cli({program, "run", std::string(utf8.begin(), utf8.end()),
+        "--execution-profile", "compiler", "--", mode, file}, output);
+}
+
 // Only the outer process entry goes through the preview. Internal calls to cli
 // (formatter, release driver) and the delegated command run exactly once.
 int dispatch(const std::vector<std::string>& args) {
@@ -455,7 +466,13 @@ int dispatch(const std::vector<std::string>& args) {
         return cli(frontend);
     } catch (const hua::ProgramExit& exit) {
         // Reserved by selfhost/cli_main.hua only, never by the user's program.
-        if (exit.code != 125) throw;
+        switch (exit.code) {
+        case 122: return run_formatter(args.front(), "--stdout", args.back(), std::cout);
+        case 123: return run_formatter(args.front(), "--check", args.back(), std::cout);
+        case 124: return run_formatter(args.front(), "--write", args.back(), std::cout);
+        case 125: break;
+        default: throw;
+        }
     }
 #endif
     return cli(args);

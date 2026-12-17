@@ -16,9 +16,29 @@ INVALID = [
     ("help", "check"), ("--help", "--"), ("version", ""), ("--version", "多余"),
     ("help", "--version"), ("version", "--", "arg"),
 ]
+INVALID_FMT = [
+    ("fmt",), ("fmt", ""), ("fmt", "--check"), ("fmt", "--help"),
+    ("fmt", ".hua"), ("fmt", "./.hua"), ("fmt", "dir/.hua"), ("fmt", "x.HUA"),
+    ("fmt", "x.hua/"), ("fmt", "x.hua/."), ("fmt", "x.hua/dir/.."),
+    ("fmt", "--write", "x.txt"), ("fmt", "--stdout", "x.hua"),
+    ("fmt", "--", "x.hua"), ("fmt", "--unknown", "x.hua"),
+    ("fmt", "x.hua", "--check"), ("fmt", "--check", "--write", "x.hua"),
+]
+# A valid fmt must select a specific action, never the generic host route (125).
+FMT_ROUTES = {
+    ("fmt", "空 格.hua"): 122,
+    ("fmt", "--check", "dir/输入.hua"): 123,
+    ("fmt", "--write", "--flag.hua"): 124,
+    ("fmt", ".hidden.hua"): 122,
+    ("fmt", "..hua"): 122,
+}
+if os.name == "nt":
+    INVALID_FMT.append(("fmt", "dir\\.hua"))
+else:
+    FMT_ROUTES[("fmt", "dir\\.hua")] = 122
 RELEASE = ("--release-sdk-inputs", "--release-sdk-inputs-v2", "--release-sdk-digests-v2")
 HOST = ("check", "ast", "run", "interpret", "bytecode", "build", "test", "bench",
-        "fmt", "pkg", "debug", "lsp", "native", "typed-ast", *RELEASE)
+        "pkg", "debug", "lsp", "native", "typed-ast", *RELEASE)
 
 
 def invoke(work, command):
@@ -41,7 +61,7 @@ def baseline(work, hua):
     invalid = b"error[E0004]: invalid command arguments" + newline + usage
     cases = {args: (0, usage, b"") for args in HELP}
     cases.update({args: (0, version, b"") for args in VERSION})
-    cases.update({args: (2, b"", invalid) for args in INVALID})
+    cases.update({args: (2, b"", invalid) for args in INVALID + INVALID_FMT})
     for args, expected in cases.items():
         expect(work, [hua, *args], expected)
     return cases
@@ -50,9 +70,11 @@ def baseline(work, hua):
 def check_frontend(work, prefix, cases):
     for args, expected in cases.items():
         expect(work, [*prefix, *args], expected)
+    for args, route in FMT_ROUTES.items():
+        expect(work, [*prefix, *args], (route, b"", b""))
     for verb in HOST:
         expect(work, [*prefix, verb, "--", "--help", ""], (125, b"", b""))
-    print(f"PASS {prefix} ({len(cases)} top-level, {len(HOST)} handoffs)")
+    print(f"PASS {prefix} ({len(cases)} cases, {len(FMT_ROUTES)} fmt routes, {len(HOST)} handoffs)")
 
 
 def check_preview(work, hua, preview, cases):
