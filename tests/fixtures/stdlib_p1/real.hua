@@ -1,0 +1,14 @@
+import std.iter as it
+import std.file as file
+fn main() {
+    let f = unwrap(file.open("events.txt", "r"))
+    let lines = it.generate<string>(fn(i int) Result<string?> {
+        let line = file.read_line(f)
+        if is_err(line) { return err("read failed") }
+        return ok(unwrap(line))
+    })
+    let keep = it.filter<string>(lines, fn(line string) bool { return line != "" })
+    print(unwrap(it.take<string>(keep, 2)))
+    print(unwrap(unwrap(file.read_line(f))))
+    unwrap(file.close(f))
+}

@@ -14,7 +14,7 @@ pub struct Reader {
     max_record_bytes int
 }
 
-pub fn new_reader(src stream.Reader, delimiter string) Result<Reader, error.Value> {
+fn delimiter_code(delimiter string) Result<int, error.Value> {
     var d = 44 # ','
     if delimiter != "" {
         let bs = bytes.from_text(delimiter)
@@ -27,6 +27,11 @@ pub fn new_reader(src stream.Reader, delimiter string) Result<Reader, error.Valu
         }
         d = b0
     }
+    return ok(d)
+}
+
+pub fn new_reader(src stream.Reader, delimiter string) Result<Reader, error.Value> {
+    let d = delimiter_code(delimiter)?
     return ok(Reader{
         src: src,
         delim: d,
@@ -77,10 +82,7 @@ fn fill_more(r mut Reader) Result<bool, error.Value> {
     return ok(true)
 }
 
-fn ensure_snap(r mut Reader, pos int, cur Bytes) Result<Bytes?, error.Value> {
-    if pos >= r.max_record_bytes {
-        return err(unwrap(error.make("csv", "limit", "CSV record exceeds max_record_bytes")))
-    }
+fn peek_snap(r mut Reader, pos int, cur Bytes) Result<Bytes?, error.Value> {
     if pos < bytes.len(cur) {
         return ok(cur)
     }
@@ -91,6 +93,21 @@ fn ensure_snap(r mut Reader, pos int, cur Bytes) Result<Bytes?, error.Value> {
         }
     }
     return ok(buffer.bytes(r.pending))
+}
+
+# Count encoded record bytes including quotes and delimiters. EOF and the
+# external CR/LF/CRLF terminator may occur exactly at the inclusive limit.
+fn ensure_snap(r mut Reader, pos int, cur Bytes) Result<Bytes?, error.Value> {
+    if pos < r.max_record_bytes {
+        return peek_snap(r, pos, cur)
+    }
+    if pos == r.max_record_bytes {
+        let look = peek_snap(r, pos, cur)?
+        if is_none(look) { return ok(nil) }
+        let ch = unwrap(bytes.at(unwrap(look), pos))
+        if ch == 10 || ch == 13 { return ok(unwrap(look)) }
+    }
+    return err(unwrap(error.make("csv", "limit", "CSV record exceeds max_record_bytes")))
 }
 
 fn consume_prefix(r mut Reader, n int) Result<void, error.Value> {
@@ -175,7 +192,7 @@ pub fn next_row(r mut Reader) Result<[]string?, error.Value> {
             }
             if after == 13 {
                 pos = pos + 1
-                let optlf = ensure_snap(r, pos, snap)?
+                let optlf = peek_snap(r, pos, snap)?
                 if is_some(optlf) {
                     snap = unwrap(optlf)
                     if unwrap(bytes.at(snap, pos)) == 10 { pos = pos + 1 }
@@ -224,7 +241,7 @@ pub fn next_row(r mut Reader) Result<[]string?, error.Value> {
                     }
                     push_field(fields, unwrap(ftext))?
                     pos = pos + 1
-                    let optlf = ensure_snap(r, pos, snap)?
+                    let optlf = peek_snap(r, pos, snap)?
                     if is_some(optlf) {
                         snap = unwrap(optlf)
                         if unwrap(bytes.at(snap, pos)) == 10 { pos = pos + 1 }
@@ -250,7 +267,7 @@ pub fn next_row(r mut Reader) Result<[]string?, error.Value> {
     return ok(nil)
 }
 
-pub fn format_row(fields []string, delimiter string) string {
+fn render_row(fields []string, delimiter string) string {
     var d = ","
     if delimiter != "" { d = delimiter }
     var out = buffer.new()
@@ -270,7 +287,15 @@ pub fn format_row(fields []string, delimiter string) string {
     return unwrap(buffer.take_text(out))
 }
 
+# The legacy string API requires a valid delimiter. The checked writer
+# returns invalid_argument before modifying the destination.
+pub fn format_row(fields []string, delimiter string) string {
+    unwrap(delimiter_code(delimiter))
+    return render_row(fields, delimiter)
+}
+
 pub fn write_row(w stream.Writer, fields []string, delimiter string) Result<void, error.Value> {
-    let line = format_row(fields, delimiter)
+    let _delimiter = delimiter_code(delimiter)?
+    let line = render_row(fields, delimiter)
     return stream.write_all(w, bytes.from_text(line))
 }

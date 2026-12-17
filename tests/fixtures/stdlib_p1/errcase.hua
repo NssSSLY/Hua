@@ -1,0 +1,23 @@
+import std.result as r
+import std.error as e
+fn main() {
+    let root = e.with_origin(unwrap(e.make("fs","missing","absent")), "read")
+    let cause = e.with_context(unwrap(e.wrap("app","load","load failed",root)), "config")
+    let bad Result<int,e.Value> = err(cause)
+    let good Result<int,e.Value> = ok(4)
+    let twice = fn(x int) int { print("twice",x)
+        return x*2 }
+    let next = fn(x int) Result<int,e.Value> { print("next",x)
+        return ok(x+1) }
+    let recover = fn(x e.Value) Result<int,e.Value> { print("recover",e.code(x))
+        return ok(7) }
+    let a = r.map<int,int,e.Value>(good,twice)
+    let b = r.and_then<int,int,e.Value>(a,next)
+    print(unwrap(r.or_else<int,e.Value>(b,recover)))
+    let c = r.map<int,int,e.Value>(bad,twice)
+    let d = r.and_then<int,int,e.Value>(c,next)
+    let errval = unwrap_err(d)
+    print(e.contexts(errval),e.origin(unwrap(r.find_cause(errval,"fs","missing"))))
+    print(r.is_error(errval,"app","load"),r.is_error(errval,"other","load"))
+    print(unwrap(r.or_else<int,e.Value>(d,recover)))
+}

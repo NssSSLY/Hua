@@ -1,8 +1,47 @@
 # Hua自举性能项目记忆索引
 
+- [2026-12-18 · main 与 master 合并检查](../../checkpoints/2026-12-18-main-master.md)
+
 - 2026-12-07 [阶段 1（步骤 3.1 I/O & 文件系统 + 步骤 3.2 JSON 深化）双端验收](runs/2026-12-07-stage1-io-json.md)：完成 `std.stream.copy_n`/`std.fs.temp_dir`（HUAB 40）、纯 Hua `std.bufio`/`std.fsx`/`std.jsonx` 与 `hua gen json` 语义模型代码生成器（`Buffer` 直出较中间树提速 Win `1.42×` / Linux `1.63×`），Windows（6/6）与 Ubuntu Linux（12/12 + 便携 SDK 116 文件）全过。
 
 - 2026-12-06 [步骤 2.3 网络底层基础（`std.ip` + `std.dns` HUAB 39）](runs/2026-12-06-step2-3-net.md)：新增纯 Hua `std/ip.hua` 与 C++ `std.dns`（4 原语、`TryFastSync` 字面量直通、独立有界 DNS 阻塞池、超时/取消），Windows 五路径、`huaBin/` 同步及 6/6 CTest 全过，Linux 待验。
+- 2026-12-17 [D024-D 第四轮 build 分派与 HUAB、Linux 原生构建](runs/2026-12-17-d024-d-build.md)。
+
+- 2026-12-17 [D024-D 第三轮 check 分派与源码、归档检查](runs/2026-12-17-d024-d-check.md)。
+
+- 2026-12-17 [D024-D 第二轮 fmt 分派与格式化验收](runs/2026-12-17-d024-d-fmt.md)。
+
+- 2026-12-17 [D024-D 纯 Hua CLI 首轮与 Linux 对照](runs/2026-12-17-d024-d-cli.md)。
+
+- 2026-12-16 [D024-D `fmt` 与 `check` 纯 Hua CLI 迁移验收](runs/2026-12-16-zzz-d024-d-fmt-check.md)。
+
+- 2026-12-16 [D024-D 四命令、可搬迁 SDK 与启动耗时](runs/2026-12-16-zz-d024-d-cli.md)。
+
+- 2026-12-16 [Hua SDK 源码树收敛与现行待办整合方案](designs/2026-12-16-sdk-source-tree-and-roadmap-plan.md)。
+
+- 2026-12-13 [D012 纯 Hua 路由、HTTP 回环与自举验证](runs/2026-12-13-zzzzzz-d012-router.md)。
+
+- 2026-12-13 [D006/D016 结果组合、跨模块泛型与两条代际链](runs/2026-12-13-zzzzz-d006-d016.md)。
+
+- 2026-12-13 [D024-C 并行内核、直接调用与完整六路径](runs/2026-12-13-zzzz-d024-c.md)。
+
+- 2026-12-13 [D024-B2 局部结构、推断与直接调用实验](runs/2026-12-13-zzz-d024-b2.md)。
+
+- 2026-12-13 [D024-B1 多目标赋值、清理与原生性能对照](runs/2026-12-13-zz-d024-b1.md)。
+
+- 2026-12-13 [D024-A 六路径基线和 D034 首轮验收](runs/2026-12-13-z-d024-coverage.md)。
+
+- 2026-12-13 [D047 原生布局与交接精简](runs/2026-12-13-d047-native.md)。
+
+- 2026-12-13 [D002/D019 独占移交与归还、宿主检查提速](runs/2026-12-13-d002-native.md)。
+
+- 2026-12-12 [D046 原生函数值与闭包验收](runs/2026-12-12-zzz-d046-native.md)。
+
+- 2026-12-12 [P1 纯 Hua 泛型标准库与安装版验证](runs/2026-12-12-zz-p1-hua-stdlib.md)。
+
+- 2026-12-12 [单向资源移交与函数值的宿主、自举和 SDK 验收](runs/2026-12-12-z-p0-ownership-functions.md)。
+
+- 2026-12-12 [Task、标准库和 Windows SDK 审查实测](runs/2026-12-12-runtime-review.md)。
 
 - 2026-12-04 [步骤 2.1 系统信号与优雅退出](runs/2026-12-04-step2-1-signal.md)。
 

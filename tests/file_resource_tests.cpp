@@ -1,4 +1,5 @@
 #include "hua/file.hpp"
+#include "../src/task_handoff.hpp"
 #include "hua/tasks.hpp"
 #include <atomic>
 #include <chrono>
@@ -187,6 +188,107 @@ void task_cleanup(){
     check(!outcome(runtime.await(canceled,{},std::chrono::milliseconds(20))).ok&&stats->closes==3,"timeout joins after File cleanup");
     runtime.finish();c.files->finish();
 }
+void exclusive_handoff(){
+    ++cases;
+    Fixture f;
+    RuntimeContext child;
+    child.task_id=next_file_task_id();
+    auto limits=caps();
+    limits[std::size_t(R::Metric::handles)]=0;
+    child.files=std::make_shared<FileScope>(child.task_id,f.context.files->root,limits);
+    auto move=[&]{return move_file(cget<FileValue>(f.file.data),f.context,child,{});};
+    bool denied=false;
+    try{move();}catch(const Diagnostic& d){denied=d.code()=="E4099";}
+    check(denied&&used(child,R::Metric::handles)==0,"quota refusal leaves target empty");
+    check(used(f.context,R::Metric::handles)==1&&!f.stats->closes,"source retained on refusal");
+    unwrap(call(f.context,"tell",{f.file}));
+    clean(child);
+    child.files->finish();
+    child.files=std::make_shared<FileScope>(child.task_id,f.context.files->root);
+    auto view=borrow_file(f.file);
+    denied=false;
+    try{move();}catch(const Diagnostic& d){denied=d.code()=="E4104";}
+    check(denied&&!f.stats->closes,"live view blocks handoff");
+    view.reset();
+    auto moved=move();
+    check(used(f.context,R::Metric::handles)==0&&used(child,R::Metric::handles)==1,"unique destination owner");
+    check(err(call(f.context,"close",{f.file})).data->code=="wrong_owner","old alias invalidated");
+    check(!f.stats->closes,"old owner cannot close the new handle");
+    unwrap(call(child,"close",{moved}));
+    unwrap(call(child,"close",{moved}));
+    child.files->finish();
+    check(f.stats->closes==1&&!used(child,R::Metric::handles),"exactly one physical close");
+    clean(f.context);clean(child);
+}
+void canceled_handoff(){
+    ++cases;
+    Fixture f;
+    std::ostringstream output;
+    TaskRuntime runtime(f.context,output);
+    auto slot=std::make_shared<Value>();
+    auto task=start_admitted(runtime,[slot](RuntimeContext& child,std::ostream&)->Routine<Value>{
+        while(!child.cancellation->stopped())co_await Blocking([]{
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return Value{};
+        });
+        task_checkpoint(&child,{});
+        co_return integer(1);
+    },"int",{},f.context.heap,[&](RuntimeContext& child){
+        *slot=move_file(cget<FileValue>(f.file.data),f.context,child,{});
+    });
+    check(!outcome(runtime.await(task,{},std::chrono::milliseconds(20))).ok,"timeout joins child");
+    check(!used(f.context,R::Metric::handles)&&f.stats->closes==1,"cancellation closes transferred file exactly once");
+    runtime.finish();
+    clean(f.context);
+}
+void staged_return(){
+    // Physical ownership survives a rejected reclaim, never a failed child.
+    for(int mode=0;mode<4;++mode){
+        ++cases;
+        auto limits=caps();
+        limits[std::size_t(R::Metric::handles)]=1;
+        Fixture f(limits);
+        std::ostringstream output;
+        TaskRuntime runtime(f.context,output);
+        f.context.tasks=&runtime;
+        auto input=std::make_shared<Value>();
+        auto task=start_admitted(runtime,[input,mode](RuntimeContext& child,std::ostream&)->Routine<Value>{
+            auto view=borrow_file(*input);
+            if(outcome(give_back(*input,{},&child)).ok)throw std::runtime_error("returned live borrow");
+            view.reset();
+            if(!outcome(give_back(*input,{},&child)).ok)throw std::runtime_error("return refused");
+            if(outcome(give_back(*input,{},&child)).ok)throw std::runtime_error("duplicate return");
+            if(mode==1)runtime_error({},"failed after return","E4009");
+            if(mode==2){
+                while(!child.cancellation->stopped())co_await Yield{true};
+                task_checkpoint(&child,{});
+            }
+            co_return integer(7);
+        },"int",{}, {},[&](RuntimeContext& child){
+            *input=receive_move(f.file,f.context,child,{});
+        });
+        auto take=[&]{return task_standard("take_file",{task},{},&f.context);};
+        check(err(take()).data->code=="not_joined","cannot take before join");
+        auto outcome_value=runtime.await(task,{},std::chrono::milliseconds(mode==2?50:3000));
+        if(mode==1||mode==2){
+            check(!outcome(outcome_value).ok&&f.stats->closes==1,"failed or canceled child discards before join");
+            check(err(take()).data->code=="not_returned","cannot reclaim discarded resource");
+        }else if(mode==0){
+            unwrap(outcome_value);
+            auto other=std::make_shared<Stats>();
+            auto busy=unwrap(f.context.files->adopt(std::make_unique<Fake>(other),"r"));
+            check(err(take()).data->code=="quota_exceeded"&&!f.stats->closes,"parent quota denial retains escrow");
+            unwrap(call(f.context,"close",{busy}));
+            auto fresh=unwrap(take());
+            check(!f.stats->closes&&used(f.context,R::Metric::handles)==1,"fresh sole parent handle");
+            check(err(take()).data->code=="not_returned","second take fails");
+            unwrap(call(f.context,"close",{fresh}));
+        }
+        runtime.finish();
+        check(!used(f.context,R::Metric::handles)&&f.stats->closes==1,"exactly one close after settlement");
+        clean(f.context);
+    }
+}
 void external_keepalive(){
     ++cases;auto ledger=R::QuotaLedger::root(caps());R::ResourceDomain domain(ledger);
     auto h=*domain.create(1).value;auto storage=std::make_shared<std::string>("abc");std::weak_ptr<std::string> weak=storage;
@@ -198,6 +300,6 @@ void external_keepalive(){
 }
 int main(){try{
     read_progress();partial_failure();write_progress();zero_and_modes();quota_before_io();known_close_failure();uncertain_close();
-    owner_checks();gc_fallback();clone_boundaries();host_exception();seek_validation();close_inflight();task_cleanup();external_keepalive();
+    owner_checks();gc_fallback();clone_boundaries();host_exception();seek_validation();close_inflight();task_cleanup();exclusive_handoff();canceled_handoff();staged_return();external_keepalive();
     std::cout<<"D002-b native resource tests: "<<cases<<" cases, "<<checks<<" checks passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<"D002-b failure: "<<e.what()<<"\n";return 1;}}

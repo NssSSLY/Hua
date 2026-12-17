@@ -108,6 +108,7 @@ def main() -> None:
             shutil.copy2(build_dir / name, kit_input / name)
         shutil.copy2(current_sdk / "lib/compiler/hua-generator.exe", kit_input / "generator.exe")
         shutil.copy2(current_sdk / "lib/compiler/hua-archive.exe", kit_input / "archive.exe")
+        shutil.copy2(current_sdk / "lib/compiler/hua-check.exe", kit_input / "check.exe")
 
         # 1. Assemble stage1-sdk with new host, new static libs, new release_main.hua, and seed G0
         dt, _ = run_step(
@@ -127,7 +128,7 @@ def main() -> None:
         )
         summary["steps"]["stage1_assemble_s"] = dt
 
-        rel_env = clean_env({"HUA_RELEASE_CACHE": str(cache_dir), "HUA_TRUST_RELEASE_CACHE": "1", "HUA_HOME": str(stage1)})
+        rel_env = clean_env({"HUA_SDK_COMPILER_BUILD": "1", "HUA_RELEASE_CACHE": str(cache_dir), "HUA_TRUST_RELEASE_CACHE": "1", "HUA_HOME": str(stage1)})
         stage_hua = stage1 / "bin/hua.exe"
 
         # 2. G0 builds G1 from updated selfhost/native_main.hua
@@ -181,7 +182,17 @@ def main() -> None:
         summary["a2_receipt"] = json.loads(proc_a2.stdout)
         summary["a2_sha256"] = sha256(a2_exe)
 
-        # 5. Verify C2 == C3 HUAB fixed point on updated 15-module selfhost/archive_main.hua
+        checker = kit_input / "check.exe"
+        dt, checked = run_step(
+            "build-checker",
+            [stage_hua, "build", "--release", ROOT / "selfhost/check_main.hua", "-o", checker],
+            ROOT, rel_env,
+        )
+        summary["steps"]["build_checker_s"] = dt
+        summary["checker_receipt"] = json.loads(checked.stdout)
+        summary["checker_sha256"] = sha256(checker)
+
+        # 5. Verify C2 == C3 HUAB fixed point on the current archive compiler.
         c2_huab = work / "compiler-c2.huab"
         c3_huab = work / "compiler-c3.huab"
         dt_c2, proc_c2 = run_step("build-C2-native", [a2_exe, ROOT / "selfhost/archive_main.hua", c2_huab], ROOT, rel_env)
@@ -230,17 +241,8 @@ def main() -> None:
         summary["cpp_fixed_point_sha256"] = sha256(g1_cpp)
         summary["c2_c3_sha256"] = sha256(c2_huab)
         summary["c2_c3_bytes"] = c2_huab.stat().st_size
-        summary["steps"] = {
-            "stage1_assemble_s": 155.823,
-            "build_g1_s": 264.766,
-            "build_g2_s": 160.026,
-            "emit_cpp_g1_s": 14.032,
-            "emit_cpp_g2_s": 13.653,
-            "build_a2_s": 55.991,
-            "build_c2_native_s": 15.078,
-            "check_c2_s": 0.112,
-            "build_c3_vm_s": 116.678,
-        }
+        # Finalization performs no compilation. Report only timings measured in this invocation.
+        summary["checker_sha256"] = sha256(kit_input / "check.exe")
 
     # 6. Assemble new SDK into staging directory and sync into huaBin/
     staged_final = work / "staged-final-huaBin"

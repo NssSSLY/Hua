@@ -1,0 +1,16 @@
+import std.iter as it
+fn read(i int) Result<int?> {
+    print("read", i)
+    if i == 5 { return ok(nil) }
+    return ok(i)
+}
+fn main() {
+    let source = it.generate<int>(read)
+    let even = it.filter<int>(source, fn(x int) bool { return x % 2 == 0 })
+    let mapped = it.map<int,int>(even, fn(x int) int { return x * 3 })
+    print(unwrap(it.take<int>(mapped, 0)))
+    print(unwrap(it.take<int>(mapped, 2)))
+    print(unwrap(it.take<[]int>(it.batches<int>(source, 3), 4)))
+    print(unwrap(it.first<int>(source)))
+    print(is_err(it.take<int>(source, -1)), is_err(it.first<[]int>(it.batches<int>(source, 0))))
+}

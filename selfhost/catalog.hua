@@ -1,8 +1,26 @@
 # GENERATED from selfhost/stdlib_manifest.json by tests/tools/sync_stdlib_contract.py --write. Do not edit by hand.
 import std.alg as alg
-pub fn core(name string) bool { return alg.contains(["print", "str", "int", "float", "len", "clone", "sqrt", "min", "max", "abs", "clamp", "type", "has", "delete", "ok", "err", "is_ok", "is_err", "unwrap", "unwrap_err", "unwrap_or", "is_some", "is_none", "byte", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "usize", "isize", "sizeof", "alignof"],name) }
-pub fn primitive(name string) bool { return alg.contains(["int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Json","Bytes","Buffer","List","Result","Task","NativeHandle","map"],name) }
+pub fn core(name string) bool { return alg.contains(["print", "str", "int", "float", "len", "clone", "sqrt", "min", "max", "abs", "clamp", "type", "has", "delete", "ok", "err", "is_ok", "is_err", "unwrap", "unwrap_err", "unwrap_or", "is_some", "is_none", "byte", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "usize", "isize", "sizeof", "alignof", "cstruct_pack", "cstruct_bytes", "cstruct_unpack"],name) }
+pub fn primitive(name string) bool { return alg.contains(["int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Json","Bytes","Buffer","List","Result","Task","NativeHandle","CStruct","map"],name) }
 pub fn module(name string) bool { return alg.contains(["std.alg", "std.buffer", "std.bytes", "std.compress", "std.crypto", "std.deque", "std.encoding", "std.error", "std.file", "std.fs", "std.gc", "std.heap", "std.http", "std.io", "std.json", "std.list", "std.log", "std.maps", "std.math", "std.os", "std.path", "std.process", "std.random", "std.regex", "std.result", "std.sets", "std.signal", "std.simd", "std.stream", "std.strings", "std.task", "std.tcp", "std.test", "std.time", "std.url", "std.dns"],name) }
+pub fn source_path(name string) string {
+    if name == "std.alg_integer" { return "src/std/alg_integer.hua" }
+    if name == "std.sse" { return "src/std/sse.hua" }
+    if name == "std.csv" { return "src/std/csv.hua" }
+    if name == "std.cli" { return "src/std/cli.hua" }
+    if name == "std.toml" { return "src/std/toml.hua" }
+    if name == "std.ini" { return "src/std/ini.hua" }
+    if name == "std.conc" { return "src/std/conc.hua" }
+    if name == "std.iter" { return "src/std/iter.hua" }
+    if name == "std.group" { return "src/std/group.hua" }
+    if name == "std.result" { return "src/std/result.hua" }
+    if name == "std.router" { return "src/std/router.hua" }
+    if name == "std.ip" { return "src/std/ip.hua" }
+    if name == "std.bufio" { return "src/std/bufio.hua" }
+    if name == "std.fsx" { return "src/std/fsx.hua" }
+    if name == "std.jsonx" { return "src/std/jsonx.hua" }
+    return ""
+}
 pub fn exports(module string) []string {
     if module == "std.alg" { return ["unique", "chunk", "product", "sorted", "reverse", "contains", "index", "lower_bound", "upper_bound", "binary_search", "sum", "min", "max", "map", "fold", "filter", "any", "all", "find", "find_index", "sorted_by_key", "sorted_by", "min_by_key", "max_by_key", "partition", "zip_with", "windows"] }
     if module == "std.buffer" { return ["new", "len", "append", "write_u8", "write_u32_le", "write_i64_le", "write_text", "bytes", "text", "clear", "write_str", "write_int", "take_text", "reserve"] }
@@ -12,7 +30,7 @@ pub fn exports(module string) []string {
     if module == "std.deque" { return ["Deque", "from_slice", "len", "push_back", "push_front", "pop_back", "pop_front", "front", "back", "get", "clear", "snapshot"] }
     if module == "std.encoding" { return ["hex_encode", "hex_decode", "base64_encode", "base64_decode", "base64url_encode", "base64url_decode", "utf8_valid", "utf8_encode", "utf8_decode", "pack_uint", "pack_int", "unpack_uint", "unpack_int", "pack_f32", "pack_f64", "unpack_f32", "unpack_f64"] }
     if module == "std.error" { return ["Value", "make", "wrap", "from_string", "with_context", "with_origin", "with_native", "domain", "code", "message", "cause", "origin", "native_domain", "native_code", "contexts", "truncated", "format"] }
-    if module == "std.file" { return ["File", "IOFailure", "open", "read", "write", "seek", "tell", "flush", "close", "state", "close_error", "error", "transferred", "partial", "read_line", "read_all", "read_exact", "write_all"] }
+    if module == "std.file" { return ["File", "IOFailure", "open", "read", "write", "seek", "tell", "flush", "close", "state", "close_error", "error", "transferred", "partial", "read_line", "read_all", "read_exact", "write_all", "give_back"] }
     if module == "std.fs" { return ["stat", "rename", "replace", "temp_file", "temp_dir", "walk", "copy_file", "copy_dir", "remove_all", "canonical", "read_text", "write_text", "append_text", "exists", "remove", "mkdir_all", "list_dir", "read_bytes", "write_bytes", "append_bytes"] }
     if module == "std.gc" { return ["collect", "live", "allocated", "collected"] }
     if module == "std.heap" { return ["heapify", "push", "pop", "peek", "smallest", "largest", "push_by_key", "pop_by_key"] }
@@ -34,8 +52,8 @@ pub fn exports(module string) []string {
     if module == "std.simd" { return ["backend", "add", "sub", "mul"] }
     if module == "std.stream" { return ["Reader", "Writer", "from_bytes", "from_file", "to_buffer", "to_file", "limit", "read", "read_exact", "read_all", "write", "write_all", "flush", "close_reader", "close_writer", "copy", "copy_n"] }
     if module == "std.strings" { return ["contains", "starts_with", "ends_with", "index", "len_bytes", "rune_count", "trim", "lower_ascii", "upper_ascii", "split", "join", "replace", "slice", "last_index", "count", "repeat", "split_n", "fields", "lines", "trim_start", "trim_end", "trim_prefix", "trim_suffix", "pad_left", "pad_right", "replace_n", "is_empty", "parse_int", "parse_float", "format_int", "format_float", "format", "center", "codepoints", "chars", "from_codepoints", "slice_runes", "template", "format_int_grouped", "format_float_grouped", "upper", "lower", "casefold", "equal_fold", "cut", "cut_last", "strip_prefix", "strip_suffix", "rsplit", "rsplit_n", "splitlines", "trim_chars", "trim_start_chars", "trim_end_chars", "is_blank", "is_ascii", "is_ascii_digit", "is_ascii_alpha", "is_ascii_alnum", "reverse_runes"] }
-    if module == "std.task" { return ["sleep", "yield", "worker_id", "cancel", "done", "state", "timeout", "all", "race"] }
-    if module == "std.tcp" { return ["Acceptor", "Connection", "Listener", "accept", "close", "close_listener", "connect", "listen", "local_port", "reader", "writer", "accept_shared", "share_listener"] }
+    if module == "std.task" { return ["sleep", "yield", "worker_id", "cancel", "done", "state", "timeout", "all", "race", "take_file", "take_connection"] }
+    if module == "std.tcp" { return ["Acceptor", "Connection", "Listener", "accept", "close", "close_listener", "connect", "listen", "local_port", "reader", "writer", "accept_shared", "share_listener", "give_back"] }
     if module == "std.test" { return ["assert", "equal", "not_equal", "fail"] }
     if module == "std.time" { return ["Zone", "Layout", "since_ns", "format_duration", "parse_duration", "utc_parts", "utc_from_parts", "weekday", "day_of_year", "is_leap_year", "days_in_month", "format_rfc3339", "format_rfc3339_offset", "parse_rfc3339", "utc", "load_zone", "local_zone", "offset_seconds", "compile_layout", "format_in", "parse_in", "parse_candidates", "parse_iso8601", "format_rfc3339_in", "monotonic_ns", "unix_ms"] }
     if module == "std.url" { return ["parse", "encode", "decode", "build_query"] }

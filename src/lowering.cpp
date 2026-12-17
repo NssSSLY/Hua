@@ -1,6 +1,7 @@
 #include "hua/lowering.hpp"
 #include "hua/concurrency_lowering.hpp"
 #include "hua/value.hpp"
+#include "hua/stdlib.hpp"
 #include <functional>
 #include <map>
 #include <set>
@@ -35,11 +36,39 @@ struct Lower {
   std::vector<std::map<std::string, std::string>> names, types;
   std::set<std::string> recursive_async;
 
-  NodePtr lookup_var_type(const std::string &name) const {
+  // Shared across instances. Local bindings still take precedence.
+  std::map<std::string, NodePtr> signatures;
+  std::map<std::string, NodePtr> struct_shapes;
+
+  const Node *lookup_var_type(const std::string &name) const {
     for (auto it = var_types.rbegin(); it != var_types.rend(); ++it)
       if (auto f = it->find(name); f != it->end())
-        return clone(*f->second);
+        return f->second.get();
+    if (auto f = signatures.find(name); f != signatures.end())
+      return f->second.get();
     return nullptr;
+  }
+
+  // Only annotated, single-result signatures provide evidence. Keep function
+  // values in the same lexical scopes as ordinary bindings (including lambdas).
+  void bind_signature(const Node &fn) {
+    if (templates.empty() || var_types.empty() ||
+        fn.text.find(" async") != std::string::npos)
+      return;
+    auto type = std::make_unique<Node>(N::GenericType, fn.span, "fn");
+    for (const auto &c : fn.children) {
+      if (c->kind == N::Parameter) {
+        if (c->children.empty() || c->children[0]->kind == N::MutableType ||
+            c->text.ends_with(" mut"))
+          return;
+        type->add(clone(*c->children[0]));
+      } else if (c->kind == N::ReturnTypes && c->children.size() == 1) {
+        type->add(clone(*c->children[0]));
+        auto &bindings = var_types.size() == 1 ? signatures : var_types.back();
+        bindings[declared_name(fn)] = std::move(type);
+        return;
+      }
+    }
   }
 
   NodePtr infer_expr_type(const Node &e) const {
@@ -68,21 +97,40 @@ struct Lower {
       return slice;
     }
     case N::Name:
-      return lookup_var_type(e.text);
+      if (const auto *t = lookup_var_type(e.text))
+        return clone(*t);
+      return nullptr;
     case N::Call: {
       if (e.children.empty() || e.children[0]->kind != N::Name)
         return nullptr;
-      const auto &callee = e.children[0]->text;
+      auto callee = std::string_view(e.children[0]->text);
+      if (callee.starts_with("$core$"))
+        callee.remove_prefix(6);
       if (callee == "int" || callee == "float" || callee == "bool" ||
           callee == "byte" || callee == "i8" || callee == "i16" ||
           callee == "i32" || callee == "i64" || callee == "u8" ||
           callee == "u16" || callee == "u32" || callee == "u64" ||
           callee == "f32" || callee == "f64" || callee == "isize" ||
           callee == "usize")
-        return std::make_unique<Node>(N::TypeName, e.span, callee);
+        return std::make_unique<Node>(N::TypeName, e.span, std::string(callee));
       if (callee == "str")
         return std::make_unique<Node>(N::TypeName, e.span, "string");
-      if (auto f = fn_returns.find(callee); f != fn_returns.end() && f->second)
+      // Only closed Result signatures provide evidence. Dynamic signatures
+      // and compound payloads still need an annotation or explicit arguments.
+      if (auto f = standard_function(callee)) {
+        const auto &parts = type_arguments(f->result, "Result");
+        if (parts.size() == 2 && (parts[1] == "string" || parts[1] == "std.error.Value") &&
+            !parts[0].empty() && parts[0].find_first_of("[]<>?.") == std::string::npos) {
+          auto result = std::make_unique<Node>(N::GenericType, e.span, "Result");
+          for (const auto &part : parts)
+            result->add(std::make_unique<Node>(N::TypeName, e.span, part));
+          return result;
+        }
+      }
+      if (auto f = lookup_var_type(e.children[0]->text); f && f->kind == N::GenericType &&
+          f->text == "fn" && !f->children.empty())
+        return clone(*f->children.back());
+      if (auto f = fn_returns.find(e.children[0]->text); f != fn_returns.end() && f->second)
         return clone(*f->second);
       return nullptr;
     }
@@ -91,7 +139,7 @@ struct Lower {
     }
   }
 
-  static bool unify_type(const Node &param_in, const Node &arg,
+  bool unify_type(const Node &param_in, const Node &arg,
                          const std::set<std::string> &tparams,
                          std::map<std::string, NodePtr> &bound) {
     const Node &param =
@@ -104,6 +152,11 @@ struct Lower {
       bound[param.text] = clone(arg);
       return true;
     }
+    if (param.kind == N::GenericType && arg.kind == N::TypeName) {
+      auto shape = struct_shapes.find(arg.text);
+      if (shape != struct_shapes.end() && shape->second->text == param.text)
+        return unify_type(param, *shape->second, tparams, bound);
+    }
     if (param.kind == N::SliceType &&
         (arg.kind == N::SliceType || arg.kind == N::ArrayType) &&
         !param.children.empty() && !arg.children.empty())
@@ -112,6 +165,13 @@ struct Lower {
       if (arg.kind == N::OptionalType && !arg.children.empty())
         return unify_type(*param.children[0], *arg.children[0], tparams, bound);
       return unify_type(*param.children[0], arg, tparams, bound);
+    }
+    if (param.kind == N::GenericType && arg.kind == N::GenericType &&
+        param.text == "Result" && arg.text == "Result" &&
+        param.children.size() == 2 && arg.children.size() == 1) {
+      Node default_error(N::TypeName, arg.span, "string");
+      return unify_type(*param.children[0], *arg.children[0], tparams, bound) &&
+             unify_type(*param.children[1], default_error, tparams, bound);
     }
     if (param.kind == N::GenericType && arg.kind == N::GenericType &&
         param.text == arg.text && param.children.size() == arg.children.size()) {
@@ -149,6 +209,12 @@ struct Lower {
       fail(site, "generic instantiation limit exceeded (1024)");
     auto result = "$generic" + std::to_string(instances.size()) + "$" + name;
     instances[key] = result;
+    if (found->second->kind == N::Struct) {
+      auto shape = std::make_unique<Node>(N::GenericType, site.span, name);
+      for (const auto *arg : args)
+        shape->add(clone(*arg));
+      struct_shapes.emplace(result, std::move(shape));
+    }
     auto instance = clone(*found->second);
     instance->children.erase(instance->children.begin());
     instance->text = result + found->second->text.substr(name.size());
@@ -179,7 +245,7 @@ struct Lower {
     if (!saved_vars.empty()) {
       var_types.emplace_back();
       for (const auto &[k, v] : saved_vars.front())
-        var_types.back()[k] = clone(*v);
+        var_types.back()[k] = v ? clone(*v) : nullptr;
     }
     specialize(*instance);
     var_types = std::move(saved_vars);
@@ -195,6 +261,8 @@ struct Lower {
       return;
     }
     if (n.kind == N::Function) {
+      if (var_types.size() > 1)
+        bind_signature(n);
       var_types.emplace_back();
       for (auto &c : n.children) {
         if (c->kind == N::Parameter && !c->children.empty()) {
@@ -220,8 +288,7 @@ struct Lower {
         vt = clone(*n.children[0]);
       else if (n.children.size() == 1)
         vt = infer_expr_type(*n.children[0]);
-      if (vt)
-        var_types.back()[declared_name(n)] = std::move(vt);
+      var_types.back()[declared_name(n)] = std::move(vt);
     }
     if (n.kind == N::GenericType && templates.contains(n.text)) {
       std::vector<const Node *> args;
@@ -242,6 +309,10 @@ struct Lower {
                n.children[0]->kind == N::Name &&
                templates.contains(n.children[0]->text)) {
       const auto callee = n.children[0]->text;
+      // A local binding hides a same-named template even without type evidence.
+      for (auto it = var_types.rbegin(); it != var_types.rend(); ++it)
+        if (it->contains(callee))
+          return;
       const auto *tpl = templates.at(callee);
       if (tpl->kind == N::Function) {
         const auto &gp = *tpl->children[0];
@@ -366,7 +437,7 @@ struct Lower {
       return;
     }
     if (n.kind == N::Call) {
-      const bool launch = n.children[0]->text == "$core$task_start";
+      const bool launch = n.children[0]->text == "$core$task_start" || n.children[0]->text == "$core$$task_move";
       for (std::size_t i = 0; i < n.children.size(); ++i)
         lexical(*n.children[i], false, i == 0 || (launch && i == 1));
       const auto& callee = *n.children[0];
@@ -398,6 +469,9 @@ struct Lower {
       }
     }
     var_types.emplace_back();
+    for (const auto &n : program.children)
+      if (n->kind == N::Function && !templates.contains(declared_name(*n)))
+        bind_signature(*n);
     for (auto &n : program.children)
       if (!templates.contains(declared_name(*n)))
         specialize(*n);

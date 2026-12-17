@@ -73,7 +73,7 @@ negative={
 'nonexhaustive':('enum E{A,B}\nfn f(x E){match x{A=>{print(1)}}}\n','E3011'),
 'badreturn':('fn f() int{return "bad"}\n','E3004'),
 'badmain':('fn main(x int){}\n','E3005'),
-'unsafe':('unsafe {print(1)}\n','E8201'),
+'unsafe':('unsafe {print(1)}\n','E3008'),
 'async_entry':('async fn main(){}\n','E8201')
 }
 def case(name,text,expected=None,error=None,files=None,source_name="input.hua"):

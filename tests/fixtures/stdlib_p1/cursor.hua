@@ -1,0 +1,8 @@
+import std.iter as it
+fn stalled(i int) Result<it.Step<int>> {
+    return ok(it.Step<int>{value:3,next:i})
+}
+fn main(){
+    print(unwrap_err(it.pull<int>(stalled, 0)))
+    print(unwrap_err(it.pull<int>(stalled, -2)))
+}

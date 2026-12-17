@@ -1,0 +1,58 @@
+import std.router as r
+import std.bytes as bytes
+import std.error as e
+
+fn info(q r.Request) r.Response {
+    return r.text(200,unwrap(q.params["id"]))
+}
+
+fn show(app r.Router, method string, target string) {
+    let res = r.serve(app,r.request(method,target))
+    print(res.status,unwrap(bytes.to_text(res.body)),unwrap_or(res.headers["Allow"],"-"))
+}
+
+fn bad(routes []r.Route) {
+    let problem = unwrap_err(r.compile(routes,[]))
+    print(e.domain(problem),e.code(problem))
+}
+
+fn main() {
+    let prefix = "literal"
+    let fixed = fn(q r.Request) r.Response { return r.text(201,prefix) }
+    let routes = [
+        r.route("GET","/users/:id",info),
+        r.route("POST","/users/:name",fn(q r.Request) r.Response { return r.text(202,unwrap(q.params["name"])) }),
+        r.route("GET","/users/me",fixed),
+        r.route("GET","/",fixed),
+        r.route("GET","/a/:id/:part",fn(q r.Request) r.Response {
+            return r.text(200,unwrap(q.params["id"])+"="+unwrap(q.params["part"]))
+        }),
+        r.route("GET","/:id/b/c",info),
+        r.route("GET","/slash/",fixed)
+    ]
+    let app = unwrap(r.compile(routes,[]))
+    show(app,"GET","/")
+    show(app,"GET","/users/me?q=1")
+    show(app,"POST","/users/me")
+    show(app,"GET","/users/华?tag=x?y")
+    show(app,"GET","/users/%2F")
+    show(app,"POST","/users/42")
+    show(app,"PATCH","/users/7")
+    show(app,"GET","/users/")
+    show(app,"GET","/a/b/c")
+    show(app,"GET","/a/x/y")
+    show(app,"GET","/slash")
+    show(app,"GET","/slash/")
+    show(app,"GET","/not/found")
+    show(app,"GET","/users//x")
+    show(app,"GET","/users/x#bad")
+    show(app,"G ET","/")
+    show(unwrap(r.compile([],[])),"GET","/")
+    bad([r.route("GET","/same",fixed),r.route("GET","/same",fixed)])
+    bad([r.route("GET","/:name",fixed),r.route("GET","/:id",info)])
+    bad([r.route("GET","/:id/:id",info)])
+    bad([r.route("GET","/:2bad",info)])
+    bad([r.route("GET","/x?q=1",info)])
+    bad([r.route("GET","oops",info)])
+    bad([r.route("BAD METHOD","/x",info)])
+}

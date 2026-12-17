@@ -113,12 +113,12 @@ int compile(const fs::path& input, const fs::path& destination, std::ostream& ou
 }
 }
 
-int build(const std::vector<std::string>& args, std::ostream& output) {
-    const fs::path input(args[3]);
-    auto destination = input;
-    destination.replace_extension();
-    if (args.size() == 6) destination = args[5];
-    return compile(input, destination, output);
+int build(const std::string& file, const std::string* destination, std::ostream& output) {
+    const fs::path input(file);
+    auto target = input;
+    if (destination) target = *destination;
+    else target.replace_extension();
+    return compile(input, target, output);
 }
 
 int run(const std::vector<std::string>& args) {

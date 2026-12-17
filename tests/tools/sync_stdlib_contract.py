@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 import shutil
@@ -26,6 +25,7 @@ CORE_BUILTINS_ORDER = [
     "type", "has", "delete", "ok", "err", "is_ok", "is_err", "unwrap", "unwrap_err",
     "unwrap_or", "is_some", "is_none", "byte", "i8", "i16", "i32", "i64", "u8", "u16",
     "u32", "u64", "f32", "f64", "usize", "isize", "sizeof", "alignof",
+    "cstruct_pack", "cstruct_bytes", "cstruct_unpack",
 ]
 
 CORE_NATIVE_TYPED = {
@@ -35,6 +35,8 @@ CORE_NATIVE_TYPED = {
 
 CORE_NATIVE_BRIDGED = [
     "int", "float", "str", "type", "min", "max", "abs", "clamp", "sqrt",
+    "byte", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "usize", "isize",
+    "sizeof", "alignof", "cstruct_pack", "cstruct_bytes", "cstruct_unpack",
 ]
 
 STD_NATIVE_INLINE = {
@@ -134,9 +136,6 @@ ARCHIVE_END = "# END GENERATED: stdlib_load_format"
 NATIVE_BEGIN = "# BEGIN GENERATED: stdlib_bridged"
 NATIVE_END = "# END GENERATED: stdlib_bridged"
 
-
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
 
 def quote_hua(s: str) -> str:
@@ -299,6 +298,30 @@ def build_manifest_from_repo(repo: Path, enable_step2: bool = True) -> dict[str,
                 "since": 38,
             },
             {
+                "module": "std.iter",
+                "repo_path": "std/iter.hua",
+                "sdk_path": "src/std/iter.hua",
+                "since": 38,
+            },
+            {
+                "module": "std.group",
+                "repo_path": "std/group.hua",
+                "sdk_path": "src/std/group.hua",
+                "since": 38,
+            },
+            {
+                "module": "std.result",
+                "repo_path": "std/result.hua",
+                "sdk_path": "src/std/result.hua",
+                "since": 38,
+            },
+            {
+                "module": "std.router",
+                "repo_path": "std/router.hua",
+                "sdk_path": "src/std/router.hua",
+                "since": 38,
+            },
+            {
                 "module": "std.ip",
                 "repo_path": "std/ip.hua",
                 "sdk_path": "src/std/ip.hua",
@@ -354,8 +377,13 @@ def render_catalog(manifest: dict[str, object]) -> str:
         "# GENERATED from selfhost/stdlib_manifest.json by tests/tools/sync_stdlib_contract.py --write. Do not edit by hand.",
         "import std.alg as alg",
         f"pub fn core(name string) bool {{ return alg.contains({hua_str_list(core_names)},name) }}",
-        'pub fn primitive(name string) bool { return alg.contains(["int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Json","Bytes","Buffer","List","Result","Task","NativeHandle","map"],name) }',
+        'pub fn primitive(name string) bool { return alg.contains(["int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Json","Bytes","Buffer","List","Result","Task","NativeHandle","CStruct","map"],name) }',
         f"pub fn module(name string) bool {{ return alg.contains({hua_str_list(sh_modules)},name) }}",
+        "pub fn source_path(name string) string {",
+        *(f"    if name == {quote_hua(sm['module'])} {{ return {quote_hua(sm['sdk_path'])} }}"
+          for sm in manifest["source_modules"]),
+        '    return ""',
+        "}",
         "pub fn exports(module string) []string {",
         *export_lines,
         "    var empty []string = []",
@@ -510,6 +538,37 @@ def render_sdk_modules_inc(manifest: dict[str, object]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def check_compiler_sources(repo: Path, sdk: Path, manifest: dict) -> list[str]:
+    """Check every installed source plus the compiler import closure, even if a file was omitted."""
+    expected = {"stdlib_manifest.json", "contract.json"}
+    pending = ["archive_main.hua", "format_main.hua", "cli_main.hua"]
+    if "native_release" in manifest:
+        pending.extend(["native_main.hua", "release_main.hua"])
+    errors = []
+    while pending:
+        rel = pending.pop()
+        if rel in expected:
+            continue
+        expected.add(rel)
+        source = repo / "selfhost" / rel
+        if source.is_file():
+            imports = re.findall(r"(?m)^\s*import\s+(\w+)\s+as\s+\w+", source.read_text(encoding="utf-8-sig"))
+            pending.extend(module + ".hua" for module in imports)
+
+    compiler = sdk / "src/compiler"
+    expected.update(p.name for p in compiler.glob("*") if p.suffix in {".hua", ".json"})
+    for rel in sorted(expected):
+        source = repo / "selfhost" / rel
+        installed = compiler / rel
+        if not source.is_file():
+            errors.append(f"Unknown SDK compiler source: {rel}")
+        elif not installed.is_file():
+            errors.append(f"SDK missing src/compiler/{rel}")
+        elif installed.read_bytes() != source.read_bytes():
+            errors.append(f"SDK drift: src/compiler/{rel} != selfhost/{rel}")
+    return errors
+
+
 def validate_manifest_and_repo(repo: Path, check_sdk: bool) -> list[str]:
     errors: list[str] = []
     manifest_path = repo / "selfhost/stdlib_manifest.json"
@@ -613,28 +672,28 @@ def validate_manifest_and_repo(repo: Path, check_sdk: bool) -> list[str]:
         if actual_native != expected_native:
             errors.append("Drift detected in selfhost/native_cpp.hua bridged() (run sync_stdlib_contract.py --write)")
 
+    linux_manifest = repo / "scripts/linux-sdk-manifest.json"
+    if linux_manifest.is_file():
+        linux = json.loads(linux_manifest.read_text(encoding="utf-8"))
+        expected = {sm["module"]: sm["sdk_path"] for sm in manifest["source_modules"]}
+        if linux.get("source_modules") != expected or any(
+            linux.get("files", {}).get(path, {}).get("role") != "stdlib_source" for path in expected.values()
+        ):
+            errors.append("Linux SDK module drift: scripts/linux-sdk-manifest.json")
+
     # 4. Optional huaBin SDK sync check
     if check_sdk:
         sdk = repo / "huaBin"
         sdk_manifest_path = sdk / "manifest.json"
+        if sdk.is_dir() and not sdk_manifest_path.is_file():
+            errors.append("SDK missing huaBin/manifest.json")
         if sdk_manifest_path.is_file():
-            for rel in (
-                "stdlib_manifest.json",
-                "catalog.hua",
-                "signatures.hua",
-                "archive.hua",
-                "native_cpp.hua",
-                "types.hua",
-                "modules.hua",
-            ):
-                src_file = repo / "selfhost" / rel
-                dst_file = sdk / "src/compiler" / rel
-                if not dst_file.is_file():
-                    errors.append(f"SDK missing {dst_file.relative_to(repo).as_posix()}")
-                elif sha256_bytes(src_file.read_bytes()) != sha256_bytes(dst_file.read_bytes()):
-                    errors.append(f"SDK drift: {dst_file.relative_to(repo).as_posix()} != selfhost/{rel}")
             sdk_manifest = json.loads(sdk_manifest_path.read_text(encoding="utf-8"))
+            errors.extend(check_compiler_sources(repo, sdk, sdk_manifest))
             sdk_source_mods = sdk_manifest.get("source_modules", {})
+            extra = set(sdk_source_mods) - {sm["module"] for sm in manifest["source_modules"]}
+            if extra:
+                errors.append(f"SDK manifest unexpected modules: {sorted(extra)}")
             for sm in manifest.get("source_modules", []):
                 if sdk_source_mods.get(sm["module"]) != sm["sdk_path"]:
                     errors.append(
@@ -668,6 +727,10 @@ def run_negative_self_tests(repo: Path) -> None:
             "std/bufio.hua",
             "std/fsx.hua",
             "std/jsonx.hua",
+            "std/iter.hua",
+            "std/group.hua",
+            "std/result.hua",
+            "std/router.hua",
             "include/hua/generated_sdk_modules.inc",
             "selfhost/stdlib_manifest.json",
             "selfhost/catalog.hua",
@@ -726,6 +789,23 @@ def run_negative_self_tests(repo: Path) -> None:
         a_path.write_text(orig_archive, encoding="utf-8")
 
 
+        # Verify sources absent from the original fixed checklist, including
+        # a missing file that cannot be found by enumerating the SDK alone.
+        sdk = stage / "huaBin"
+        compiler = sdk / "src/compiler"
+        compiler.mkdir(parents=True)
+        for rel in ("archive_main.hua", "format_main.hua", "parser.hua", "cli_main.hua", "contract.json"):
+            value = "import parser as parser\n" if rel == "archive_main.hua" else ""
+            (stage / "selfhost" / rel).write_text(value, encoding="utf-8")
+        for rel in ("archive_main.hua", "format_main.hua", "parser.hua", "cli_main.hua", "contract.json", "stdlib_manifest.json"):
+            shutil.copyfile(stage / "selfhost" / rel, compiler / rel)
+        assert not check_compiler_sources(stage, sdk, {})
+        (compiler / "parser.hua").write_text("# drift", encoding="utf-8")
+        assert any("drift: src/compiler/parser.hua" in e for e in check_compiler_sources(stage, sdk, {}))
+        (compiler / "parser.hua").unlink()
+        assert "SDK missing src/compiler/parser.hua" in check_compiler_sources(stage, sdk, {})
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=".", help="Repository root")
@@ -765,7 +845,7 @@ def main() -> None:
 
     if args.self_test:
         run_negative_self_tests(repo)
-        print("stdlib_contract negative self-tests passed (4/4)")
+        print("stdlib_contract negative self-tests passed (6/6)")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,120 @@
+# 纯 Hua 拉取式迭代。游标从 0 开始，后续使用上一步的 next。
+import std.list as list
+
+pub struct Step<T> {
+    value T?
+    next int
+}
+
+# 自定义源也要保证每个有效元素推进游标，防止过滤或分批时重复读取。
+pub fn pull<T>(source fn(int) -> Result<Step<T>>, cursor int) Result<Step<T>> {
+    # -1 表示前一批已经探测到结束，避免重复触发有副作用的读取。
+    if cursor == -1 { return ok(Step<T>{value:nil, next:-1}) }
+    if cursor < 0 { return err("iter: negative cursor") }
+    let step = source(cursor)?
+    if is_some(step.value) && step.next != -1 && step.next <= cursor {
+        return err("iter: source did not advance")
+    }
+    return ok(step)
+}
+
+pub fn from_slice<T>(values []T) fn(int) -> Result<Step<T>> {
+    return fn(i int) Result<Step<T>> {
+        if i < 0 { return err("iter: negative cursor") }
+        if i >= len(values) { return ok(Step<T>{value:nil, next:i}) }
+        return ok(Step<T>{value:values[i], next:i+1})
+    }
+}
+
+# read 仅在请求下一项时调用。nil 表示结束，错误中止当前消费。
+pub fn generate<T>(read fn(int) -> Result<T?>) fn(int) -> Result<Step<T>> {
+    return fn(i int) Result<Step<T>> {
+        if i < 0 || i == 9223372036854775807 { return err("iter: cursor out of range") }
+        let value = read(i)?
+        if !is_some(value) { return ok(Step<T>{value:nil, next:i}) }
+        return ok(Step<T>{value:value, next:i+1})
+    }
+}
+
+pub fn map<T,U>(source fn(int) -> Result<Step<T>>, transform fn(T) -> U) fn(int) -> Result<Step<U>> {
+    return fn(i int) Result<Step<U>> {
+        let step = pull<T>(source, i)?
+        if !is_some(step.value) { return ok(Step<U>{value:nil, next:step.next}) }
+        return ok(Step<U>{value:transform(unwrap(step.value)), next:step.next})
+    }
+}
+
+pub fn try_map<T,U>(source fn(int) -> Result<Step<T>>, transform fn(T) -> Result<U>) fn(int) -> Result<Step<U>> {
+    return fn(i int) Result<Step<U>> {
+        let step = pull<T>(source, i)?
+        if !is_some(step.value) { return ok(Step<U>{value:nil, next:step.next}) }
+        let item = transform(unwrap(step.value))?
+        return ok(Step<U>{value:item, next:step.next})
+    }
+}
+
+pub fn filter<T>(source fn(int) -> Result<Step<T>>, keep fn(T) -> bool) fn(int) -> Result<Step<T>> {
+    return fn(i int) Result<Step<T>> {
+        var cursor = i
+        while cursor != -1 {
+            let step = pull<T>(source, cursor)?
+            if !is_some(step.value) || keep(unwrap(step.value)) { return ok(step) }
+            cursor = step.next
+        }
+        return ok(Step<T>{value:nil, next:-1})
+    }
+}
+
+# 一个批次最多读取 size 项，保留最后不足 size 的批次。
+pub fn batches<T>(source fn(int) -> Result<Step<T>>, size int) fn(int) -> Result<Step<[]T>> {
+    return fn(i int) Result<Step<[]T>> {
+        if size <= 0 { return err("iter: batch size must be positive") }
+        var empty []T = []
+        var items = list.from_slice(empty)
+        var cursor = i
+        while list.len(items) < size {
+            let step = pull<T>(source, cursor)?
+            if !is_some(step.value) {
+                cursor = -1
+                break
+            }
+            list.append(items, unwrap(step.value))?
+            cursor = step.next
+        }
+        if list.len(items) == 0 { return ok(Step<[]T>{value:nil, next:cursor}) }
+        return ok(Step<[]T>{value:list.snapshot(items), next:cursor})
+    }
+}
+
+# 终端操作。达到 limit 后不再探测源。
+pub fn take<T>(source fn(int) -> Result<Step<T>>, limit int) Result<[]T> {
+    if limit < 0 { return err("iter: negative limit") }
+    var empty []T = []
+    var items = list.from_slice(empty)
+    var cursor = 0
+    while list.len(items) < limit {
+        let step = pull<T>(source, cursor)?
+        if !is_some(step.value) { break }
+        list.append(items, unwrap(step.value))?
+        cursor = step.next
+    }
+    return ok(list.snapshot(items))
+}
+
+pub fn first<T>(source fn(int) -> Result<Step<T>>) Result<T?> {
+    let step = pull<T>(source, 0)?
+    return ok(step.value)
+}
+
+# 逐项归约，不保存中间切片。读源或合并失败均立即返回。
+pub fn try_fold<T,A>(source fn(int) -> Result<Step<T>>, initial A, combine fn(A,T) -> Result<A>) Result<A> {
+    var acc = initial
+    var cursor = 0
+    while cursor != -1 {
+        let step = pull<T>(source, cursor)?
+        if !is_some(step.value) { break }
+        acc = combine(acc, unwrap(step.value))?
+        cursor = step.next
+    }
+    return ok(acc)
+}

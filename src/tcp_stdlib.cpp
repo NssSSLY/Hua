@@ -1,3 +1,4 @@
+#include "task_handoff.hpp"
 #include "hua/stream.hpp"
 #include "hua/tcp_socket.hpp"
 #include <atomic>
@@ -13,9 +14,24 @@ struct TcpListenerData {
 struct TcpConnectionData {
     TcpStreams streams;
     std::atomic<bool> closed{false};
+    bool moved{};
     explicit TcpConnectionData(TcpStreams value) : streams(std::move(value)) {}
 };
 
+Value move_connection(const TcpConnectionValue& value,const SourceSpan& span) {
+    const auto& src=value.data;
+    if (!src || src->closed || src->moved) runtime_error(span,"TCP connection unavailable","E4104");
+    auto& streams=src->streams;
+    if (streams.reader.use_count()!=1 || streams.writer.use_count()!=1)
+        runtime_error(span,"cannot move TCP connection with live stream views","E4104");
+    std::scoped_lock lock(streams.reader->mutex,streams.writer->mutex);
+    if(streams.reader->state!=1 || streams.writer->state!=1 ||
+       streams.reader->backend.use_count()!=1 || streams.writer->backend.use_count()!=1)
+        runtime_error(span,"cannot move a closed or active TCP connection","E4104");
+    auto target=std::make_shared<TcpConnectionData>(std::move(streams));
+    src->moved=true;
+    return Value(TcpConnectionValue{std::move(target)});
+}
 namespace {
 using Duration = std::chrono::milliseconds;
 constexpr std::string_view listener_type = "std.tcp.Listener";
@@ -100,6 +116,7 @@ Value invoke_tcp_standard(const StandardFunction& f,const std::vector<Value>& ar
         const auto* value = cget_if<TcpConnectionValue>(&args[0].data);
         if (!value || !value->data) runtime_error(span,"expected std.tcp.Connection","E4003");
         auto& data = *value->data;
+        if(data.moved)return fail({"tcp","wrong_owner","TCP connection ownership has been transferred","",{}});
         if (f.name == "close") {
             if (!data.closed.exchange(true)) {
                 const auto written = data.streams.writer->close();
@@ -120,6 +137,7 @@ Value invoke_tcp_standard(const StandardFunction& f,const std::vector<Value>& ar
     }
 }
 #else
+Value move_connection(const TcpConnectionValue&,const SourceSpan& span){runtime_error(span,"TCP unavailable","E4104");}
 Value invoke_tcp_standard(const StandardFunction& f,const std::vector<Value>&,const SourceSpan&,RuntimeContext*) {
     const auto parts = type_arguments(f.result,"Result");
     return stream_error_result({"tcp","unsupported","TCP is unavailable on this platform","",{}},

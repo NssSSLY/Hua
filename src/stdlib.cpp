@@ -1,4 +1,5 @@
 #include "hua/stdlib.hpp"
+#include "task_handoff.hpp"
 #include <deque>
 #include <cstring>
 #include "hua/file.hpp"
@@ -46,10 +47,12 @@ const std::vector<StandardFunction>& standard_functions() {
         {"tcp","listen",{"string","int","int"},"Result<std.tcp.Listener,std.error.Value>",false,false,34},
         {"tcp","local_port",{"std.tcp.Listener"},"Result<int,std.error.Value>",false,false,34},
         {"tcp","reader",{"std.tcp.Connection"},"Result<std.stream.Reader,std.error.Value>",false,false,34},
+        {"tcp","give_back",{"std.tcp.Connection"},"Result<void,std.error.Value>",false,false,39},
         {"tcp","writer",{"std.tcp.Connection"},"Result<std.stream.Writer,std.error.Value>",false,false,34},
         {"result","map_err",{"",""},"",false,false,34,true},
         {"result","unwrap_or_else",{"",""},"",false,false,34,true},
         {"result","ignore",{""},"void",false,false,34},
+        {"file","give_back",{"std.file.File"},"Result<void,std.error.Value>",false,false,39},
         {"file","open",{"string","string"},"Result<std.file.File,std.error.Value>",false,false,8},
         {"file","read",{"std.file.File","int"},"Result<Bytes?,std.file.IOFailure>",false,false,8},
         {"file","write",{"std.file.File","Bytes"},"Result<int,std.file.IOFailure>",false,false,8},
@@ -224,6 +227,8 @@ const std::vector<StandardFunction>& standard_functions() {
         {"task","cancel",{""},"bool",false,false,6},
         {"task","done",{""},"bool",false,false,6},
         {"task","state",{""},"string",false,false,6},
+        {"task","take_file",{""},"Result<std.file.File,std.error.Value>",false,false,39},
+        {"task","take_connection",{""},"Result<std.tcp.Connection,std.error.Value>",false,false,39},
         {"task","timeout",{"","int"},"",false,true,6},
         {"task","all",{"",""},"",false,true,6},
         {"task","race",{"",""},"",false,true,6},
@@ -619,6 +624,8 @@ Value invoke_standard(const StandardFunction& f,const std::vector<Value>& input,
     if(!identical){auto& normalized=lease.values;normalized.reserve(input.size());for(std::size_t i=0;i<input.size();++i){if(parameters[i]=="Bytes"&&!hua::holds_alternative<BytesValue>(input[i].data))runtime_error(s,"expected Bytes","E4003");if(parameters[i]=="Buffer"&&!hua::holds_alternative<BufferValue>(input[i].data))runtime_error(s,"expected Buffer","E4003");if(f.parameters[i]=="Json"){auto j=hua::get_if<JsonValue>(&input[i].data);if(!j||!j->data)runtime_error(s,"expected a Json value","E4003");}normalized.push_back(enforce_type(input[i],parameters[i],s));}}
     const std::vector<Value>& args=identical?input:lease.values;
     if(f.mutates_first){bool writable=false;if(auto p=hua::get_if<BufferValue>(&args[0].data))writable=p->writable;if(auto p=hua::get_if<RngValue>(&args[0].data))writable=p->writable;if(auto p=hua::get_if<DequeValue>(&args[0].data))writable=p->writable;if(auto p=hua::get_if<ListValue>(&args[0].data)){writable=p->writable;if(writable&&f.name!="reserve")++p->data->revision;}if(!writable)runtime_error(s,"standard mutation requires a writable argument","E4007");}
+    if(f.name=="give_back"&&(mid==module_code("file")||mid==module_code("tcp")))
+        return give_back(args.at(0),s,context);
     if(mid==module_code("process"))return invoke_process_standard(f,args,s,context);
     if(mid==module_code("regex"))return invoke_regex_standard(f,args,s,context);
     if(mid==module_code("compress"))return invoke_compress_standard(f,args,s,context);

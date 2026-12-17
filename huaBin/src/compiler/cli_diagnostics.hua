@@ -1,0 +1,154 @@
+# Shared presentation for the check and build command-line drivers.
+import std.fs as fs
+import std.path as path
+import std.strings as strings
+
+pub struct ParsedDiag {
+    code string
+    line int
+    col int
+    file string
+    message string
+    note string
+}
+
+fn parse_int_or(text string, fallback int) int {
+    let v = strings.parse_int(text, 10)
+    if is_err(v) { return fallback }
+    return unwrap(v)
+}
+
+pub fn parse_diag(raw string, fallback_file string) ParsedDiag {
+    var body = raw
+    var note = ""
+    let note_idx = strings.index(body, " | note: ")
+    if note_idx >= 0 {
+        note = unwrap(strings.slice(body, note_idx + 9, strings.len_bytes(body)))
+        body = unwrap(strings.slice(body, 0, note_idx))
+    }
+    let at_idx = strings.index(body, "@")
+    if at_idx <= 0 {
+        return ParsedDiag{code: "E0001", line: 0, col: 0, file: fallback_file, message: body, note: note}
+    }
+    let code = unwrap(strings.slice(body, 0, at_idx))
+    let after_at = unwrap(strings.slice(body, at_idx + 1, strings.len_bytes(body)))
+    let sp_idx = strings.index(after_at, " ")
+    var loc = after_at
+    var rest = ""
+    if sp_idx >= 0 {
+        loc = unwrap(strings.slice(after_at, 0, sp_idx))
+        rest = unwrap(strings.slice(after_at, sp_idx + 1, strings.len_bytes(after_at)))
+    }
+    var line = 0
+    var col = 0
+    let colon_idx = strings.index(loc, ":")
+    if colon_idx > 0 {
+        line = parse_int_or(unwrap(strings.slice(loc, 0, colon_idx)), 0)
+        col = parse_int_or(unwrap(strings.slice(loc, colon_idx + 1, strings.len_bytes(loc))), 0)
+    }
+    var file = fallback_file
+    var message = rest
+    if strings.starts_with(rest, "[") {
+        let close_idx = strings.index(rest, "] ")
+        if close_idx > 1 {
+            file = unwrap(strings.slice(rest, 1, close_idx))
+            message = unwrap(strings.slice(rest, close_idx + 2, strings.len_bytes(rest)))
+        }
+    } else if strings.ends_with(rest, "]") {
+        let open_idx = strings.last_index(rest, " [")
+        if open_idx >= 0 {
+            file = unwrap(strings.slice(rest, open_idx + 2, strings.len_bytes(rest) - 1))
+            message = unwrap(strings.slice(rest, 0, open_idx))
+        }
+    }
+    return ParsedDiag{code: code, line: line, col: col, file: file, message: message, note: note}
+}
+
+fn load_lines(file_path string, cache mut map[string][]string) []string {
+    if file_path == "" { let empty []string = []
+        return empty }
+    if has(cache, file_path) { return unwrap(cache[file_path]) }
+    let empty []string = []
+    let raw = fs.read_text(file_path)
+    if is_err(raw) {
+        cache[file_path] = empty
+        return empty
+    }
+    let bom = unwrap(strings.from_codepoints([65279]))
+    let text = unwrap_or(strings.strip_prefix(unwrap(raw), bom), unwrap(raw))
+    let normalized = strings.replace(strings.replace(text, "\r\n", "\n"), "\r", "\n")
+    let lines = strings.split(normalized, "\n")
+    cache[file_path] = lines
+    return lines
+}
+
+fn resolve_source_path(file_id string, entry string, entry_dir string, sources map[string]string) string {
+    if has(sources, file_id) { return unwrap(sources[file_id]) }
+    let base = unwrap_or(path.basename(entry), "")
+    if file_id == base || file_id == entry { return entry }
+    # Never open an arbitrary path copied from the text of an error.
+    if !strings.ends_with(file_id,".hua") && !strings.ends_with(file_id,".huam") { return "" }
+    if strings.contains(file_id,"..") || strings.contains(file_id,":") || strings.starts_with(file_id,"/") || strings.contains(file_id,"\\") { return "" }
+    let joined = path.join([entry_dir, file_id])
+    if is_ok(joined) && unwrap_or(fs.exists(unwrap(joined)), false) { return unwrap(joined) }
+    return ""
+}
+
+pub fn render_diag(d ParsedDiag, is_warning bool, entry string, entry_dir string, sources map[string]string, cache mut map[string][]string) string {
+    var prefix = "error["
+    if is_warning { prefix = "warning[" }
+    var msg = d.message
+    if d.code == "E3001" && strings.starts_with(msg, "undefined name ") && !strings.contains(msg, "`") {
+        let ident = unwrap(strings.slice(msg, 15, strings.len_bytes(msg)))
+        msg = "undefined name `" + ident + "`"
+    }
+    var out = prefix + d.code + "]: " + msg + "\n"
+    if d.file != "" && d.line > 0 {
+        var display_file = d.file
+        let entry_base = unwrap_or(path.basename(entry), "")
+        if d.file == entry_base { display_file = entry }
+        out += " --> " + display_file + ":" + str(d.line) + ":" + str(d.col) + "\n"
+        let src_path = resolve_source_path(d.file, entry, entry_dir, sources)
+        let lines = load_lines(src_path, cache)
+        if d.line >= 1 && d.line <= len(lines) {
+            let line_str = str(d.line)
+            let pad = strings.repeat(" ", len(line_str))
+            let src_line = lines[d.line - 1]
+            var caret_pad = ""
+            if d.col > 1 { caret_pad = strings.repeat(" ", d.col - 1) }
+            out += pad + " |\n"
+            out += line_str + " | " + src_line + "\n"
+            out += pad + " | " + caret_pad + "^\n"
+        }
+    }
+    if is_warning && d.code == "W3001" {
+        out += "help: handle the result or explicitly call std.result.ignore\n"
+    }
+    if d.note != "" {
+        out += "note: " + d.note + "\n"
+    }
+    return out
+}
+
+fn diag_less(a ParsedDiag, b ParsedDiag) bool {
+    if a.file != b.file { return a.file < b.file }
+    if a.line != b.line { return a.line < b.line }
+    if a.col != b.col { return a.col < b.col }
+    if a.code != b.code { return a.code < b.code }
+    return a.message < b.message
+}
+
+pub fn sort_diags(items []ParsedDiag) []ParsedDiag {
+    var out = clone(items)
+    let n = len(out)
+    for i in 1..n {
+        let cur = out[i]
+        var j = i - 1
+        while j >= 0 && diag_less(cur, out[j]) {
+            out[j + 1] = out[j]
+            j -= 1
+        }
+        out[j + 1] = cur
+    }
+    return out
+}

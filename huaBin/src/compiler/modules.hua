@@ -59,7 +59,7 @@ pub struct Limits { depth int
     work int
     compiler bool }
 pub fn defaults() Limits { return Limits{depth:24,modules:8,levels:4,source_bytes_total:32768,symbols:512,references:1024,work:8192,compiler:false} }
-pub fn compiler_limits() Limits { return Limits{depth:64,modules:32,levels:12,source_bytes_total:1048576,symbols:8192,references:32768,work:262144,compiler:true} }
+pub fn compiler_limits() Limits { return Limits{depth:64,modules:32,levels:12,source_bytes_total:1048576,symbols:8192,references:65536,work:262144,compiler:true} }
 pub struct Graph { globals map[string]int
     limits Limits
  root string
@@ -127,7 +127,7 @@ fn collect(g mut Graph, u Unit) Result<void> {
         let name = declared(ast.payload_text(n.payload))
         if alg.contains(["Function","Struct","Enum","Interface","Let","Var","Const"],k) {
             if strings.starts_with(name,"__") { return err(error(u.id,n,"E8201","internal declaration name")) }
-            if (k == "Struct" || k == "Interface") && alg.contains(["Json","Bytes","Buffer","List","Task","NativeHandle"],name) { return err(error(u.id,n,"E3002","reserved standard type")) }
+            if (k == "Struct" || k == "Interface") && alg.contains(["Json","Bytes","Buffer","List","Task","NativeHandle","CStruct"],name) { return err(error(u.id,n,"E3002","reserved standard type")) }
             let published = strings.contains(ast.payload_text(n.payload)," pub")
             add_global(g,u,n,name,k,published)?
             if k == "Enum" { for variant in n.children {
@@ -191,7 +191,7 @@ fn valid_package_name(name string) bool {
     return !alg.contains([
         "std","int","float","bool","string","byte","i8","i16","i32","i64",
         "u8","u16","u32","u64","f32","f64","usize","isize","void",
-        "Json","Bytes","Buffer","List","Deque","Result","Task","NativeHandle","map",
+        "Json","Bytes","Buffer","List","Deque","Result","Task","NativeHandle","CStruct","map",
         "fn","struct","enum","interface","import","as","let","var","const",
         "pub","mut","async","await","spawn","taskgroup","parallel","simd",
         "match","if","else","while","for","in","by","break","continue",
@@ -772,9 +772,13 @@ fn visit(g mut Graph, filename string, site ast.Node, parent string, sdk_id stri
     else { parsed = parser.parse_extended(parse_source,id) }
     if is_err(parsed) {
         if g.checking && g.limits.compiler {
+            var note = ""
+            if parent != "" && parent != id && site.span.line > 0 {
+                note = " | note: imported from at "+parent+":"+str(site.span.line)+":"+str(site.span.column)
+            }
             for detail in parser.check_diagnostics(parse_source,id)? {
                 if list.len(g.diagnostics)>=32 { break }
-                list.append(g.diagnostics,detail+" ["+id+"]")?
+                list.append(g.diagnostics,detail+" ["+id+"]"+note)?
             }
         }
         return err(unwrap_err(parsed)+" ["+id+"]")
@@ -805,15 +809,8 @@ fn visit(g mut Graph, filename string, site ast.Node, parent string, sdk_id stri
         if sdk_id != "" && !(strings.starts_with(name,"std.") || name == "std") {
             return err(error(id,n,"E5001","SDK source modules can only import standard modules"))
         }
-        if name == "std.alg_integer" || name == "std.sse" || name == "std.csv" || name == "std.cli" || name == "std.toml" || name == "std.ini" || name == "std.conc" || name == "std.ip" {
-            var rel = "src/std/alg_integer.hua"
-            if name == "std.sse" { rel = "src/std/sse.hua" }
-            else if name == "std.csv" { rel = "src/std/csv.hua" }
-            else if name == "std.cli" { rel = "src/std/cli.hua" }
-            else if name == "std.toml" { rel = "src/std/toml.hua" }
-            else if name == "std.ini" { rel = "src/std/ini.hua" }
-            else if name == "std.conc" { rel = "src/std/conc.hua" }
-            else if name == "std.ip" { rel = "src/std/ip.hua" }
+        let rel = catalog.source_path(name)
+        if rel != "" {
             let sdk_key = "@sdk/" + rel
             let loaded = unit_index(g,sdk_key)
             var source = ""
@@ -821,7 +818,7 @@ fn visit(g mut Graph, filename string, site ast.Node, parent string, sdk_id stri
             else { source = std_source(g,n,id,name,rel)? }
             target = visit(g,source,n,id,sdk_key,"","")?
         } else if strings.starts_with(name,"std.") || name == "std" {
-            if !catalog.module(name) { return err(error(id,n,"E8201","standard module is outside SB1")) }
+            if !catalog.module(name) { return err(error(id,n,"E5001","unknown standard module "+name)) }
             target = "builtin:"+name
         } else {
             let resolved_dep = resolve_in_context(g,owner_pkg,name,n,id)?
@@ -852,10 +849,17 @@ fn define(g mut Graph, e mut Environment, n ast.Node, name string, kind string) 
     if name == "_" { return ok() }
     let u = e.unit
     let scope = list.get(e.scopes,list.len(e.scopes)-1)?
-    let key = str(scope)+":"+name
-    if has(e.locals,key) { return err(error(u,n,"E3002","duplicate declaration "+name)) }
+    let prefix=str(scope)+":"
+    var key = prefix+name
+    var identity = u+"#s"+key
+    # Resolve values and types separately but reject same-block collisions.
+    if has(e.locals,key) || has(e.locals,prefix+"$type$"+name) { return err(error(u,n,"E3002","duplicate declaration "+name)) }
     if list.len(g.symbols) >= g.limits.symbols { return err(error(u,n,"E5005","symbol budget")) }
-    let item = Symbol{module:u,node:n.id.index,name:name,kind:kind,published:false,scope:scope,target:u+"#s"+str(scope)+":"+name}
+    if kind=="Struct" {
+        key=prefix+"$type$"+name
+        identity=u+"#$local"+str(scope)+"$"+name
+    }
+    let item = Symbol{module:u,node:n.id.index,name:name,kind:kind,published:false,scope:scope,target:identity}
     e.locals[key] = item
     list.append(g.symbols,item)?
     return ok()
@@ -864,14 +868,43 @@ fn reference(g mut Graph, e Environment, n ast.Node, name string, type_name bool
     let u = e.unit
     var target = ""
     let base = namespace_root(name)
-    let l = local(e,base)
-    if !type_name && is_some(l) { target = unwrap(l).target }
+    if type_name {
+        let found=local(e,"$type$"+name)
+        if is_some(found) { target=unwrap(found).target }
+    }
+    if type_name && (strings.starts_with(name,"$own$") || strings.starts_with(name,"$pub$")) {
+        let key = strings.slice(name,5,len(name))?
+        if strings.starts_with(key,"builtin:") {
+            let parts = strings.split(key,"#")
+            if len(parts) != 2 || !catalog.type_export(strings.slice(parts[0],8,len(parts[0]))?,parts[1]) {
+                return err(error(u,n,"E5003","module has no public type "+key))
+            }
+            target = key
+        } else {
+            if !has(g.globals,key) { return err(error(u,n,"E3004","undefined type argument "+key)) }
+            let sym = list.get(g.symbols,unwrap(g.globals[key]))?
+            if strings.starts_with(name,"$pub$") && !sym.published {
+                return err(error(u,n,"E5003","type argument is not public "+key))
+            }
+            if !alg.contains(["Struct","Enum","Interface"],sym.kind) {
+                return err(error(u,n,"E3004","type argument is not a type "+key))
+            }
+            target = sym.target
+        }
+    }
+    if !type_name {
+        let found=local(e,base)
+        if is_some(found) { target=unwrap(found).target }
+    }
     if target == "" {
         for edge in e.imports {
             if edge.source != u { continue }
             if strings.starts_with(name,edge.namespace+".") {
                 let member = strings.slice(name,len(edge.namespace)+1,len(name))?
-                if strings.starts_with(edge.target,"builtin:") {
+                # Keep the three runtime exports available alongside the SDK combinators.
+                if !type_name && edge.target == "@sdk/src/std/result.hua" && alg.contains(catalog.exports("std.result"),member) {
+                    target = "builtin:std.result#"+member
+                } else if strings.starts_with(edge.target,"builtin:") {
                     let module = strings.slice(edge.target,8,len(edge.target))?
                     if !alg.contains(catalog.exports(module),member) || (type_name && !catalog.type_export(module,member)) { return err(error(u,n,"E5003","module has no public export "+member)) }
                     target = edge.target+"#"+member
@@ -899,8 +932,8 @@ fn reference(g mut Graph, e Environment, n ast.Node, name string, type_name bool
     }
     if target == "" {
         if type_name && name == "std.error.Value" { target = "builtin:std.error#Value" }
-        else if type_name && catalog.primitive(name) { target = "builtin:type:"+name }
-        else if !type_name && (name=="$task_group_begin" || name=="$task_group_end") {
+        else if type_name && (name=="fn" || catalog.primitive(name)) { target = "builtin:type:"+name }
+        else if !type_name && (name=="$task_group_begin" || name=="$task_group_end" || name=="$parallel_map" || name=="$simd_check") {
             target = "builtin:core:"+unwrap(strings.slice(name,1,len(name)))
         }
         else if !type_name && catalog.core(name) { target = "builtin:core:"+name }
@@ -942,10 +975,22 @@ fn walk(g mut Graph, e mut Environment, id ast.NodeId, top bool) Result<void> {
     let k = ast.kind(n.payload)
     let text = ast.payload_text(n.payload)
     if k == "Import" { if !top { return err(error(u,n,"E8201","nested imports are outside this module analyzer")) } }
+    else if k=="Struct" && !top {
+        define(g,e,n,declared(text),"Struct")?
+        for child in n.children { walk(g,e,child,false)? }
+    }
     else if k == "Name" { reference(g,e,n,text,false)? }
     else if k == "TypeName" || k == "GenericType" { reference(g,e,n,text,true)?
         for child in n.children { walk(g,e,child,false)? } }
-    else if k == "StructLiteral" { reference(g,e,n,text,true)?
+    else if k == "StructLiteral" {
+        if (text == "" || text == "$specialized") && len(n.children) == 1 {
+            let first = ast.get(e.pool,n.children[0])?
+            if ast.kind(first.payload) == "Specialize" && len(first.children) == 2 && ast.payload_text(ast.get(e.pool,first.children[0])?.payload) == "List" {
+                walk(g,e,first.children[1],false)?
+                return ok()
+            }
+        }
+        reference(g,e,n,text,true)?
         for child in n.children { walk(g,e,child,false)? } }
     else if k == "Member" {
         let name = dotted(e.pool,id,u,g.limits.depth)?
@@ -998,7 +1043,7 @@ fn walk(g mut Graph, e mut Environment, id ast.NodeId, top bool) Result<void> {
     }
     else if k == "Let" || k == "Var" || k == "Const" {
         for child in n.children { walk(g,e,child,false)? }
-        if top { e.visible[text] = true } else { define(g,e,n,text,k)? }
+        if top { e.visible[declared(text)] = true } else { define(g,e,n,declared(text),k)? }
     }
     else if k == "MultiBinding" {
         let names = ast.get(e.pool,n.children[0])?
@@ -1125,6 +1170,5 @@ fn analyze_graph(entry string, limits Limits, checking bool, diagnostics mut Lis
             if ast.kind(n.payload) == "Function" { walk(g,e,child,true)? }
         }
     }
-    if checking && list.len(diagnostics)>0 { return err(list.get(diagnostics,0)?) }
     return ok(g)
 }

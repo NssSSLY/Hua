@@ -1,4 +1,5 @@
 #include "hua/value.hpp"
+#include "hua/c_layout.hpp"
 #include <bit>
 #include <charconv>
 #include <limits>
@@ -161,21 +162,37 @@ SliceValue fixed_array(SliceValue s, const std::string &element,
 std::size_t value_size(const Value &v, const SourceSpan &span) {
   if (auto sequence = cget_if<SliceValue>(&v.data)) {
     if (!sequence->fixed)
-      runtime_error(span, "sizeof requires a numeric/bool value or fixed array",
+      runtime_error(span, "sizeof requires a numeric/bool value, fixed array, or @repr(C) struct",
                     "E4003");
+    if (sequence->length > 0) {
+      Value first = sequence_copy_source(*sequence, 0);
+      if (auto cl = c_layout_of_value(first))
+        return sequence->length * cl->size;
+      if (auto inner = cget_if<SliceValue>(&first.data); inner && inner->fixed)
+        return sequence->length * value_size(first, span);
+    }
     if (auto stride = packed_width(sequence->element_type))
       return sequence->length * (*stride);
     return sequence->length * sizeof(Value);
   }
+  if (auto cl = c_layout_of_value(v))
+    return cl->size;
   if (auto width = packed_width(value_type(v)))
     return *width;
-  runtime_error(span, "sizeof requires a numeric/bool value or fixed array",
+  runtime_error(span, "sizeof requires a numeric/bool value, fixed array, or @repr(C) struct",
                 "E4003");
 }
 std::size_t value_alignment(const Value &v, const SourceSpan &span) {
   if (auto sequence = cget_if<SliceValue>(&v.data)) {
     if (!sequence->fixed)
-      runtime_error(span, "alignof requires a fixed array or scalar", "E4003");
+      runtime_error(span, "alignof requires a fixed array, scalar, or @repr(C) struct", "E4003");
+    if (sequence->length > 0) {
+      Value first = sequence_copy_source(*sequence, 0);
+      if (auto cl = c_layout_of_value(first))
+        return cl->align;
+      if (auto inner = cget_if<SliceValue>(&first.data); inner && inner->fixed)
+        return value_alignment(first, span);
+    }
     auto type = sequence->element_type;
     while (type.starts_with('['))
       type = type.substr(type.find(']') + 1);
@@ -183,6 +200,8 @@ std::size_t value_alignment(const Value &v, const SourceSpan &span) {
       return *width;
     return alignof(Value);
   }
+  if (auto cl = c_layout_of_value(v))
+    return cl->align;
   return value_size(v, span);
 }
 } // namespace hua

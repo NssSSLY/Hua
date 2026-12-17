@@ -1,0 +1,33 @@
+import std.router as r
+import std.bytes as bytes
+
+fn trace(label string) r.Middleware {
+    return r.Middleware{run:fn(req r.Request, next fn(r.Request) -> r.Response) r.Response {
+        print(label,"in")
+        let response = next(req)
+        print(label,"out",response.status)
+        return response
+    }}
+}
+
+fn guard(req r.Request, next fn(r.Request) -> r.Response) r.Response {
+    if req.target == "/private" {
+        print("stop")
+        return r.text(403,"Forbidden")
+    }
+    return next(req)
+}
+
+fn handle(req r.Request) r.Response {
+    print("handler")
+    return r.text(200,"ok")
+}
+
+fn main() {
+    let app = unwrap(r.compile([r.route("GET","/:id",handle)],
+        [trace("a"),r.Middleware{run:guard},trace("b")]))
+    for target in ["/ok","/private","/no/match","/again"] {
+        let res = r.serve(app,r.request("GET",target))
+        print(unwrap(bytes.to_text(res.body)))
+    }
+}

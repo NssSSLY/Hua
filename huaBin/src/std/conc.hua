@@ -1,6 +1,6 @@
 #**
 std.conc: 纯 Hua 并发批处理与有界流控帮手（2.2b）
-提供零运行时开销的分区计算、有界窗口切分与保序结果归并，
+提供分区计算、按需窗口切分与保序结果归并，
 配合语言内建 `spawn` / `await` / `taskgroup` 覆盖绝大多数服务端与 CLI 并发场景。
 **#
 
@@ -81,25 +81,31 @@ pub fn partition_ranges(total int, workers int) Result<[]Range, error.Value> {
     return ok(list.snapshot(out))
 }
 
-## 将 [0, total) 按固定有界窗口大小 window 顺序切分。
-## 适用于慢消费者按需拉取或按窗口分批 taskgroup 执行，严格约束在途规模与内存高水位。
-pub fn window_ranges(total int, window int) Result<[]Range, error.Value> {
-    if total < 0 {
-        return err(problem("invalid_argument", "total must be non-negative"))
+## 只计算当前区间。调用方用返回区间的 end 作为下一次 cursor。
+pub fn next_range(total int, window int, cursor int) Result<Range?, error.Value> {
+    if total < 0 || cursor < 0 || cursor > total {
+        return err(problem("invalid_argument", "expected 0 <= cursor <= total"))
     }
     if window < 1 {
         return err(problem("invalid_argument", "window must be at least 1"))
     }
+    if cursor == total { return ok(nil) }
+    let size = min(window, total - cursor)
+    return ok(Range{start: cursor, end: cursor + size})
+}
+
+## 兼容批量接口，一次返回全部区间。大输入或提前停止时请使用 next_range。
+pub fn window_ranges(total int, window int) Result<[]Range, error.Value> {
     var out = list.from_slice([Range{start: 0, end: 0}])
     list.clear(out)
     var cursor = 0
-    while cursor < total {
-        var next = total
-        if window < total - cursor {
-            next = cursor + window
-        }
-        unwrap(list.append(out, Range{start: cursor, end: next}))
-        cursor = next
+    while true {
+        let current = next_range(total, window, cursor)?
+        if is_none(current) { break }
+        let part = unwrap(current)
+        let added = list.append(out, part)
+        if is_err(added) { return err(problem("limit", unwrap_err(added))) }
+        cursor = part.end
     }
     return ok(list.snapshot(out))
 }

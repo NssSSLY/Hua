@@ -162,6 +162,8 @@ def validate_lowering(report,contract):
         module,sep,name=target.rpartition("#")
         return prefixes[module]+name.replace(":","$c$") if sep else target
     def runtime_type(t):
+        if t.startswith("fn:") and t[3:] in functions:
+            return "fn:"+runtime_name(t[3:])
         t=t.replace("builtin:core:","builtin:").replace("builtin:std.","builtin:$std$").replace("variant:","fn:").replace("enum:","struct:")
         for module in sorted(modules,key=len,reverse=True):t=t.replace(module+"#",prefixes[module])
         t=t.replace("#","$")
@@ -190,7 +192,29 @@ def validate_lowering(report,contract):
         text=n["text"]
         typed_name=n["type_name"]
         asynchronous=function is not None and function.get("asynchronous") is True
-        if k=="Function" and asynchronous:
+        # Inferred signatures and entry wrappers inherit the function's source
+        # identity, but each synthesized node has its own execution type.
+        if function and symbol["scope"] and role=="source" and k in ("TypeName","ReturnTypes"):
+            result=runtime_type(function["result"])
+            if k=="ReturnTypes":
+                actual=[nodes[x]["text"] for x in c]
+                if not actual or (actual[0] if len(actual)==1 else "multi<"+",".join(actual)+">")!=result:
+                    raise ValueError("invalid C05 inferred signature")
+            if typed_name or n["writable"] or (k=="TypeName" and not text):
+                raise ValueError("invalid C05 inferred type")
+        elif (function and role=="source" and not symbol["scope"] and n["module"]==report["entry"]
+              and symbol["name"]!="main" and ((k=="Function" and text=="main")
+              or k in ("Name","Call","ExpressionStatement","Block")) and not asynchronous):
+            target=runtime_name(function["target"])
+            shape={"Function":("main","fn:main","Block"),"Block":("","","ExpressionStatement"),
+                   "ExpressionStatement":("","","Call"),"Call":("",runtime_type(function["result"]),"Name"),
+                   "Name":(target,"fn:"+target,None)}
+            name,typ,child=shape[k]
+            if ((text,typed_name)!=(name,typ) or n["writable"] or function["parameters"]
+                    or len(c)!=int(child is not None) or c and (nodes[c[0]]["kind"]!=child
+                    or nodes[c[0]]["origin"]!=n["origin"])):
+                raise ValueError("invalid C05 entry wrapper")
+        elif k=="Function" and asynchronous:
             wrapper=runtime_name(function["target"])
             body="$async$"+wrapper
             nested=bool(symbol["scope"])
@@ -276,7 +300,11 @@ def validate_lowering(report,contract):
         if depth>limits["depth"]:raise ValueError("invalid C05 nesting")
         if k=="Struct" and depth:raise ValueError("nested C05 structure")
         if n["role"]=="local-function" and k!="Function":raise ValueError("invalid C05 local function role")
-        if k=="Function" and ((bool(depth) and not function) or (n["role"]=="local-function")!=bool(depth)):raise ValueError("invalid C05 function scope")
+        if k=="Function":
+            symbol=symbols.get((n["module"],n["origin"]))
+            kernel=symbol and symbol["name"].startswith("$parallel$") and n["text"]==runtime_name(symbol["target"])
+            if (depth and not function and not kernel) or (n["role"]=="local-function")!=bool(depth):
+                raise ValueError("invalid C05 function scope")
         if k in ("Break","Continue") and not loops:raise ValueError("C05 loop exit outside loop")
         if k=="Return" and not function:raise ValueError("C05 return outside function")
         if k in ("Defer","Propagate") and not function:raise ValueError("C05 cleanup/propagation outside function")

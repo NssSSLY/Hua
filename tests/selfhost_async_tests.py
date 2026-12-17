@@ -90,6 +90,18 @@ def verify(exe, compiler):
     with tempfile.TemporaryDirectory(prefix="Hua scalar Task ") as temporary:
         work = Path(temporary)
         for name, text, expected, modules in (
+            ("shared-acceptor", """import std.tcp as tcp
+import std.error as e
+fn check(xs []tcp.Acceptor) string {
+    return e.code(unwrap_err(tcp.accept_shared(xs[0],100,100)))
+}
+fn main() {
+    let owner = unwrap(tcp.listen("127.0.0.1",0,8))
+    let shared = unwrap(tcp.share_listener(owner))
+    unwrap(tcp.close_listener(owner))
+    print(await spawn check([shared]))
+}
+""", "closed\n", {}),
             ("demo", DEMO, "once\n42\n42\n", {}),
             ("scalars", SCALARS, "true 3 hua!\nping\n", {}),
             ("containers", (Path(__file__).parent / "fixtures/n2-task-container-snapshot.hua").read_text(
@@ -137,7 +149,7 @@ fn main() { print(await spawn worker()) }
             built = run(exe, work, "run", compiler, "--execution-profile", "compiler", "--", source, output)
             assert built.returncode == 0, built
             receipt = json.loads(built.stdout)
-            expected_format = 29 if name == "task-file" else 6
+            expected_format = {"task-file": 29, "shared-acceptor": 34}.get(name, 6)
             assert receipt["status"] == "ok" and receipt["format"] == expected_format, receipt
             checked = run(exe, work, "check", output)
             assert checked.returncode == 0, checked
@@ -150,6 +162,10 @@ fn main() { print(await spawn worker()) }
         bad_output = work / "old.huab"
         bad_output.write_bytes(b"previous artifact")
         for text, expected in (
+            ("import std.tcp as t\nasync fn bad(x t.Listener) {}\nfn main() {}", "E8201@"),
+            ("import std.tcp as t\nasync fn bad(x []t.Connection) {}\nfn main() {}", "E8201@"),
+            ("import std.tcp as t\nasync fn bad(x mut t.Acceptor) {}\nfn main() {}", "E8201@"),
+            ("import std.tcp as t\nasync fn bad(x t.Acceptor) t.Acceptor { return x }\nfn main() {}", "E8201@"),
             ("fn main() { print(await 42) }\n", "E3004@1:19"),
             ('async fn wrong() int { return "text" }\nfn main() {}\n', "E3004@"),
             ("async fn wrong(xs []Buffer) int { return 1 }\nfn main() {}\n", "E8201@"),
@@ -176,7 +192,7 @@ fn main() { print(await spawn worker()) }
             assert receipt["status"] == "error" and expected in receipt["error"], receipt
             assert bad_output.read_bytes() == b"previous artifact"
 
-    print("Passed 14 positive and 17 negative Task cases")
+    print("Passed 15 positive and 21 negative Task cases")
 
 
 if __name__ == "__main__":

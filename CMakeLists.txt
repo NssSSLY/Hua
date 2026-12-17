@@ -11,8 +11,8 @@ if(MSVC)
 else()
     target_compile_options(hua_frontend PRIVATE -Wall -Wextra -Wpedantic)
 endif()
-add_library(hua_semantics src/entry.cpp src/resume.cpp src/resources.cpp src/file_stdlib.cpp src/stream_stdlib.cpp src/url_stdlib.cpp src/http_winhttp.cpp src/http_stdlib.cpp src/http_server.cpp src/tcp_stdlib.cpp src/dns_stdlib.cpp src/signal_stdlib.cpp src/regex_stdlib.cpp src/compress_stdlib.cpp src/gc.cpp src/simd.cpp src/tasks.cpp src/task_engines.cpp src/concurrency_lowering.cpp src/lowering.cpp src/enum_value.cpp src/numeric.cpp src/array.cpp src/record_fields.cpp
-    src/plain_record.cpp src/value.cpp src/sema.cpp src/runtime.cpp src/runtime_abi.cpp src/method_jit.cpp src/interpreter.cpp src/bytecode.cpp src/vm.cpp src/register_vm.cpp src/native.cpp src/native_rt.cpp src/native_external.cpp src/module.cpp src/external.cpp src/archive.cpp src/stdlib.cpp src/text_stdlib.cpp src/unicode_case.cpp src/process_stdlib.cpp src/collections_stdlib.cpp src/callback_stdlib.cpp src/encoding_stdlib.cpp src/random_stdlib.cpp src/crypto_stdlib.cpp src/deque_stdlib.cpp src/time_stdlib.cpp src/timezone.cpp src/zoned_time_stdlib.cpp src/report_stdlib.cpp src/error_stdlib.cpp src/json.cpp src/binary_stdlib.cpp src/algorithm_stdlib.cpp src/math_arithmetic_stdlib.cpp src/system_stdlib.cpp src/filesystem_stdlib.cpp src/hir.cpp src/mir.cpp src/ir_verify.cpp src/ir_bytecode.cpp src/lsp.cpp src/dap.cpp src/pkg_lock.cpp src/embed.cpp src/json_gen.cpp)
+add_library(hua_semantics src/entry.cpp src/resume.cpp src/resources.cpp src/file_stdlib.cpp src/stream_stdlib.cpp src/url_stdlib.cpp src/http_winhttp.cpp src/http_stdlib.cpp src/http_server.cpp src/tcp_stdlib.cpp src/dns_stdlib.cpp src/json_gen.cpp src/signal_stdlib.cpp src/regex_stdlib.cpp src/compress_stdlib.cpp src/gc.cpp src/simd.cpp src/tasks.cpp src/task_engines.cpp src/concurrency_lowering.cpp src/lowering.cpp src/enum_value.cpp src/numeric.cpp src/array.cpp src/record_fields.cpp
+    src/plain_record.cpp src/c_layout.cpp src/value.cpp src/sema.cpp src/runtime.cpp src/runtime_abi.cpp src/method_jit.cpp src/interpreter.cpp src/bytecode.cpp src/vm.cpp src/register_vm.cpp src/native.cpp src/native_rt.cpp src/native_external.cpp src/module.cpp src/external.cpp src/archive.cpp src/stdlib.cpp src/text_stdlib.cpp src/unicode_case.cpp src/process_stdlib.cpp src/collections_stdlib.cpp src/callback_stdlib.cpp src/encoding_stdlib.cpp src/random_stdlib.cpp src/crypto_stdlib.cpp src/deque_stdlib.cpp src/time_stdlib.cpp src/timezone.cpp src/zoned_time_stdlib.cpp src/report_stdlib.cpp src/error_stdlib.cpp src/json.cpp src/binary_stdlib.cpp src/algorithm_stdlib.cpp src/math_arithmetic_stdlib.cpp src/system_stdlib.cpp src/filesystem_stdlib.cpp src/hir.cpp src/mir.cpp src/ir_verify.cpp src/ir_bytecode.cpp src/lsp.cpp src/dap.cpp src/pkg_lock.cpp src/pkg_bind.cpp src/embed.cpp)
 find_package(Threads REQUIRED)
 target_link_libraries(hua_semantics PUBLIC hua_frontend Threads::Threads)
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -114,11 +114,29 @@ else()
     target_compile_options(hua_semantics PRIVATE -Wall -Wextra -Wpedantic)
     set_source_files_properties(src/register_vm.cpp PROPERTIES COMPILE_OPTIONS "-falign-functions=64;-falign-loops=32")
 endif()
-add_executable(hua src/main.cpp)
+# Bootstrap the trusted CLI from source using the same compiler library as hua.
+# The output is embedded so help and repair commands also work with a broken SDK.
+add_executable(hua_cli_image tools/cli_image.cpp)
+target_link_libraries(hua_cli_image PRIVATE hua_semantics)
+if(MINGW)
+    target_link_options(hua_cli_image PRIVATE -static -Wl,--stack,8388608)
+endif()
+set(cli_dir "${CMAKE_CURRENT_BINARY_DIR}/cli-image")
+file(MAKE_DIRECTORY "${cli_dir}")
+file(WRITE "${cli_dir}/hua.package.json" [[{"schema":"hua.package.v1","name":"hua_cli","version":"1"}]])
+configure_file(selfhost/cli_main.hua "${cli_dir}/cli_main.hua" COPYONLY)
+add_custom_command(OUTPUT "${cli_dir}/cli_image.inc"
+    COMMAND hua_cli_image
+    DEPENDS hua_cli_image "${cli_dir}/cli_main.hua"
+    BYPRODUCTS "${cli_dir}/cli.huab"
+    WORKING_DIRECTORY "${cli_dir}" VERBATIM)
+add_executable(hua src/main.cpp "${cli_dir}/cli_image.inc")
+target_include_directories(hua PRIVATE "${cli_dir}")
 target_link_libraries(hua PRIVATE hua_semantics)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(hua PRIVATE src/native_linux.cpp)
     install(TARGETS hua RUNTIME DESTINATION bin)
+    install(FILES docs/Hua参考手册.html DESTINATION doc)
     install(FILES src/timezone-data.NOTICE DESTINATION licenses)
     install(TARGETS hua_semantics hua_frontend ARCHIVE DESTINATION lib)
     install(DIRECTORY include/hua DESTINATION include)
@@ -136,6 +154,31 @@ endif()
 if(MINGW)
     target_link_options(hua PRIVATE -municode -static -Wl,--stack,8388608)
 endif()
+function(add_hua_cli target)
+    add_executable(${target} tests/cli_preview.cpp)
+    target_include_directories(${target} PRIVATE src)
+    target_link_libraries(${target} PRIVATE hua_semantics)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_sources(${target} PRIVATE src/native_linux.cpp)
+    endif()
+    if(MINGW)
+        target_link_options(${target} PRIVATE -municode -static -Wl,--stack,8388608)
+    endif()
+endfunction()
+
+option(HUA_BUILD_CLI_PREVIEW "Build a separate Hua CLI for differential testing" OFF)
+if(HUA_BUILD_CLI_PREVIEW)
+    add_hua_cli(hua_cli_reference)
+    set(cli_entry "${CMAKE_CURRENT_SOURCE_DIR}/selfhost/cli_preview.hua")
+    set(cli_archive "${CMAKE_CURRENT_BINARY_DIR}/cli-preview-$<CONFIG>.huab")
+    add_custom_command(OUTPUT "${cli_archive}"
+        COMMAND hua_cli_reference build "${cli_entry}" -o "${cli_archive}"
+        DEPENDS hua_cli_reference "${cli_entry}" VERBATIM)
+    add_hua_cli(hua_cli_preview)
+    target_sources(hua_cli_preview PRIVATE "${cli_archive}")
+    target_compile_definitions(hua_cli_preview PRIVATE HUA_CLI_PREVIEW_ARCHIVE="${cli_archive}")
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -187,7 +230,37 @@ if(BUILD_TESTING)
     if(Python3_Interpreter_FOUND)
         add_test(NAME vm_modules COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/module_tests.py $<TARGET_FILE:hua> ${CMAKE_CURRENT_SOURCE_DIR})
         add_test(NAME lsp_protocol COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/lsp_tests.py $<TARGET_FILE:hua>)
+        if(HUA_BUILD_CLI_PREVIEW)
+            add_test(NAME cli_frontend COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_frontend_tests.py $<TARGET_FILE:hua_cli_reference>)
+            add_test(NAME cli_preview COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_frontend_tests.py $<TARGET_FILE:hua_cli_reference>
+                --preview $<TARGET_FILE:hua_cli_preview>)
+            add_test(NAME cli_preview_fmt COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_fmt_tests.py
+                $<TARGET_FILE:hua_cli_reference> $<TARGET_FILE:hua_cli_preview>)
+            add_test(NAME cli_preview_check COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_check_tests.py
+                $<TARGET_FILE:hua_cli_reference> $<TARGET_FILE:hua_cli_preview>)
+            add_test(NAME cli_preview_build COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_preview_build_tests.py
+                $<TARGET_FILE:hua_cli_reference> $<TARGET_FILE:hua_cli_preview>)
+            set_tests_properties(cli_preview_fmt cli_preview_check cli_preview_build PROPERTIES TIMEOUT 120)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT BUILD_SHARED_LIBS AND NOT HUA_ENABLE_WASMTIME)
+                add_test(NAME cli_preview_build_linux COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_preview_build_tests.py
+                    $<TARGET_FILE:hua_cli_reference> $<TARGET_FILE:hua_cli_preview>
+                    --linux-release "${CMAKE_CXX_COMPILER}" $<TARGET_FILE_DIR:hua_semantics>)
+                set_tests_properties(cli_preview_build_linux PROPERTIES TIMEOUT 300)
+            endif()
+        endif()
         add_test(NAME cli_contract COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tests.py $<TARGET_FILE:hua> ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(cli_contract PROPERTIES ENVIRONMENT "HUA_HOME=${CMAKE_CURRENT_SOURCE_DIR}/huaBin")
+        if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/huaBin/bin/hua.exe")
+            add_test(NAME cli_sdk_info COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_sdk_info_tests.py ${CMAKE_CURRENT_SOURCE_DIR}/huaBin)
+            set_tests_properties(cli_sdk_info PROPERTIES TIMEOUT 90 LABELS "sdk-contract")
+        endif()
         if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_test(NAME p2_network COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2_network_tests.py
@@ -544,6 +617,17 @@ endif()
 
 # D002-c continuation and bounded blocking integration.
 if(BUILD_TESTING)
+    if(WIN32)
+        add_executable(hua_sdk_fiber_stack_tests tests/sdk_fiber_stack_tests.cpp)
+        target_link_libraries(hua_sdk_fiber_stack_tests PRIVATE hua_semantics)
+        if(MSVC)
+            target_link_options(hua_sdk_fiber_stack_tests PRIVATE /STACK:67108864)
+        else()
+            target_link_options(hua_sdk_fiber_stack_tests PRIVATE -static -Wl,--stack,67108864)
+        endif()
+        add_test(NAME sdk_fiber_stack COMMAND hua_sdk_fiber_stack_tests)
+        set_tests_properties(sdk_fiber_stack PROPERTIES TIMEOUT 15 LABELS "runtime-contract")
+    endif()
     add_executable(hua_task_resume_tests tests/task_resume_tests.cpp)
     target_link_libraries(hua_task_resume_tests PRIVATE hua_semantics)
     if(MINGW)
@@ -905,6 +989,44 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/enum_contract_tests.py
         $<TARGET_FILE:hua> ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(enum_contract PROPERTIES TIMEOUT 180 LABELS "runtime-contract")
+    set(HUA_AUDIT_BRIDGE_ARGS "")
+    if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/packages/python/python_native.dll")
+        set(HUA_AUDIT_BRIDGE_ARGS --bridge "${CMAKE_CURRENT_SOURCE_DIR}/packages/python/python_native.dll")
+    endif()
+    add_test(NAME stdlib_p1 COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/stdlib_p1_tests.py $<TARGET_FILE:hua> ${CMAKE_CURRENT_SOURCE_DIR}/huaBin)
+    set_tests_properties(stdlib_p1 PROPERTIES TIMEOUT 90 LABELS "stdlib-contract")
+    if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/huaBin/lib/compiler/hua-generator.exe")
+        add_test(NAME cli_build_sdk COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_build_tests.py ${CMAKE_CURRENT_SOURCE_DIR}/huaBin)
+        set_tests_properties(cli_build_sdk PROPERTIES TIMEOUT 120 LABELS "sdk-contract")
+        add_test(NAME d047_native_sdk COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/d047_native_tests.py --sdk ${CMAKE_CURRENT_SOURCE_DIR}/huaBin)
+        set_tests_properties(d047_native_sdk PROPERTIES TIMEOUT 300 LABELS "native-contract;runtime-contract")
+        add_test(NAME d024_language_coverage COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/language_coverage.py
+            --report ${CMAKE_CURRENT_BINARY_DIR}/language-coverage.json)
+        set_tests_properties(d024_language_coverage PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE LABELS "language-contract;native-contract")
+        add_test(NAME d034_archive_rejection COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/d034_archive_tests.py)
+        set_tests_properties(d034_archive_rejection PROPERTIES TIMEOUT 120 LABELS "language-contract;runtime-contract")
+        add_test(NAME d046_native_sdk COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/d046_native_tests.py
+            --sdk ${CMAKE_CURRENT_SOURCE_DIR}/huaBin nested wrapped_file example)
+        set_tests_properties(d046_native_sdk PROPERTIES TIMEOUT 240 LABELS "native-contract;stdlib-contract")
+    endif()
+    if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/huaBin/lib/compiler/hua-generator.exe")
+        add_test(NAME task_return_sdk COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/task_return_tests.py --sdk ${CMAKE_CURRENT_SOURCE_DIR}/huaBin
+            --bootstrap --release round tcp_back fault deadline)
+        set_tests_properties(task_return_sdk PROPERTIES TIMEOUT 240 LABELS "native-contract;runtime-contract")
+    endif()
+    add_test(NAME ownership_functions COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/p0_ownership_function_tests.py $<TARGET_FILE:hua> ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(ownership_functions PROPERTIES TIMEOUT 90 LABELS "runtime-contract;language-contract")
+    add_test(NAME audit_regressions COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/audit_regressions.py $<TARGET_FILE:hua> ${HUA_AUDIT_BRIDGE_ARGS})
+    set_tests_properties(audit_regressions PROPERTIES TIMEOUT 90 LABELS "runtime-contract;stdlib-contract")
     add_test(NAME stdlib_contract COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/sync_stdlib_contract.py
         --repo ${CMAKE_CURRENT_SOURCE_DIR} --check --self-test)
@@ -915,6 +1037,9 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
     add_test(NAME regex_step1_2 COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/regex_step1_2_tests.py $<TARGET_FILE:hua>)
     set_tests_properties(regex_step1_2 PROPERTIES TIMEOUT 30 LABELS "runtime-contract;stdlib-contract")
+    add_test(NAME step4_pkg_bind COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/step4_pkg_bind_tests.py)
+    set_tests_properties(step4_pkg_bind PROPERTIES TIMEOUT 90 LABELS "runtime-contract")
 endif()
 
 if(BUILD_TESTING)

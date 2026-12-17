@@ -1,0 +1,52 @@
+import std.router as r
+import std.tcp as tcp
+import std.http as http
+import std.stream as stream
+import std.bytes as b
+import std.error as e
+import std.strings as s
+import std.task as task
+
+fn echo(req r.Request) r.Response {
+    let header = req.header
+    return r.text(200,unwrap(req.params["id"])+":"+unwrap(header("x-name"))+":"+unwrap(b.to_text(req.body)))
+}
+
+async fn accept_one(acceptor tcp.Acceptor) bool {
+    let conn = tcp.accept_shared(acceptor,2500,2500)
+    if is_err(conn) { return false }
+    unwrap(tcp.close(unwrap(conn)))
+    return true
+}
+
+fn main() {
+    let app = unwrap(r.compile([r.route("POST","/echo/:id",echo)],[]))
+    let listener = unwrap(tcp.listen("127.0.0.1",0,8))
+    let port = unwrap(tcp.local_port(listener))
+    let shared = unwrap(tcp.share_listener(listener))
+    let pending = accept_one(shared)
+    task.sleep(20)
+    print(task.cancel(pending),is_err(task.timeout(pending,1000)))
+    for target in ["POST /echo/7?a=b","GET /echo/8","GET /missing"] {
+        let client = unwrap(tcp.connect("127.0.0.1",port,2500))
+        let server = unwrap(tcp.accept(listener,2500,2500))
+        let wire = target+" HTTP/1.1\r\nHost: loopback\r\nX-Name: Hua\r\nContent-Length: 2\r\n\r\nok"
+        unwrap(stream.write_all(unwrap(tcp.writer(client)),b.from_text(wire)))
+        let raw = unwrap(http.read_request(unwrap(tcp.reader(server)),8192,128,2500))
+        let reply = r.serve(app,r.incoming(raw))
+        unwrap(http.respond(unwrap(tcp.writer(server)),reply.status,reply.headers,reply.body))
+        unwrap(tcp.close(server))
+        let received = unwrap(b.to_text(unwrap(stream.read_all(unwrap(tcp.reader(client)),4096))))
+        print(s.starts_with(received,"HTTP/1.1 "+str(reply.status)+" "),s.contains(received,"\r\nAllow: POST\r\n"),s.split(received,"\r\n\r\n")[1])
+        unwrap(tcp.close(client))
+    }
+    let client = unwrap(tcp.connect("127.0.0.1",port,2500))
+    let server = unwrap(tcp.accept(listener,2500,2500))
+    unwrap(stream.write_all(unwrap(tcp.writer(client)),b.from_text("POST /echo/9 HTTP/1.1\r\nHost: test\r\nContent-Length: 4\r\n\r\nx")))
+    unwrap(tcp.close(client))
+    let partial = http.read_request(unwrap(tcp.reader(server)),8192,128,2500)
+    print(is_err(partial))
+    unwrap(tcp.close(server))
+    unwrap(tcp.close_listener(listener))
+    print(e.code(unwrap_err(tcp.accept_shared(shared,100,100))))
+}

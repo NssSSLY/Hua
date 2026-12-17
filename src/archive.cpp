@@ -104,7 +104,7 @@ Code code(Reader& r,const Sources& sources,std::size_t& total) {
     for(std::size_t j=0;j<count;++j) {
         auto kind=r.u8();if(kind>static_cast<unsigned>(r.format==1?Op::ExternalInit:r.format<5?Op::CheckIndex:Op::Defer))bad(r.site,"unknown opcode");Instruction op{};op.op=static_cast<Op>(kind);op.span=sources.read(r);
         op.text=r.str();small_name(op.text,r.site,true);
-        auto intrinsic=op.text.starts_with("$core$")?op.text.substr(6):op.text;if(op.op==Op::Load&&intrinsic.starts_with("$std$")&&(!standard_function(intrinsic)||r.format<standard_function(intrinsic)->since))bad(r.site,"unsupported standard library reference");if(op.op==Op::Load&&r.format<6&&(intrinsic=="task_start"||intrinsic=="task_await"||intrinsic=="task_group_begin"||intrinsic=="task_group_end"||intrinsic=="parallel_map"||intrinsic=="simd_check"))bad(r.site,"unsupported concurrency intrinsic");op.type=r.str();type_string(op.type,r.site,op.op!=Op::Bind&&op.op!=Op::BindMulti);op.argument=r.u32();op.target=r.u32();op.flag=r.boolean();op.constant=value(r);
+        auto intrinsic=op.text.starts_with("$core$")?op.text.substr(6):op.text;if(op.op==Op::Load&&intrinsic.starts_with("$std$")&&(!standard_function(intrinsic)||r.format<standard_function(intrinsic)->since))bad(r.site,"unsupported standard library reference");if(op.op==Op::Load&&r.format<6&&(intrinsic=="task_start"||intrinsic=="$task_move"||intrinsic=="task_await"||intrinsic=="task_group_begin"||intrinsic=="task_group_end"||intrinsic=="parallel_map"||intrinsic=="simd_check"))bad(r.site,"unsupported concurrency intrinsic");op.type=r.str();type_string(op.type,r.site,op.op!=Op::Bind&&op.op!=Op::BindMulti);op.argument=r.u32();op.target=r.u32();op.flag=r.boolean();op.constant=value(r);
         auto names=r.count(4096);for(std::size_t i=0;i<names;++i){auto n=r.str();small_name(n,r.site);op.names.push_back(std::move(n));}
         auto flags=r.count(4096);for(std::size_t i=0;i<flags;++i)op.contextual.push_back(r.boolean());c.instructions.push_back(std::move(op));
     }
@@ -112,7 +112,7 @@ Code code(Reader& r,const Sources& sources,std::size_t& total) {
 }
 unsigned required_format(const Bytecode& bytecode,const SemanticModel& model){
     unsigned format=6;
-    auto type=[&](const std::string& value){if(value.find("std.error.Value")!=std::string::npos||value.find("Result<void,")!=std::string::npos)format=std::max(format,7u);if(value.find("std.file.File")!=std::string::npos||value.find("std.file.IOFailure")!=std::string::npos)format=std::max(format,8u);if(value.find("std.random.Rng")!=std::string::npos)format=std::max(format,13u);if(value.find("Deque<")!=std::string::npos)format=std::max(format,14u);if(value.find("NativeHandle")!=std::string::npos)format=std::max(format,30u);if(value.find("std.stream.")!=std::string::npos||value.find("std.http.")!=std::string::npos)format=std::max(format,31u);if(value.find("std.regex.")!=std::string::npos||value.find("std.process.Child")!=std::string::npos)format=std::max(format,32u);if(value.find("std.tcp.")!=std::string::npos||value.find("std.http.IncomingRequest")!=std::string::npos)format=std::max(format,34u);if(value.find("std.regex.Match")!=std::string::npos)format=std::max(format,36u);if(value.find("std.time.Zone")!=std::string::npos||value.find("std.time.Layout")!=std::string::npos)format=std::max(format,37u);if(value.find("std.signal.Subscription")!=std::string::npos)format=std::max(format,38u);};
+    auto type=[&](const std::string& value){if(value.find("std.error.Value")!=std::string::npos||value.find("Result<void,")!=std::string::npos)format=std::max(format,7u);if(value.find("std.file.File")!=std::string::npos||value.find("std.file.IOFailure")!=std::string::npos)format=std::max(format,8u);if(value.find("std.random.Rng")!=std::string::npos)format=std::max(format,13u);if(value.find("Deque<")!=std::string::npos)format=std::max(format,14u);if(value.find("NativeHandle")!=std::string::npos||value.find("CStruct")!=std::string::npos)format=std::max(format,30u);if(value.find("std.stream.")!=std::string::npos||value.find("std.http.")!=std::string::npos)format=std::max(format,31u);if(value.find("std.regex.")!=std::string::npos||value.find("std.process.Child")!=std::string::npos)format=std::max(format,32u);if(value.find("std.tcp.")!=std::string::npos||value.find("std.http.IncomingRequest")!=std::string::npos)format=std::max(format,34u);if(value.find("std.regex.Match")!=std::string::npos)format=std::max(format,36u);if(value.find("std.time.Zone")!=std::string::npos||value.find("std.time.Layout")!=std::string::npos)format=std::max(format,37u);if(value.find("std.signal.Subscription")!=std::string::npos)format=std::max(format,38u);};
     std::function<void(const Node&)> declaration=[&](const Node& n){if(n.kind==NodeKind::TypeName||n.kind==NodeKind::GenericType)type(type_name(n));for(const auto& c:n.children)declaration(*c);};
     for(const auto& [_,n]:model.functions)declaration(*n);
     for(const auto& [_,n]:model.structures)declaration(*n);
@@ -228,7 +228,7 @@ void write_huab(const std::filesystem::path& path,const Bytecode& b,const Semant
     std::vector<std::pair<std::string,const Node*>> structures(model.structures.begin(),model.structures.end()),functions(model.functions.begin(),model.functions.end());
     std::sort(structures.begin(),structures.end());std::sort(functions.begin(),functions.end());
     w.count(structures.size());for(const auto& [name,n]:structures) {
-        w.str(name+(n->text.find(" interface")!=std::string::npos?" interface":n->text.find(" enum")!=std::string::npos?" enum":""));src.write(w,n->span);w.u8(n->text.find(" pub")!=std::string::npos);w.count(n->children.size());
+        w.str(name+(n->text.find(" interface")!=std::string::npos?" interface":n->text.find(" enum")!=std::string::npos?" enum":n->text.find(" @repr=c")!=std::string::npos?" repr_c":""));src.write(w,n->span);w.u8(n->text.find(" pub")!=std::string::npos);w.count(n->children.size());
         for(const auto& f:n->children){w.str(f->text);w.str(type_name(*f->children[0]));src.write(w,f->span);}
     }
     w.count(functions.size());for(const auto& [name,n]:functions) {
@@ -258,9 +258,23 @@ void write_huab(const std::filesystem::path& path,const Bytecode& b,const Semant
 #endif
     }catch(...){std::error_code ec;std::filesystem::remove(tmp,ec);throw;}
 }
+static BytecodeImage decode_huab(std::string_view data, const SourceSpan& site,
+                                 const std::filesystem::path& path);
+
 BytecodeImage read_huab(const std::filesystem::path& path) {
     std::ifstream in(path,std::ios::binary|std::ios::ate);SourceSpan site{utf8(path),0,0,1,1};if(!in)bad(site,"cannot read file");auto size=in.tellg();if(size<32||size>static_cast<std::streamoff>(max_file))bad(site,"file size is outside 32 bytes..128 MiB");
     std::string data(static_cast<std::size_t>(size),'\0');in.seekg(0);if(!in.read(data.data(),size))bad(site,"truncated file");
+    return decode_huab(data, site, path);
+}
+
+BytecodeImage read_embedded_huab(std::string_view data) {
+    SourceSpan site{"<hua-cli>",0,0,1,1};
+    if (data.size()<32 || data.size()>max_file) bad(site,"invalid embedded image size");
+    return decode_huab(data, site, {});
+}
+
+static BytecodeImage decode_huab(std::string_view data, const SourceSpan& site,
+                                 const std::filesystem::path& path) {
     if(data.substr(0,8)!="HUAB\r\n\x1a\n")bad(site,"magic header mismatch");Reader header{std::string_view(data).substr(8,24),0,site};
     auto format=header.u32();if(format<1||format>40)bad(site,"unsupported bytecode format version");auto native_abi=header.u32();if(native_abi!=1&&native_abi!=2)bad(site,"unsupported native ABI version");if(native_abi==2&&format<30)bad(site,"native ABI 2 requires HUAB 30");auto length=header.u64();auto crc=header.u32();if(header.u32()!=0)bad(site,"unknown header flags");
     if(length!=data.size()-32||crc32(std::string_view(data).substr(32))!=crc)bad(site,"payload length/checksum mismatch");Reader r{std::string_view(data).substr(32),0,site,format};BytecodeImage image;
@@ -268,7 +282,7 @@ BytecodeImage read_huab(const std::filesystem::path& path) {
     for(std::size_t i=0;i<source_count;++i){auto file=r.str(),text=r.str();if(file.empty()||file.size()>16384||file.find('\0')!=std::string::npos)bad(site,"invalid source id");text_bytes+=text.size();if(text_bytes>64*1024*1024)bad(site,"source table exceeds 64 MiB");auto source=std::make_unique<Source>(file,std::move(text));if(image.source(file))bad(site,"duplicate source id");image.sources.push_back(std::move(source));}
     std::vector<const Source*> originals;for(const auto& s:image.sources)originals.push_back(s.get());Sources src(originals);std::size_t fields_total=0;
     auto structures=r.count(16384);for(std::size_t i=0;i<structures;++i) {
-        auto raw=r.str();auto name=raw.substr(0,raw.find(' '));if(raw!=name&&format<5)bad(site,"unsupported structure kind");if(raw!=name&&raw!=name+" interface"&&raw!=name+" enum")bad(site,"unknown structure kind");small_name(name,site);auto span=src.read(r);bool pub=r.boolean();auto n=std::make_unique<Node>(NodeKind::Struct,span,raw+(pub?" pub":""));auto count=r.count(4096);fields_total+=count;if(fields_total>1000000)bad(site,"metadata count budget exceeded");std::set<std::string> fields;
+        auto raw=r.str();auto name=raw.substr(0,raw.find(' '));if(raw!=name&&format<5)bad(site,"unsupported structure kind");if(raw!=name&&raw!=name+" interface"&&raw!=name+" enum"&&raw!=name+" repr_c")bad(site,"unknown structure kind");small_name(name,site);auto span=src.read(r);bool pub=r.boolean();auto n=std::make_unique<Node>(NodeKind::Struct,span,(raw==name+" repr_c"?name+" @repr=c":raw)+(pub?" pub":""));auto count=r.count(4096);fields_total+=count;if(fields_total>1000000)bad(site,"metadata count budget exceeded");std::set<std::string> fields;
         for(std::size_t j=0;j<count;++j){auto field=r.str(),type=r.str();small_name(field,site);type_string(type,site,field.starts_with("$")&&field.ends_with("#void"));auto fs=src.read(r);if(!fields.insert(field).second)bad(site,"duplicate field");auto f=std::make_unique<Node>(NodeKind::Field,fs,field);f->add(std::make_unique<Node>(NodeKind::TypeName,fs,type));n->add(std::move(f));}
         if(!image.model.structures.emplace(name,n.get()).second)bad(site,"duplicate struct metadata");image.declarations.push_back(std::move(n));
     }
@@ -283,7 +297,9 @@ BytecodeImage read_huab(const std::filesystem::path& path) {
         if(raw==name+" nested")image.model.nested[n.get()]=true;
         image.declarations.push_back(std::move(n));
     }
-    auto external_count=r.count(128);if(external_count)image.model.external=std::make_shared<ExternalRegistry>(std::filesystem::canonical(path).parent_path());
+    auto external_count=r.count(128);
+    if (external_count && path.empty()) bad(site,"external modules forbidden in embedded commands");
+    if(external_count)image.model.external=std::make_shared<ExternalRegistry>(std::filesystem::canonical(path).parent_path());
     std::unordered_set<std::string> external_names;
     for(std::size_t i=0;i<external_count;++i) {
         ExternalModule m{};m.id=r.str();small_name(m.id,site);auto kind=r.u8();if(kind>1)bad(site,"unknown external module kind");m.kind=static_cast<ExternalKind>(kind);m.abi_version=format>=30?r.u8():1u;if(m.abi_version!=1&&m.abi_version!=2)bad(site,"unsupported external module ABI version");if(m.abi_version==2&&native_abi<2)bad(site,"external module ABI 2 requires header native_abi 2");m.artifact=r.str();m.span=src.read(r);m.wasm=r.str(true);auto count=r.count(4096);

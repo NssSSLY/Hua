@@ -13,11 +13,22 @@ def sha(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
 
 
+def stack_reserve(path):
+    with path.open("rb") as binary:
+        binary.seek(0x3C)
+        header = int.from_bytes(binary.read(4), "little")
+        binary.seek(header + 24)
+        assert binary.read(2) == b"\x0b\x02", path  # PE32+
+        binary.seek(header + 24 + 72)
+        return int.from_bytes(binary.read(8), "little")
+
+
 def verify(sdk, work, readobj, rebuild):
     env = os.environ.copy()
     env["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32")
     env.pop("HUA_HOME", None)
     env.pop("HUA_PATH", None)
+    env.pop("HUA_SDK_COMPILER_BUILD", None)
     work.mkdir()
     public = work / "源码 多模块"
     public.mkdir()
@@ -82,6 +93,7 @@ def verify(sdk, work, readobj, rebuild):
 
     hello = source("你好.hua", 'fn main() { print("hello") }\n')
     build("hello-build", hello.name)
+    assert stack_reserve(hello.with_suffix(".exe")) == 8 * 1024 * 1024
     run_exe("hello-run", hello.with_suffix(".exe"), "hello")
     entry = copied / "examples/frontend_modules/main.hua"
     app = public / "out" / "业务.exe"
@@ -132,7 +144,12 @@ def verify(sdk, work, readobj, rebuild):
         assert code.count(previous) == 1
         compiler_source.write_text(code.replace(previous, 'if op=="+" { return "sub" }'), encoding="utf-8")
         candidate = copied / "lib/compiler/hua-candidate.exe"
-        build("candidate-build", copied / release["generator_entry"], candidate, limit=610)
+        env["HUA_SDK_COMPILER_BUILD"] = "1"
+        try:
+            build("candidate-build", copied / release["generator_entry"], candidate, limit=600)
+        finally:
+            env.pop("HUA_SDK_COMPILER_BUILD")
+        assert stack_reserve(candidate) == 64 * 1024 * 1024
         probe = source("probe.hua", "fn main() { print(9+4) }\n")
         baseline = public / "baseline.exe"
         build("baseline-build", probe, baseline)

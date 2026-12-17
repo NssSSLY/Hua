@@ -1,4 +1,5 @@
 #include "hua/resume.hpp"
+#include "task_handoff.hpp"
 #include "hua/tasks.hpp"
 #include "hua/stdlib.hpp"
 #include "hua/file.hpp"
@@ -126,6 +127,10 @@ struct Scheduler {
                 try{text=f->output.str();}catch(...){if(!error)error=std::current_exception();}
                 {std::lock_guard lock(state->mutex);state->result=error?Value{}:std::move(result);state->error=error;
                     if(error)try{std::rethrow_exception(error);}catch(const Diagnostic& d){state->canceled_failure=d.code()=="E4101";}catch(...){}
+                    // Publish a staged return only on normal successful completion.
+                    auto r=cget_if<ResultValue>(&state->result.data);
+                    if(error||state->cancellation->stopped()||(r&&!r->ok))
+                        state->cancellation->handoff.reset();
                     state->output=std::move(text);state->finished=true;}
                 release_task_admission();state->changed.notify_all();wake_all();
             }else{
@@ -181,10 +186,16 @@ BlockPool& blockers(){static BlockPool instance;return instance;}
 Routine<Value> lift(Routine<void> r){co_await std::move(r);co_return Value{};}
 }
 void enqueue_task(const std::shared_ptr<TaskState>& state,TaskResumeJob job,RuntimeContext child){
+    enqueue_prepared(state,std::move(job),std::move(child),{});
+}
+void enqueue_prepared(const std::shared_ptr<TaskState>& state,TaskResumeJob job,RuntimeContext child,const TaskPrepare& prepare){
     auto& pool=scheduler();
     auto f=std::make_shared<Frame>();f->state=state;f->job=std::move(job);
     f->context=std::move(child);f->context.heap=state->heap;
     f->root.emplace(execute_frame(f.get()));f->next=f->root->handle;
+    // Allocate the frame and coroutine before detaching a resource. No worker
+    // can see the frame yet and the scheduler lock is not held during transfer.
+    if (prepare) prepare(f->context);
     std::lock_guard lock(pool.mutex);
     pool.make_ready(std::move(f));
 }

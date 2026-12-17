@@ -62,9 +62,9 @@ struct Lower {
             n=std::move(*block);for(auto& c:n.children)walk(*c);return;
         }
         for(auto& c:n.children)walk(*c);
-        if(n.kind==N::Unary&&n.text=="spawn"){
+        if(n.kind==N::Unary&&(n.text=="spawn"||n.text=="spawn_move")){
             if(n.children[0]->kind!=N::Call)bad(n,"spawn requires a function call");
-            auto launch=call(n,"task_start");for(auto& c:n.children[0]->children)launch->add(std::move(c));n=std::move(*launch);
+            auto launch=call(n,n.text=="spawn_move"?"$task_move":"task_start");for(auto& c:n.children[0]->children)launch->add(std::move(c));n=std::move(*launch);
         }else if(n.kind==N::Unary&&n.text=="await"){
             auto wait=call(n,"task_await");wait->add(std::move(n.children[0]));n=std::move(*wait);
         }else if(n.kind==N::Block&&n.text=="taskgroup"){

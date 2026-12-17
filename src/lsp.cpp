@@ -347,7 +347,7 @@ const std::vector<std::string_view>& builtin_type_list() {
         "int", "float", "bool", "string", "byte", "void",
         "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
         "f32", "f64", "usize", "isize",
-        "List", "map", "Result", "Task", "Bytes", "Buffer", "Json", "Deque", "NativeHandle",
+        "List", "map", "Result", "Task", "Bytes", "Buffer", "Json", "Deque", "NativeHandle", "CStruct",
         "ptr", "ref"
     };
     return list;
@@ -359,7 +359,8 @@ const std::vector<std::string_view>& builtin_fn_list() {
         "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "usize", "isize",
         "ok", "err", "unwrap", "unwrap_or", "unwrap_err",
         "is_ok", "is_err", "is_some", "is_none",
-        "has", "delete", "clone", "min", "max", "clamp", "abs", "sqrt", "type", "sizeof", "alignof"
+        "has", "delete", "clone", "min", "max", "clamp", "abs", "sqrt", "type", "sizeof", "alignof",
+        "cstruct_pack", "cstruct_bytes", "cstruct_unpack"
     };
     return list;
 }

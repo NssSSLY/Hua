@@ -1,5 +1,8 @@
-# B3: AST-level monomorphization for explicit user generics (struct/fn).
+# AST-level monomorphization: explicit types and local call-site evidence.
 import ast_pool as ast
+import catalog as catalog
+import signatures as signatures
+import type_rules as rules
 import std.list as list
 import std.strings as strings
 
@@ -18,17 +21,26 @@ struct Template {
     kind string
 }
 
+# 记录已经单态化的结构类型来源，供下一个调用从具体类型还原实参。
+struct Shape {
+    template_key string
+    caller int
+    args []ast.NodeId
+}
+
 struct State {
+    shapes map[string]Shape
     metas []ModuleMeta
     unit_by_id map[string]int
     templates map[string]Template
+    functions map[string]ast.NodeId
     instances map[string]string
     generated map[int]List<ast.NodeId>
     count int
 }
 
 fn is_builtin_generic(name string) bool {
-    return name == "Result" || name == "List" || name == "Deque" || name == "Task" || name == "map"
+    return name == "Result" || name == "List" || name == "Deque" || name == "Task" || name == "map" || name == "fn"
 }
 
 fn scan_node(p ast.Pool, id ast.NodeId) bool {
@@ -54,20 +66,20 @@ fn fail_node(p ast.Pool, id ast.NodeId, msg string) string {
     return "E3010@"+str(n.span.line)+":"+str(n.span.column)+" "+msg
 }
 
-fn type_key(p ast.Pool, id ast.NodeId) string {
+fn type_key(p ast.Pool, id ast.NodeId, caller ModuleMeta, dst_id string) string {
     let n = unwrap(ast.get(p,id))
     let k = ast.kind(n.payload)
     let text = ast.payload_text(n.payload)
-    if k == "TypeName" { return text }
-    if k == "OptionalType" { return type_key(p,n.children[0])+"?" }
-    if k == "MutableType" { return "mut "+type_key(p,n.children[0]) }
-    if k == "SliceType" { return "[]"+type_key(p,n.children[0]) }
-    if k == "ArrayType" { return "["+text+"]"+type_key(p,n.children[0]) }
+    if k == "TypeName" { return remap_type_name(caller,dst_id,text) }
+    if k == "OptionalType" { return type_key(p,n.children[0],caller,dst_id)+"?" }
+    if k == "MutableType" { return "mut "+type_key(p,n.children[0],caller,dst_id) }
+    if k == "SliceType" { return "[]"+type_key(p,n.children[0],caller,dst_id) }
+    if k == "ArrayType" { return "["+text+"]"+type_key(p,n.children[0],caller,dst_id) }
     if k == "GenericType" {
         var out = text+"<"
         for i in 0..len(n.children) {
             if i > 0 { out += "," }
-            out += type_key(p,n.children[i])
+            out += type_key(p,n.children[i],caller,dst_id)
         }
         return out+">"
     }
@@ -75,18 +87,17 @@ fn type_key(p ast.Pool, id ast.NodeId) string {
 }
 
 fn remap_type_name(caller ModuleMeta, dst_id string, text string) string {
-    let dot = strings.index(text,".")
-    if dot > 0 {
-        let alias = strings.slice(text,0,dot)
-        let member = strings.slice(text,dot+1,len(text))
-        if is_ok(alias) && is_ok(member) {
-            let a = unwrap(alias)
-            if has(caller.imports,a) && unwrap(caller.imports[a]) == dst_id {
-                return unwrap(member)
-            }
+    # 跨模块特化必须保留类型参数在调用方的身份，不能拿模板模块的同名类型代替。
+    # $own$ 和 $pub$ 仅由编译器生成。后者在名称解析时仍须校验导出权限。
+    if caller.id == dst_id || catalog.primitive(text) || strings.starts_with(text,"$own$") ||
+        strings.starts_with(text,"$pub$") || text == "std.error.Value" { return text }
+    for alias, target in caller.imports {
+        if strings.starts_with(text,alias+".") {
+            let member = unwrap(strings.slice(text,len(alias)+1,len(text)))
+            return "$pub$"+target+"#"+member
         }
     }
-    return text
+    return "$own$"+caller.id+"#"+text
 }
 
 fn clone_type_cross(src ast.Pool, id ast.NodeId, dst mut ast.Pool, sp ast.SourceSpan, caller ModuleMeta, dst_id string) Result<ast.NodeId> {
@@ -143,7 +154,7 @@ fn dotted_name(p ast.Pool, id ast.NodeId) string {
 }
 
 fn resolve_template(u ModuleMeta, name string) (string, string) {
-    let dot = strings.index(name,".")
+    let dot = strings.last_index(name,".")
     if dot > 0 {
         let alias = strings.slice(name,0,dot)
         let member = strings.slice(name,dot+1,len(name))
@@ -170,7 +181,7 @@ fn instantiate(st mut State, pools mut []ast.Pool, caller_idx int, site ast.Node
     var arg_texts = list.from_slice(empty_s)
     var inst_key = tpl_key+"<"
     for a in args {
-        let tk = type_key(pools[caller_idx],a)
+        let tk = type_key(pools[caller_idx],a,st.metas[caller_idx],st.metas[tpl.unit_idx].id)
         inst_key += tk+","
         list.append(arg_texts,tk)?
     }
@@ -184,6 +195,7 @@ fn instantiate(st mut State, pools mut []ast.Pool, caller_idx int, site ast.Node
     let gen_name = "$generic"+str(st.count)+"$"+tpl.base_name
     st.count += 1
     st.instances[inst_key] = gen_name
+    if tpl.kind=="Struct" { st.shapes[gen_name]=Shape{template_key:tpl_key,caller:caller_idx,args:args} }
 
     let caller_pool = pools[caller_idx]
     let tpl_node = ast.get(pools[tpl.unit_idx],tpl.node_id)?
@@ -200,7 +212,9 @@ fn instantiate(st mut State, pools mut []ast.Pool, caller_idx int, site ast.Node
     if tpl.kind == "Function" { payload = ast.Payload.Function(gen_name+tpl.suffix) }
     let inst_id = ast.add(pools[tpl.unit_idx],payload,tpl_node.span,list.snapshot(new_children))?
 
-    specialize_node(st,pools,tpl.unit_idx,inst_id)?
+    if tpl.kind=="Function" { st.functions[dst_id+"#"+gen_name]=inst_id }
+    var isolated=map[string]ast.NodeId{}
+    specialize_node(st,pools,tpl.unit_idx,inst_id,isolated)?
 
     var gl = unwrap(st.generated[tpl.unit_idx])
     list.append(gl,inst_id)?
@@ -208,15 +222,207 @@ fn instantiate(st mut State, pools mut []ast.Pool, caller_idx int, site ast.Node
     return ok(gen_name)
 }
 
-fn specialize_node(st mut State, pools mut []ast.Pool, u_idx int, id ast.NodeId) Result<void> {
+# Inference is local to one call. Type nodes always belong to the caller pool.
+# An unknown expression contributes no evidence; C04 still checks the instance.
+fn unknown(p ast.Pool) ast.NodeId { return ast.NodeId{pool:p.identity,index:-1} }
+fn base_name(raw string) string {
+    let i=strings.index(raw," ")
+    if i<0 { return raw }
+    return unwrap(strings.slice(raw,0,i))
+}
+fn signature_type(src ast.Pool,decl ast.Node,dst mut ast.Pool,site ast.SourceSpan,owner ModuleMeta,caller string) Result<ast.NodeId> {
+    if strings.contains(ast.payload_text(decl.payload)," async") { return ok(unknown(dst)) }
+    let params=ast.get(src,decl.children[0])?
+    let empty []ast.NodeId=[]
+    var types=list.from_slice(empty)
+    for id in params.children {
+        let part=ast.get(src,id)?
+        if len(part.children)!=1 || strings.ends_with(ast.payload_text(part.payload)," mut") { return ok(unknown(dst)) }
+        let typ=part.children[0]
+        if ast.kind(ast.get(src,typ)?.payload)=="MutableType" { return ok(unknown(dst)) }
+        if owner.id==caller { list.append(types,typ)? }
+        else { list.append(types,clone_type_cross(src,typ,dst,site,owner,caller)?)? }
+        if ast.kind(part.payload)=="ReturnTypes" {
+            return ast.add(dst,ast.Payload.GenericType("fn"),site,list.snapshot(types))
+        }
+    }
+    return ok(unknown(dst))
+}
+fn infer_expr(st State,pools mut []ast.Pool,u int,id ast.NodeId,env map[string]ast.NodeId) Result<ast.NodeId> {
+    let p=pools[u]
+    let n=ast.get(p,id)?
+    let k=ast.kind(n.payload)
+    var t=""
+    if k=="Integer" { t="int" }
+    else if k=="Float" { t="float" }
+    else if k=="Boolean" { t="bool" }
+    else if k=="String" { t="string" }
+    else if k=="StructLiteral" { t=ast.payload_text(n.payload) }
+    else if k=="MapLiteral" && len(n.children)>0 { return ok(n.children[0]) }
+    else if k=="Array" && len(n.children)>0 {
+        let item=infer_expr(st,pools,u,n.children[0],env)?
+        if item.index>=0 { return ast.add(pools[u],ast.Payload.SliceType(),n.span,[item]) }
+    } else if k=="Name" || k=="Member" {
+        let name=dotted_name(p,id)
+        if has(env,name) { return ok(unwrap(env[name])) }
+        let key,alias=resolve_template(st.metas[u],name)
+        if has(st.functions,key) {
+            let decl_id=unwrap(st.functions[key])
+            var owner=u
+            if alias!="" { owner=unwrap(st.unit_by_id[unwrap(st.metas[u].imports[alias])]) }
+            let decl=ast.get(pools[owner],decl_id)?
+            return signature_type(pools[owner],decl,pools[u],n.span,st.metas[owner],st.metas[u].id)
+        }
+    } else if k=="Call" {
+        let callee=dotted_name(p,n.children[0])
+        if callee=="str" { t="string" }
+        else if catalog.primitive(callee) && catalog.core(callee) { t=callee }
+        else {
+            let target,alias=resolve_template(st.metas[u],callee)
+            if strings.starts_with(target,"builtin:std.") && !has(env,alias) {
+                let fixed=signatures.signature(target)
+                if is_some(fixed) {
+                    let parts=rules.arguments(unwrap(fixed).result,"Result")
+                    if len(parts)==2 && catalog.primitive(parts[0]) && (parts[1]=="string" || parts[1]=="std.error.Value") {
+                        let success=ast.add(pools[u],ast.Payload.TypeName(parts[0]),n.span,[])?
+                        let failure=ast.add(pools[u],ast.Payload.TypeName(parts[1]),n.span,[])?
+                        return ast.add(pools[u],ast.Payload.GenericType("Result"),n.span,[success,failure])
+                    }
+                }
+            }
+            let sig=infer_expr(st,pools,u,n.children[0],env)?
+            if sig.index>=0 {
+                let fn_type=ast.get(pools[u],sig)?
+                if ast.kind(fn_type.payload)=="GenericType" && ast.payload_text(fn_type.payload)=="fn" {
+                    return ok(fn_type.children[len(fn_type.children)-1])
+                }
+            }
+        }
+    }
+    if t!="" { return ast.add(pools[u],ast.Payload.TypeName(t),n.span,[]) }
+    return ok(unknown(p))
+}
+
+fn unify(st State,pools []ast.Pool,formals ast.Pool,pattern ast.NodeId,actuals mut ast.Pool,value ast.NodeId,
+    tpl Template,caller ModuleMeta,dst string,bound mut map[string]ast.NodeId) Result<bool> {
+    let f=ast.get(formals,pattern)?
+    let a=ast.get(actuals,value)?
+    let fk=ast.kind(f.payload)
+    let ak=ast.kind(a.payload)
+    let key=ast.payload_text(f.payload)
+    if fk=="MutableType" { return unify(st,pools,formals,f.children[0],actuals,value,tpl,caller,dst,bound) }
+    if fk=="TypeName" {
+        for name in tpl.params {
+            if key!=name { continue }
+            if has(bound,key) {
+                return ok(type_key(actuals,unwrap(bound[key]),caller,dst)==type_key(actuals,value,caller,dst))
+            }
+            bound[key]=value
+            return ok(true)
+        }
+    }
+    if fk=="GenericType" && ak=="TypeName" && !is_builtin_generic(key) {
+        # 模块别名和跨池类型标记前缀都不属于编译器生成的实例名。
+        let text=ast.payload_text(a.payload)
+        let at=strings.last_index(text,"$generic")
+        if at<0 { return ok(true) }
+        let concrete=rules.cut(text,at,len(text))
+        if has(st.shapes,concrete) {
+            let shape=unwrap(st.shapes[concrete])
+            let expected,alias=resolve_template(st.metas[tpl.unit_idx],key)
+            if shape.template_key!=expected || len(shape.args)!=len(f.children) { return ok(true) }
+            for i in 0..len(shape.args) {
+                var item=shape.args[i]
+                if st.metas[shape.caller].id!=caller.id {
+                    item=clone_type_cross(pools[shape.caller],item,actuals,a.span,st.metas[shape.caller],caller.id)?
+                }
+                if !unify(st,pools,formals,f.children[i],actuals,item,tpl,caller,dst,bound)? { return ok(false) }
+            }
+        }
+    }
+    if fk=="SliceType" && (ak=="SliceType" || ak=="ArrayType") {
+        return unify(st,pools,formals,f.children[0],actuals,a.children[0],tpl,caller,dst,bound)
+    }
+    if fk=="OptionalType" {
+        var item=value
+        if ak=="OptionalType" { item=a.children[0] }
+        return unify(st,pools,formals,f.children[0],actuals,item,tpl,caller,dst,bound)
+    }
+    if fk=="GenericType" && ak=="GenericType" && key==ast.payload_text(a.payload) {
+        let legacy=key=="Result" && len(f.children)==2 && len(a.children)==1
+        if !legacy && len(f.children)!=len(a.children) { return ok(true) }
+        for i in 0..len(a.children) {
+            if !unify(st,pools,formals,f.children[i],actuals,a.children[i],tpl,caller,dst,bound)? { return ok(false) }
+        }
+        if legacy {
+            let default_error=ast.add(actuals,ast.Payload.TypeName("string"),a.span,[])?
+            return unify(st,pools,formals,f.children[1],actuals,default_error,tpl,caller,dst,bound)
+        }
+    }
+    return ok(true)
+}
+fn infer_call(st mut State,pools mut []ast.Pool,u int,n ast.Node,env map[string]ast.NodeId) Result<void> {
+    let p=pools[u]
+    let target=ast.get(p,n.children[0])?
+    let name=dotted_name(p,target.id)
+    if name=="" || has(env,name) { return ok() }
+    let key,alias=resolve_template(st.metas[u],name)
+    if !has(st.templates,key) || (alias!="" && has(env,alias)) { return ok() }
+    let tpl=unwrap(st.templates[key])
+    if tpl.kind!="Function" { return ok() }
+    if alias!="" && !strings.contains(tpl.suffix," pub") { return ok() }
+    let src=pools[tpl.unit_idx]
+    let decl=ast.get(src,tpl.node_id)?
+    let params=ast.get(src,decl.children[1])?
+    var bound=map[string]ast.NodeId{}
+    for i in 0..min(len(params.children),len(n.children)-1) {
+        let param=ast.get(src,params.children[i])?
+        if ast.kind(param.payload)!="Parameter" || len(param.children)==0 { continue }
+        let value=infer_expr(st,pools,u,n.children[i+1],env)?
+        if value.index<0 { continue }
+        if !unify(st,pools,src,param.children[0],pools[u],value,tpl,st.metas[u],st.metas[tpl.unit_idx].id,bound)? {
+            return err(fail_node(p,n.id,"conflicting inferred generic type arguments for "+name))
+        }
+    }
+    let empty []ast.NodeId=[]
+    var args=list.from_slice(empty)
+    for param in tpl.params {
+        if !has(bound,param) { return err(fail_node(p,n.id,"cannot infer "+param+" for "+name+"; specify it explicitly")) }
+        list.append(args,unwrap(bound[param]))?
+    }
+    let instance=instantiate(st,pools,u,n.id,key,list.snapshot(args))?
+    if alias=="" { ast.replace(pools[u],target.id,ast.Payload.Name(instance),target.span,[])? }
+    else { ast.replace(pools[u],target.id,ast.Payload.Member(instance),target.span,target.children)? }
+    return ok()
+}
+
+fn specialize_node(st mut State, pools mut []ast.Pool, u_idx int, id ast.NodeId,env mut map[string]ast.NodeId) Result<void> {
     let n0 = ast.get(pools[u_idx],id)?
-    for c in n0.children {
-        specialize_node(st,pools,u_idx,c)?
+    let scope=ast.kind(n0.payload)
+    if scope=="Block" || scope=="Function" || scope=="For" || scope=="MatchArm" {
+        var inner=clone(env)
+        for c in n0.children { specialize_node(st,pools,u_idx,c,inner)? }
+    } else {
+        for c in n0.children { specialize_node(st,pools,u_idx,c,env)? }
     }
     let n = ast.get(pools[u_idx],id)?
     let k = ast.kind(n.payload)
     let text = ast.payload_text(n.payload)
     let u = st.metas[u_idx]
+    if k=="Call" { return infer_call(st,pools,u_idx,n,env) }
+    if k=="Function" && !has(st.functions,u.id+"#"+base_name(text)) {
+        env[base_name(text)]=signature_type(pools[u_idx],n,pools[u_idx],n.span,u,u.id)?
+    }
+    if k=="Parameter" && len(n.children)==1 {
+        var typ=n.children[0]
+        let pt=ast.get(pools[u_idx],typ)?
+        if ast.kind(pt.payload)=="MutableType" { typ=pt.children[0] }
+        env[base_name(text)]=typ
+    }
+    if k=="Let" || k=="Var" || k=="Const" {
+        if len(n.children)==2 { env[text]=n.children[0] }
+        else if len(n.children)==1 { env[text]=infer_expr(st,pools,u_idx,n.children[0],env)? }
+    }
     if k == "GenericType" {
         if is_builtin_generic(text) { return ok() }
         let tpl_key, alias = resolve_template(u,text)
@@ -230,6 +436,7 @@ fn specialize_node(st mut State, pools mut []ast.Pool, u_idx int, id ast.NodeId)
         let callee = n.children[0]
         let name = dotted_name(pools[u_idx],callee)
         if name == "" { return err(fail_node(pools[u_idx],id,"specialization requires named target")) }
+        if is_builtin_generic(name) { return ok() }
         var empty []ast.NodeId = []
         var args = list.from_slice(empty)
         for i in 1..len(n.children) { list.append(args,n.children[i])? }
@@ -264,8 +471,10 @@ pub fn specialize_all(metas []ModuleMeta, pools mut []ast.Pool) Result<[]ast.Nod
     for i in 0..n_units { list.append(out_roots,metas[i].root)? }
     var st = State{
         metas:metas,
+        shapes:map[string]Shape{},
         unit_by_id:map[string]int{},
         templates:map[string]Template{},
+        functions:map[string]ast.NodeId{},
         instances:map[string]string{},
         generated:map[int]List<ast.NodeId>{},
         count:0
@@ -314,6 +523,7 @@ pub fn specialize_all(metas []ModuleMeta, pools mut []ast.Pool) Result<[]ast.Nod
                     continue
                 }
             }
+            if ck=="Function" { st.functions[metas[i].id+"#"+base_name(ast.payload_text(cn.payload))]=cid }
             list.append(kept,cid)?
         }
         if changed {
@@ -322,7 +532,8 @@ pub fn specialize_all(metas []ModuleMeta, pools mut []ast.Pool) Result<[]ast.Nod
     }
     # Pass 2: specialize all remaining AST nodes in all units.
     for i in 0..n_units {
-        specialize_node(st,pools,i,metas[i].root)?
+        var env=map[string]ast.NodeId{}
+        specialize_node(st,pools,i,metas[i].root,env)?
     }
     # Pass 3: create a new Program root with generated concrete declarations appended (maintains post-order DAG).
     for i in 0..n_units {

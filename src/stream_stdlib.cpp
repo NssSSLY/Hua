@@ -1,3 +1,4 @@
+#include "task_handoff.hpp"
 #include "hua/stream.hpp"
 #include "hua/file.hpp"
 #include "hua/tasks.hpp"
@@ -46,6 +47,7 @@ public:
 
 class FileReaderBackend final : public StreamReaderBackend {
     Value file_value_;
+    std::shared_ptr<void> borrow_{borrow_file(file_value_)};
     SourceSpan span_;
 public:
     FileReaderBackend(Value file_value, SourceSpan span)
@@ -77,6 +79,7 @@ public:
     }
     std::optional<StreamError> close() override {
         // Non-owning adapter: detaches the reader without closing caller's File.
+        borrow_.reset();
         file_value_ = Value{};
         return std::nullopt;
     }
@@ -107,6 +110,7 @@ public:
 
 class FileWriterBackend final : public StreamWriterBackend {
     Value file_value_;
+    std::shared_ptr<void> borrow_{borrow_file(file_value_)};
     SourceSpan span_;
 public:
     FileWriterBackend(Value file_value, SourceSpan span)
@@ -156,6 +160,7 @@ public:
         return StreamError{"io", "io", "file flush failed", "", {}};
     }
     std::optional<StreamError> close() override {
+        borrow_.reset();
         file_value_ = Value{};
         return std::nullopt;
     }

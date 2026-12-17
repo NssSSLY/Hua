@@ -1,0 +1,18 @@
+# 在工作目录准备一个至少两行的 UTF-8 文本文件 input.txt。
+import std.file as file
+import std.task as task
+
+fn first_line(f file.File) string {
+    let line = unwrap_or(unwrap(file.read_line(f)), "")
+    unwrap(file.give_back(f))
+    return line
+}
+
+fn main() {
+    let f = unwrap(file.open("input.txt", "r"))
+    let job = spawn move first_line(f)
+    print(await job)
+    let next = unwrap(task.take_file(job))
+    print(unwrap_or(unwrap(file.read_line(next)), ""))
+    unwrap(file.close(next))
+}

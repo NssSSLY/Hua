@@ -126,14 +126,62 @@ fn run(mode string, file string) Result<void> {
     return ok()
 }
 
+fn usage() string {
+    return "Hua language\n" +
+        "Usage: hua version\n" +
+        "       hua help | --help | --version\n" +
+        "       hua env [HUA_HOME|HUA_EXE|HUA_HOME_SOURCE|HUA_PLATFORM|HUA_DOC]\n" +
+        "       hua doctor\n" +
+        "       hua check <file.hua|file.huab>\n" +
+        "       hua ast <file.hua>\n" +
+        "       hua run <file.hua|file.huab> [--execution-profile default|compiler] [--report-budget] [--profile-cpu] [-- args...]\n" +
+        "       hua run --release <file.hua> [-- args...]\n" +
+        "       hua interpret <file.hua> [--execution-profile default|compiler] [--report-budget] [-- args...]\n" +
+        "       hua bytecode <file.hua|file.huab>\n" +
+        "       hua build <file.hua> [-o file.huab]\n" +
+        "       hua build --release <file.hua> [-o file.exe]\n" +
+        "       hua test <file.hua> [--filter text]\n" +
+        "       hua bench <file.hua> [--filter text] [--warmup N] [--samples N] [--iterations N] [--execution-profile default|compiler]\n" +
+        "       hua fmt [--check|--write] <file.hua>\n" +
+        "       hua pkg <lock|check> [dir]\n" +
+        "       hua pkg bind <python|cpp> ...\n" +
+        "       hua debug\n" +
+        "       hua lsp\n"
+}
+
+fn invalid_cli() {
+    let written = io.write_err("error[E0004]: invalid command arguments\n" + usage())
+    if is_err(written) { os.exit(1) }
+    os.exit(2)
+}
+
 fn main() {
     let args = os.args()
-    if len(args) != 2 { os.exit(2) }
-    let mode = args[0]
-    if mode != "--stdout" && mode != "--check" && mode != "--write" { os.exit(2) }
-    let result = run(mode,args[1])
+    var mode = ""
+    var file = ""
+    if len(args) >= 1 && args[0] == "--cli" {
+        if len(args) == 2 {
+            mode = "--stdout"
+            file = args[1]
+        } else if len(args) == 3 {
+            mode = args[1]
+            file = args[2]
+            if mode != "--check" && mode != "--write" { invalid_cli() }
+        } else {
+            invalid_cli()
+        }
+        let ext = path.ext(file)
+        if is_err(ext) || unwrap(ext) != ".hua" { invalid_cli() }
+    } else {
+        if len(args) != 2 { os.exit(2) }
+        mode = args[0]
+        file = args[1]
+        if mode != "--stdout" && mode != "--check" && mode != "--write" { os.exit(2) }
+    }
+    let result = run(mode,file)
     if is_err(result) {
-        io.write_err(args[1]+": "+unwrap_err(result)+"\n")
+        let written = io.write_err(file+": "+unwrap_err(result)+"\n")
+        if is_err(written) { os.exit(1) }
         os.exit(1)
     }
 }

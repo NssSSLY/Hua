@@ -217,7 +217,7 @@
       "levels": 12,
       "source_bytes_total": 1048576,
       "symbols": 8192,
-      "references": 32768,
+      "references": 65536,
       "depth": 64,
       "work": 262144
     },

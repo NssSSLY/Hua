@@ -44,6 +44,7 @@ struct State { model types.Model
     type_cache map[string]string
     prefixes map[string]string
     module_ids []string
+    local_layouts List<int>
     recursive_async map[string]bool }
 struct Frame { id int
     function bool
@@ -93,6 +94,16 @@ fn runtime_name(s State, target string) string {
 }
 fn runtime_type(s mut State, t string) string {
     if has(s.type_cache,t) { return unwrap(s.type_cache[t]) }
+    # A lexical callable annotation must match the actual declaration name,
+    # including scope separators encoded by runtime_name.
+    if strings.starts_with(t,"fn:") {
+        let target=rules.cut(t,3,len(t))
+        if rules.lexical_target(target) {
+            let local="fn:"+runtime_name(s,target)
+            s.type_cache[t]=local
+            return local
+        }
+    }
     var result = t
     result = strings.replace(result,"builtin:core:","builtin:")
     result = strings.replace(result,"builtin:std.","builtin:$std$")
@@ -185,8 +196,10 @@ fn lowered(s mut State, u modules.Unit, id ast.NodeId, depth int, role string) R
     if k=="Name" && len(s.recursive_async)>0 && has(s.recursive_async,ref) {
         return err(fail(u,n,"E3008","local async self reference requires a direct call"))
     }
-    if k == "Unary" && text == "spawn" {
-        let callee = add(s,u,n,"Name","$core$task_start","builtin:task_start",false,[],role)?
+    if k == "Unary" && (text == "spawn" || text == "spawn_move") {
+        var builtin="task_start"
+        if text=="spawn_move" { builtin="$task_move" }
+        let callee = add(s,u,n,"Name","$core$"+builtin,"builtin:"+builtin,false,[],role)?
         let call = get(u,n.children[0])
         var operands = list.from_slice([callee])
         for child in call.children { list.append(operands,lowered(s,u,child,depth+1,role)?)? }
@@ -210,6 +223,18 @@ fn lowered(s mut State, u modules.Unit, id ast.NodeId, depth int, role string) R
     if k == "Function" {
         let parameters = get(u,n.children[0])
         for p in parameters.children { list.append(children,lowered(s,u,p,depth+1,role)?)? }
+        if rules.lexical_target(decl) {
+            let f=unwrap(s.model.functions[decl])
+            if f.result!="void" && len(parameters.children)==len(f.parameters) {
+                var types_list=list.from_slice(empty)
+                var parts=rules.arguments(f.result,"multi")
+                if len(parts)==0 { parts=[f.result] }
+                for part in parts {
+                    list.append(types_list,add(s,u,n,"TypeName",runtime_type(s,part),"",false,[],"source")?)?
+                }
+                list.append(children,add(s,u,n,"ReturnTypes","","",false,list.snapshot(types_list),"source")?)?
+            }
+        }
         let recursive = role=="async-body" && rules.lexical_target(decl)
         if recursive { s.recursive_async[decl]=true }
         list.append(children,lowered(s,u,n.children[1],depth+1,"source")?)?
@@ -220,6 +245,10 @@ fn lowered(s mut State, u modules.Unit, id ast.NodeId, depth int, role string) R
     } else {
         for child in n.children {
             let item=get(u,child)
+            if k=="Block" && ast.kind(item.payload)=="Struct" {
+                list.append(s.local_layouts,lowered(s,u,child,1,"source")?)?
+                continue
+            }
             if k=="Block" && ast.kind(item.payload)=="Function" && strings.contains(ast.payload_text(item.payload)," async") {
                 let f=unwrap(s.model.functions[declaration(s,u,item)])
                 list.append(children,lowered(s,u,child,depth+1,"async-body")?)?
@@ -235,6 +264,7 @@ fn lowered(s mut State, u modules.Unit, id ast.NodeId, depth int, role string) R
             t = "fn:"+text
         }
         if k == "Parameter" && (strings.ends_with(ast.payload_text(n.payload)," mut") || (len(n.children)>0 && ast.kind(get(u,n.children[0]).payload)=="MutableType")) { text += " mut" }
+        if k == "Struct" && strings.contains(ast.payload_text(n.payload)," @repr=c") { text += " repr_c" }
     }
     if k=="Function" && rules.lexical_target(decl) {
         return add(s,u,n,k,text,t,w,list.snapshot(children),"local-function")
@@ -378,6 +408,36 @@ pub fn verify(c Core) Result<void> {
                 else if p.kind!="Parameter" || returns { return err("E8203@1:1 invalid C05 parameter") }
             }
         }
+        if n.kind=="Call" {
+            let op=unwrap(list.get(c.nodes,n.children[0]))
+            if op.text=="$core$parallel_map" || op.text=="$core$simd_check" {
+                let launch=op.text=="$core$parallel_map"
+                if op.kind!="Name" || (launch && len(n.children)!=8) || (!launch && len(n.children)!=2) {
+                    return err("E8203@1:1 invalid C05 kernel arity")
+                }
+                var dest=1
+                if launch { dest=5 }
+                let output=unwrap(list.get(c.nodes,n.children[dest]))
+                let item=rules.element(output.type_name)
+                if output.kind!="Name" || !strings.starts_with(output.type_name,"[") || rules.category(item)=="" ||
+                    (launch && n.type_name!="[]"+item) || (!launch && n.type_name!="void") {
+                    return err("E8203@1:1 invalid C05 kernel output")
+                }
+                if launch {
+                    let kernel=unwrap(list.get(c.nodes,n.children[1]))
+                    if kernel.kind!="Name" || !strings.starts_with(kernel.type_name,"fn:") || !strings.contains(kernel.text,"$parallel$") {
+                        return err("E8203@1:1 invalid C05 kernel target")
+                    }
+                    for pos in 2..5 {
+                        let bound=unwrap(list.get(c.nodes,n.children[pos]))
+                        if bound.kind!="Name" || bound.type_name!="int" { return err("E8203@1:1 invalid C05 kernel bound") }
+                    }
+                    for pos in 6..8 {
+                        if unwrap(list.get(c.nodes,n.children[pos])).kind!="Boolean" { return err("E8203@1:1 invalid C05 kernel flag") }
+                    }
+                }
+            }
+        }
         if n.kind=="Defer" && unwrap(list.get(c.nodes,n.children[0])).kind!="Call" { return err("E8203@1:1 invalid C05 defer") }
         if n.kind=="MatchArm" && (unwrap(list.get(c.nodes,n.children[1])).kind!="BindingList" || unwrap(list.get(c.nodes,n.children[2])).kind!="Block") { return err("E8203@1:1 invalid C05 arm") }
     }
@@ -403,7 +463,7 @@ pub fn verify(c Core) Result<void> {
         let frame = list.pop(stack)?
         let n = unwrap(list.get(c.nodes,frame.id))
         if n.kind=="Struct" && frame.depth!=0 { return err("E8203@1:1 nested C05 structure") }
-        if n.kind=="Function" && ((frame.depth!=0 && !frame.function) || (n.role=="local-function")!=(frame.depth!=0)) {
+        if n.kind=="Function" && ((frame.depth!=0 && !frame.function && !strings.contains(n.text,"$parallel$")) || (n.role=="local-function")!=(frame.depth!=0)) {
             return err("E8203@1:1 invalid C05 function scope")
         }
         if alg.contains(["Break","Continue"],n.kind) && frame.loops==0 { return err("E8203@1:1 C05 loop exit outside loop") }
@@ -417,12 +477,26 @@ pub fn verify(c Core) Result<void> {
     }
     return ok()
 }
+# A non-main @entry adds the same void forwarding main as the host.
+# Retain the original callable identity and run module initializers first.
+fn entry_wrapper(s mut State,u modules.Unit,f types.Function) Result<int> {
+    let n=get(u,ast.NodeId{pool:u.tree.pool.identity,index:f.node})
+    let name=runtime_name(s,f.target)
+    var result=f.result
+    if f.asynchronous { result="Task<"+result+">" }
+    let callee=add(s,u,n,"Name",name,"fn:"+name,false,[],"source")?
+    let call=add(s,u,n,"Call","",result,false,[callee],"source")?
+    let statement=add(s,u,n,"ExpressionStatement","","",false,[call],"source")?
+    let body=add(s,u,n,"Block","","",false,[statement],"source")?
+    return add(s,u,n,"Function","main","fn:main",false,[body],"source")
+}
 pub fn lower(model types.Model) Result<Core> {
     var empty []Node = []
+    let empty_layouts []int=[]
     var inits []Initializer = []
     let entry = unwrap(list.get(model.graph.units,0)).id
     let empty_ext []ExternalModule = []
-    var s = State{model:model,core:Core{nodes:list.from_slice(empty),initialization:list.from_slice(inits),external_modules:empty_ext,mutating:map[string]bool{},relations:map[string]map[string]bool{},entry:entry,work:0},type_cache:map[string]string{},prefixes:map[string]string{},module_ids:[],recursive_async:map[string]bool{}}
+    var s = State{model:model,core:Core{nodes:list.from_slice(empty),initialization:list.from_slice(inits),external_modules:empty_ext,mutating:map[string]bool{},relations:map[string]map[string]bool{},entry:entry,work:0},type_cache:map[string]string{},prefixes:map[string]string{},module_ids:[],local_layouts:list.from_slice(empty_layouts),recursive_async:map[string]bool{}}
     var names []string = []
     var ids = list.from_slice(names)
     for u in list.snapshot(model.graph.units) {
@@ -501,6 +575,11 @@ pub fn lower(model types.Model) Result<Core> {
                 }
                 else { list.append(roots,lowered(s,u,id,1,"source")?)? }
             }
+            for layout in list.snapshot(s.local_layouts) { list.append(roots,layout)? }
+            list.clear(s.local_layouts)
+            if u.id==entry && model.entry_target!="" && model.entry_target!=entry+"#main" {
+                list.append(roots,entry_wrapper(s,u,unwrap(model.functions[model.entry_target]))?)?
+            }
             list.append(s.core.initialization,Initializer{module:u.id,roots:list.snapshot(roots)})?
         }
     }
@@ -517,4 +596,48 @@ pub fn lower(model types.Model) Result<Core> {
     s.core.external_modules = list.snapshot(ext_list)
     verify(s.core)?
     return ok(s.core)
+}
+
+# Only specialize numeric leaf functions whose entire use set consists
+# of ordinary calls. No hidden captures, self calls or borrowed parameters.
+fn scalar_body(c Core,n Node,params map[string]bool) bool {
+    if n.kind=="Name" { return has(params,n.text) }
+    if !alg.contains(["Return","Integer","Float","Unary","Binary"],n.kind) { return false }
+    for id in n.children { if !scalar_body(c,core_item(c,id),params) { return false } }
+    return true
+}
+fn core_item(c Core,id int) Node { return unwrap(list.get(c.nodes,id)) }
+fn nested_references(c Core,n Node,candidates mut map[string]bool) {
+    if n.kind=="Name" && has(candidates,n.text) { delete(candidates,n.text) }
+    for id in n.children { nested_references(c,core_item(c,id),candidates) }
+}
+pub fn direct_candidates(c Core) map[string]bool {
+    var candidates=map[string]bool{}
+    let nodes=list.snapshot(c.nodes)
+    for n in nodes {
+        if n.kind!="Function" || n.role!="local-function" { continue }
+        let body=core_item(c,n.children[len(n.children)-1])
+        if len(body.children)!=1 { continue }
+        let ret=core_item(c,body.children[0])
+        if ret.kind!="Return" || len(ret.children)==0 { continue }
+        var params=map[string]bool{}
+        for id in n.children {
+            let p=core_item(c,id)
+            if p.kind=="Parameter" && rules.category(p.type_name)!="" { params[p.text]=true }
+        }
+        if scalar_body(c,ret,params) { candidates[n.text]=true }
+    }
+    if len(candidates)==0 { return candidates }
+    # A nested closure may need to snapshot even a call-only reference.
+    # Any such reference, or use as a value, retains the owned Bind path.
+    for n in nodes {
+        if n.kind=="Function" && n.role=="local-function" {
+            nested_references(c,n,candidates)
+        }
+        for i in 0..len(n.children) {
+            let child=core_item(c,n.children[i])
+            if child.kind=="Name" && (n.kind!="Call" || i!=0) && has(candidates,child.text) { delete(candidates,child.text) }
+        }
+    }
+    return candidates
 }

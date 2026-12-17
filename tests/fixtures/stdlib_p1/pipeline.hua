@@ -1,0 +1,12 @@
+import std.iter as it
+fn main(){
+ let s=it.from_slice<int>([1,2,3,4,5])
+ let m=it.map<int,int>(s,fn(x int) int {return x+1})
+ let f=it.filter<int>(m,fn(x int) bool {return x>2})
+ print(unwrap(it.take<int>(f,3)))
+ let b=it.batches<int>(f,3)
+ print(unwrap(it.take<[]int>(b,4)))
+ let g=it.generate<int>(fn(i int) Result<int?> {return ok(i)})
+ let t=it.try_map<int,int>(g,fn(x int) Result<int> {return ok(x*3)})
+ print(unwrap(it.take<int>(t,5)))
+}

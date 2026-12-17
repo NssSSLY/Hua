@@ -216,15 +216,20 @@ inline const std::string& string_value(const Value::Data& data){if(auto p=hua::g
 inline const std::string* string_data(const Value::Data* data){if(auto p=hua::get_if<std::string>(data))return p;auto p=hua::get_if<StringValue>(data);return p?&p->text():nullptr;}
 inline std::size_t value_kind(const Value& value){auto kind=value.data.index();return kind==24?4:kind;}
 inline bool is_string(const Value::Data& data){return data.index()==4||data.index()==24;}
+struct CStructLayout;
+struct PlainRecordLayout;
 // Names and field positions are immutable and own their storage independently of a model.
 struct RecordLayout {
     const std::vector<std::string> names;
     const std::string nominal_name;
     const std::map<std::string,std::string> annotations;
+    const std::vector<std::string> declared_fields;
+    const bool repr_c{};
     mutable std::mutex plain_mutex;
     mutable std::weak_ptr<const PlainRecordLayout> plain_cache;
+    mutable std::shared_ptr<const CStructLayout> c_layout_cache;
     mutable std::atomic<bool> plain_rejected{false};
-    explicit RecordLayout(std::vector<std::string> fields,std::string name={},std::map<std::string,std::string> types={});
+    explicit RecordLayout(std::vector<std::string> fields,std::string name={},std::map<std::string,std::string> types={},std::vector<std::string> ordered={},bool is_repr_c=false);
     static constexpr std::size_t missing=static_cast<std::size_t>(-1);
     std::size_t index(const std::string& name) const;
 };

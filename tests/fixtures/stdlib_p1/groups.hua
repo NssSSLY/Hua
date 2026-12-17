@@ -1,0 +1,13 @@
+import std.group as g
+fn key(n int) int {return n%2}
+fn main(){
+ let xs=[1,3,2,5,2]
+ let counts=g.count_by<int,int>(xs,key)
+ print(unwrap(counts[1]))
+ let groups=unwrap(g.group_by<int,int>(xs,key))
+ print(unwrap(groups[1]),unwrap(groups[0]))
+ print(unwrap(g.distinct_by<int,int>(xs,key)))
+ print(unwrap_err(g.index_by<int,int>(xs,key)))
+ let freq=g.try_count_by<int,int,string>(xs,fn(n int) Result<int> {return ok(n%2)})
+ print(unwrap(unwrap(freq)[0]))
+}

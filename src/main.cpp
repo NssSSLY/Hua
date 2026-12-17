@@ -12,6 +12,7 @@
 #include "hua/profiler.hpp"
 #include "hua/pkg_lock.hpp"
 #include "hua/json_gen.hpp"
+#include "hua/pkg_bind.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
@@ -35,25 +36,41 @@
 #elif defined(__linux__)
 #include "native_linux.hpp"
 #endif
+#include "sdk_location.hpp"
 namespace {
-void usage(std::ostream& out) {
-    out << "Hua language\n"
-        << "Usage: hua version\n"
-        << "       hua check <file.hua|file.huab>\n"
-        << "       hua ast <file.hua>\n"
-        << "       hua run <file.hua|file.huab> [--execution-profile default|compiler] [--report-budget] [--profile-cpu] [-- args...]\n"
-        << "       hua run --release <file.hua> [-- args...]\n"
-        << "       hua interpret <file.hua> [--execution-profile default|compiler] [--report-budget] [-- args...]\n"
-        << "       hua bytecode <file.hua|file.huab>\n"
-        << "       hua build <file.hua> [-o file.huab]\n"
-        << "       hua build --release <file.hua> [-o file.exe]\n"
-        << "       hua test <file.hua> [--filter text]\n"
-        << "       hua bench <file.hua> [--filter text] [--warmup N] [--samples N] [--iterations N] [--execution-profile default|compiler]\n"
-        << "       hua fmt [--check|--write] <file.hua>\n"
-        << "       hua gen json <file.hua> [-o out.hua]\n"
-        << "       hua pkg <lock|check> [dir]\n"
-        << "       hua debug\n"
-        << "       hua lsp\n";
+std::string path_text(const std::filesystem::path& path) {
+    const auto text = path.u8string();
+    return {text.begin(), text.end()};
+}
+
+// The image, including its command strings, is compiled from selfhost/cli_main.hua.
+// The executable supplies trusted paths separately from user arguments.
+int info_command(const std::vector<std::string>& args, std::ostream& output = std::cout) {
+    static constexpr unsigned char code[] = {
+#include "cli_image.inc"
+    };
+    auto image = hua::read_embedded_huab({reinterpret_cast<const char*>(code), sizeof code});
+    hua::RuntimeContext context;
+    const bool inspect = args.size() >= 2 && (args[1] == "env" || args[1] == "doctor");
+    if (inspect) {
+        const auto exe = hua::sdk::executable();
+        const auto configured = hua::sdk::configured();
+        const auto home = configured.empty() ? hua::sdk::adjacent(exe) : configured;
+        context.arguments = {path_text(exe), path_text(home), configured.empty() ? "auto" : "environment",
+                             home.is_absolute() ? "absolute" : "invalid"};
+    } else {
+        context.arguments.resize(4);
+    }
+    // Never forward arbitrary option values to the diagnostic program.
+    if (args.size() == 2 || (args.size() == 3 && args[1] == "env"))
+        context.arguments.insert(context.arguments.end(), args.begin()+1, args.end());
+    if (args.size() == 2 && args[1] == "doctor") {
+#define HUA_SDK_MODULE(full_name, short_name, sdk_rel) context.arguments.emplace_back(short_name);
+#include "hua/generated_sdk_modules.inc"
+#undef HUA_SDK_MODULE
+    }
+    hua::VirtualMachine vm(image.model, output, &context);
+    return hua::report_entry(vm.run(image.bytecode), std::cerr);
 }
 void write_diagnostic(const hua::Diagnostic& error, const hua::Source* origin, std::ostream& out) {
     if (origin) {
@@ -65,7 +82,7 @@ void write_diagnostic(const hua::Diagnostic& error, const hua::Source* origin, s
     if (!span.file_id.empty()) out << " --> " << span.file_id << ':' << span.line << ':' << span.column << '\n';
     out << hua::render_source_trace(error.trace());
 }
-int usage_error() { std::cerr<<"error[E0004]: invalid command arguments\n";usage(std::cerr);return 2; }
+int usage_error() { return info_command({}); }
 // hua test (2026-10-24): runs each top-level @test function of a source file, in
 // source order, as the entry of a fresh VM and execution context (module state is
 // initialized again for every test). Report on stdout; exit 0 only if all pass.
@@ -213,45 +230,38 @@ int run_benchmarks(const std::vector<std::string>& args, std::ostream& out) {
     }
 }
 
-std::filesystem::path formatter_root() {
-#ifdef _WIN32
-    if (const auto* root = _wgetenv(L"HUA_HOME"); root && *root)
-        return std::filesystem::path(root);
-    std::wstring binary(32768, L'\0');
-    const auto size = GetModuleFileNameW(nullptr, binary.data(), static_cast<DWORD>(binary.size()));
-    if (size == 0 || size >= binary.size()) return {};
-    binary.resize(size);
-    const auto executable = std::filesystem::path(binary);
-#elif defined(__linux__)
-    if (const auto* root = std::getenv("HUA_HOME"); root && *root)
-        return std::filesystem::path(root);
-    std::error_code error;
-    const auto executable = std::filesystem::read_symlink("/proc/self/exe", error);
-    if (error) return {};
-#else
-    if (const auto* root = std::getenv("HUA_HOME"); root && *root)
-        return std::filesystem::path(root);
-    const std::filesystem::path executable;
-#endif
-    if (executable.empty()) return {};
-    return executable.parent_path().parent_path();
-}
-
 int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) {
 #ifdef _WIN32
     if (args.size() >= 4 && args[1] == "--release-sdk-digests-v2") return hua::release_inputs::grouped_command(args,true);
     if (args.size() >= 4 && args[1] == "--release-sdk-inputs-v2") return hua::release_inputs::grouped_command(args);
     if (args.size() >= 4 && args[1] == "--release-sdk-inputs") return hua::release_inputs::command(args);
 #endif
+    if (args.size() < 2 || args[1] == "version" || args[1] == "--version" ||
+        args[1] == "help" || args[1] == "--help" || args[1] == "env" || args[1] == "doctor")
+        return info_command(args, output);
+    hua::sdk::inherit_home();
     if(args.size()>=3&&args[1]=="test")return run_tests(args);
     if (args.size() >= 2 && args[1] == "bench") return run_benchmarks(args, output);
+    if (args.size() >= 2 && args[1] == "check") {
+        const bool is_huab = args.size() == 3 &&
+            std::filesystem::path(std::u8string(args[2].begin(), args[2].end())).extension() == ".huab";
+#ifdef _WIN32
+        const char* check_backend = std::getenv("HUA_CHECK_BACKEND");
+        const bool force_host = check_backend && std::string_view(check_backend) == "host";
+        if (!is_huab && !force_host) {
+            const auto sdk = hua::sdk::adjacent(hua::sdk::executable());
+            const auto check_tool = sdk.is_absolute() ? (sdk / "lib/compiler/hua-check.exe") : std::filesystem::path{};
+            std::error_code ec;
+            if (!check_tool.empty() && std::filesystem::is_regular_file(std::filesystem::symlink_status(check_tool, ec))) {
+                std::vector<std::string> check_args(args.begin() + 2, args.end());
+                const int status = hua::native_run::execute_tool(check_tool, check_args);
+                if (status != 80) return status;
+            }
+        }
+#endif
+    }
     if (args.size() >= 2 && args[1] == "fmt") {
-        if (args.size() != 3 && args.size() != 4) return usage_error();
-        const auto mode = args.size() == 3 ? "--stdout" : args[2];
-        if (args.size() == 4 && mode != "--check" && mode != "--write") return usage_error();
-        const auto& file = args.back();
-        if (std::filesystem::path(std::u8string(file.begin(),file.end())).extension() != ".hua") return usage_error();
-        const auto sdk = formatter_root();
+        const auto sdk = hua::sdk::root();
         if (!sdk.is_absolute()) {
             std::cerr << "error[E0001]: cannot locate the Hua formatter SDK\n";
             return 1;
@@ -263,17 +273,23 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
             return 1;
         }
 #ifdef _WIN32
-        if (mode == "--stdout" && _setmode(_fileno(stdout), _O_BINARY) == -1) {
+        if (_setmode(_fileno(stdout), _O_BINARY) == -1) {
             std::cerr << "error[E0001]: cannot set binary output for hua fmt\n";
             return 1;
         }
 #endif
         const auto utf8 = source.u8string();
-        return cli({args[0], "run", std::string(utf8.begin(), utf8.end()),
-            "--execution-profile", "compiler", "--", mode, file}, output);
+        std::vector<std::string> forward{args[0], "run", std::string(utf8.begin(), utf8.end()),
+            "--execution-profile", "compiler", "--", "--cli"};
+        forward.insert(forward.end(), args.begin() + 2, args.end());
+        return cli(forward, output);
     }
     if (args.size() == 2 && args[1] == "lsp") return hua::run_lsp();
     if (args.size() == 2 && args[1] == "debug") return hua::run_dap();
+    if (args.size() >= 3 && args[1] == "pkg" && args[2] == "bind") {
+        std::vector<std::string> bind_args(args.begin() + 3, args.end());
+        return hua::pkg_bind_command(bind_args, std::filesystem::path(std::u8string(args[0].begin(), args[0].end())), output, std::cerr);
+    }
     if (args.size() >= 3 && args.size() <= 4 && args[1] == "pkg") {
         const auto dir = args.size() == 4
             ? std::filesystem::path(std::u8string(args[3].begin(), args[3].end()))
@@ -282,10 +298,6 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
         if (args[2] == "check") return hua::pkg_check_command(dir, output, std::cerr);
         return usage_error();
     }
-    if (args.size() == 2 && (args[1] == "version" || args[1] == "--version")) {
-        output << "Hua 0.1.0-dev\nspec 0.1\nabi 1\nbytecode 6\n"; return 0;
-    }
-    if (args.size() == 2 && (args[1] == "--help" || args[1] == "help")) { usage(output); return 0; }
     if(args.size()==5&&args[1]=="native"&&args[3]=="-o"){
         hua::ModuleLoader native_loader;
         try{
@@ -336,7 +348,7 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
         if (args.size() == 6) command.push_back(args[5]);
         return cli(command, output);
 #elif defined(__linux__)
-        return hua::native_linux::build(args, output);
+        return hua::native_linux::build(args[3], args.size() == 6 ? &args[5] : nullptr, output);
 #else
         std::cerr << "error[E0004]: release builds require the Windows x64 Hua SDK\n";
         return 2;
@@ -357,6 +369,44 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
         std::cerr << "error[E0004]: native runs require the Windows x64 Hua SDK\n";
         return 2;
 #endif
+    }
+    if (args.size() >= 2 && args[1] == "build") {
+        const char* setting = std::getenv("HUA_BUILD_BACKEND");
+        const std::string_view backend = setting ? setting : "";
+        if (!backend.empty() && backend != "host" && backend != "hua") {
+            std::cerr << "error[E0004]: HUA_BUILD_BACKEND must be host or hua\n";
+            return 2;
+        }
+#ifdef _WIN32
+        // Executable tools belong to this installation. Never search PATH, the
+        // project directory, or an environment-supplied module root for them.
+        const auto root = hua::sdk::adjacent(hua::sdk::executable());
+        const auto tool = root / "lib/compiler/hua-archive.exe";
+        std::error_code ec;
+        if (backend != "host" && !root.empty() &&
+            std::filesystem::is_regular_file(std::filesystem::symlink_status(tool, ec))) {
+            std::vector<std::string> forwarded{"--cli", "build", "1"};
+            forwarded.insert(forwarded.end(), args.begin() + 2, args.end());
+            const int status = hua::native_run::execute_tool(tool, forwarded);
+            if (status == 79) return 0; // build-v1 committed the output
+            if (status == 2) return usage_error();
+            if (status == 1) return 1;
+            if (status != 80) {
+                std::cerr << "error[E0001]: incompatible or failed Hua archive tool (exit "
+                          << status << ")\n";
+                return 1;
+            }
+            // Only an explicitly unsupported feature may request the host.
+            if (backend == "hua") {
+                std::cerr << "error[E8201]: input requires the host build backend\n";
+                return 1;
+            }
+        } else
+#endif
+        if (backend == "hua") {
+            std::cerr << "error[E0001]: missing Hua archive tool in this installation\n";
+            return 1;
+        }
     }
     bool build = args.size() >= 3 && args[1] == "build";
     bool execute=args.size()>=3&&(args[1]=="run"||args[1]=="interpret");

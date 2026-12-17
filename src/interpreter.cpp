@@ -319,7 +319,7 @@ Routine<Value> Interpreter::call(const Callable& callable,const std::vector<Valu
 
 }
 Routine<Value> Interpreter::builtin(const std::string& name,const std::vector<Value>& args,const Node& site) {
-    if(name=="task_start"){if(args.empty()||!holds<Callable>(args[0].data))runtime_error(site.span,"spawn requires a Hua function","E4104");auto nested=Node(NodeKind::Call,site.span);for(std::size_t i=1;i<site.children.size();++i)nested.add(std::make_unique<Node>(site.children[i]->kind,site.children[i]->span,site.children[i]->text));co_return co_await launch(cget<Callable>(args[0].data),std::vector<Value>(args.begin()+1,args.end()),nested);}
+    if(name=="task_start"||name=="$task_move"){if(args.empty()||!holds<Callable>(args[0].data))runtime_error(site.span,"spawn requires a Hua function","E4104");auto nested=Node(NodeKind::Call,site.span,name);for(std::size_t i=1;i<site.children.size();++i)nested.add(std::make_unique<Node>(site.children[i]->kind,site.children[i]->span,site.children[i]->text));co_return co_await launch(cget<Callable>(args[0].data),std::vector<Value>(args.begin()+1,args.end()),nested);}
     if(name=="parallel_map")co_return co_await parallel(args,site);
     if(const auto& info=builtin_info(name);info.standard&&info.standard->callback){
         struct Host final:CallbackHost {

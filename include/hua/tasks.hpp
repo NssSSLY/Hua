@@ -12,7 +12,13 @@
 #include <thread>
 namespace hua {
 struct RuntimeContext;
-struct Cancellation {std::atomic<bool> requested{false};std::shared_ptr<Cancellation> parent;bool stopped()const{return requested||(parent&&parent->stopped());}};
+struct TaskReturn;
+struct Cancellation {
+    std::atomic<bool> requested{false};
+    std::shared_ptr<Cancellation> parent;
+    // Shared by a child execution context and its task state, never inherited.
+    std::shared_ptr<TaskReturn> handoff;
+    bool stopped()const{return requested||(parent&&parent->stopped());}};
 struct TaskState {
     std::mutex mutex;std::condition_variable changed;
     bool finished{},observed{},emitted{},canceled_failure{};Value result;std::exception_ptr error;

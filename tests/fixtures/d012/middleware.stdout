@@ -1,0 +1,21 @@
+a in
+b in
+handler
+b out 200
+a out 200
+ok
+a in
+stop
+a out 403
+Forbidden
+a in
+b in
+b out 404
+a out 404
+Not Found
+a in
+b in
+handler
+b out 200
+a out 200
+ok

@@ -51,7 +51,7 @@ bool valid_package_name(std::string_view name) {
     static const std::unordered_set<std::string_view> reserved = {
         "std", "int", "float", "bool", "string", "byte", "i8", "i16", "i32", "i64",
         "u8", "u16", "u32", "u64", "f32", "f64", "usize", "isize", "void",
-        "Json", "Bytes", "Buffer", "List", "Deque", "Result", "Task", "NativeHandle", "map",
+        "Json", "Bytes", "Buffer", "List", "Deque", "Result", "Task", "NativeHandle", "CStruct", "map",
         "fn", "struct", "enum", "interface", "import", "as", "let", "var", "const",
         "pub", "mut", "async", "await", "spawn", "taskgroup", "parallel", "simd",
         "match", "if", "else", "while", "for", "in", "by", "break", "continue",
@@ -584,7 +584,7 @@ ModuleLoader::Module& ModuleLoader::visit(const std::filesystem::path& path,cons
             if(n->text=="std"||n->text.starts_with("std."))module.imports.emplace(binding,&standard(n->text,n->span));
             else {try{auto [dependency, meta]=resolve_in_context(module,n->text,n->span);module.imports.emplace(binding,&visit(dependency,n->span,false,{},meta.first,meta.second));}catch(const Diagnostic& error){auto reported=error;reported.add_context(n->span,"imported from");throw reported;}}
         }else {
-            declarations=true;if(n->kind==N::Struct&&(declared_name(*n)=="Json"||declared_name(*n)=="Bytes"||declared_name(*n)=="Buffer"||declared_name(*n)=="List"||declared_name(*n)=="Deque"||declared_name(*n)=="Task"||declared_name(*n)=="NativeHandle"))error(n->span,"reserved standard value type","E3002");
+            declarations=true;if(n->kind==N::Struct&&(declared_name(*n)=="Json"||declared_name(*n)=="Bytes"||declared_name(*n)=="Buffer"||declared_name(*n)=="List"||declared_name(*n)=="Deque"||declared_name(*n)=="Task"||declared_name(*n)=="NativeHandle"||declared_name(*n)=="CStruct"))error(n->span,"reserved standard value type","E3002");
             if(n->kind==N::MultiBinding){for(const auto& p:n->children[0]->children)if(p->text!="_")module.globals.emplace(p->text,module.prefix+p->text);}
             if(n->kind==N::Function || n->kind==N::Struct || n->kind==N::Let || n->kind==N::Var || n->kind==N::Const) {
                 auto name=declared_name(*n);module.globals.emplace(name,module.prefix+name);
@@ -704,6 +704,12 @@ NodePtr ModuleLoader::link(Module& module) {
             if(name.starts_with(prefix+".") && (!selected || prefix.size()>selected->size())){selected=&prefix;target=candidate;}
         if(!target)return "";
         auto member=name.substr(selected->size()+1);
+        // std.result adds SDK combinators to the existing runtime functions.
+        // Match the loader's SDK identity, never the user's namespace alias.
+        if (!require_type && target->prefix == "$sdk$std$result$") {
+            const auto builtin = "$std$result$" + member;
+            if (standard_function(builtin)) return "$core$" + builtin;
+        }
         auto found=target->exports.find(member);
         if(found==target->exports.end())error(span,"module `"+*selected+"` has no public export `"+member+"`","E5003");
         if(require_type && found->second->kind!=N::Struct)error(span,"module export `"+name+"` is not a struct type","E5003");
@@ -714,7 +720,7 @@ NodePtr ModuleLoader::link(Module& module) {
         if(name.empty())return std::string{};
         for(auto i=local_types.rbegin();i!=local_types.rend();++i)if(i->contains(name))return name;
         if(auto linked=imported(name,span,true);!linked.empty())return linked;
-        static const std::unordered_set<std::string> primitives={"int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Result","Json","Bytes","Buffer","Task","NativeHandle","std.error.Value","std.stream.Reader","std.stream.Writer","std.http.Response","std.http.StreamResponse","std.http.IncomingRequest","std.regex.Pattern","std.regex.Match","std.time.Zone","std.time.Layout","std.signal.Subscription","std.process.Child","std.tcp.Listener","std.tcp.Connection","std.tcp.Acceptor"};
+        static const std::unordered_set<std::string> primitives={"int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Result","Json","Bytes","Buffer","Task","NativeHandle","CStruct","std.error.Value","std.stream.Reader","std.stream.Writer","std.http.Response","std.http.StreamResponse","std.http.IncomingRequest","std.regex.Pattern","std.regex.Match","std.time.Zone","std.time.Layout","std.signal.Subscription","std.process.Child","std.tcp.Listener","std.tcp.Connection","std.tcp.Acceptor"};
         if(primitives.contains(name))return name;
         if(auto found=module.globals.find(name);found!=module.globals.end())return found->second;
         return module.prefix+name;
@@ -744,7 +750,7 @@ NodePtr ModuleLoader::link(Module& module) {
         if(n.kind==N::MultiAssignment) {
             auto list=std::make_unique<Node>(N::BindingList,n.children[0]->span);for(const auto& t:n.children[0]->children)list->add(t->kind==N::Name&&t->text=="_"?std::make_unique<Node>(N::Name,t->span,"_"):rewrite(*t,false));out->add(std::move(list));out->add(rewrite(*n.children[1],false));return out;
         }
-        if(n.kind==N::TypeName || n.kind==N::StructLiteral || (n.kind==N::GenericType&&n.text!="map"&&n.text!="Result"&&n.text!="List"&&n.text!="Deque"&&n.text!="Task"&&n.text!="ptr"&&n.text!="ref"))out->text=type(n.text,n.span);
+        if(n.kind==N::TypeName || n.kind==N::StructLiteral || (n.kind==N::GenericType&&n.text!="fn"&&n.text!="map"&&n.text!="Result"&&n.text!="List"&&n.text!="Deque"&&n.text!="Task"&&n.text!="ptr"&&n.text!="ref"))out->text=type(n.text,n.span);
         if(n.kind==N::Function) {
             if(!top && !locals.empty())locals.back().insert(declared_name(n));
             if(top)out->text=module.prefix+n.text;

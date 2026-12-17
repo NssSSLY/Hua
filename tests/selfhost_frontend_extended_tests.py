@@ -72,7 +72,7 @@ def parser_case(name,text,phase='positive',save=True):
         assert result['status']=='error' and 'nodes' not in result,(name,result)
         code,line,col=diagnose(result)
         if phase=='negative':assert (code,line,col)==(ref['code'],ref['line'],ref['column']),(name,result,ref)
-        else:assert code=='E8201',(name,result)
+        else:assert code==('E3008' if any(x in text for x in ('unsafe','ptr<','ref<')) else 'E8201'),(name,result)
     checks+=5
     if save:rows.append({'case':name,'profile':'C02-P2','phase':phase,'result':result,'oracle':'AST and byte spans' if phase=='positive' else 'diagnostic position' if phase=='negative' else 'explicit subset rejection','paths':'AST/VM/source-free HUAB/SB1'})
     return result
@@ -144,7 +144,7 @@ failures=[
  ('nestedimport',{'main.hua':'fn f(){import a}\n','a.hua':''},'E8201'),
  ('dependencysyntax',{'main.hua':'import data\n','data.hua':'let x=\n'},'E2001'),
  ('external',{'main.hua':'import ext\n','ext.huam':'not executed'},'E8201'),
- ('stdoutside',{'main.hua':'import std.error\n'},'E8201'),
+ ('stdoutside',{'main.hua':'import std.network\n'},'E5001'),
  ('overlap',{'main.hua':'import a\nimport a.b\n','a.hua':'','a/b.hua':''},'E8201'),
  ('dependencybytes',{'main.hua':'import data\n','data.hua':' '*8193},'E5005'),
  ('qualifieddepth',{'main.hua':'let x=1\nfn main(){print(x'+'.field'*24+')}\n'},'E5005'),

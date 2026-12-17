@@ -1,6 +1,5 @@
 # 2.2a/2.2b 用例 B：持续输入与慢消费者背压（1 MiB / 16 MiB，4 KiB 块，有界窗口 W + 暂停/恢复 + 提前退出）
 import std.conc as conc
-import std.bytes as bytes
 import std.list as list
 import std.test as test
 import std.time as time
@@ -21,11 +20,13 @@ fn process_window(start int, end int) []int {
 }
 
 fn run_bounded_stream(total_chunks int, window int, stop_after int) (int, int, int) {
-    let windows = unwrap(conc.window_ranges(total_chunks, window))
+    var cursor = 0
     var consumed = 0
     var max_inflight_chunks = 0
     var expected_seq = 0
-    for w in windows {
+    while cursor < total_chunks {
+        let w = unwrap(unwrap(conc.next_range(total_chunks, window, cursor)))
+        cursor = w.end
         let inflight = w.end - w.start
         if inflight > max_inflight_chunks {
             max_inflight_chunks = inflight
@@ -57,7 +58,7 @@ fn main() {
     test.equal(c1, 256)
     test.assert(m1 <= 8, "1 MiB in-flight chunks bounded by W=8")
 
-    # 16 MiB = 4096 * 4 KiB，输入放大 16 倍后，高水位仍严格受限于 W = 8（32 KiB）
+    # 16 MiB = 4096 * 4 KiB，输入放大 16 倍后，按窗口宽度推算的载荷仍受限于 W = 8（32 KiB）
     let c16, m16, b16 = run_bounded_stream(4096, 8, 0)
     test.equal(c16, 4096)
     test.equal(m16, m1)
@@ -69,5 +70,5 @@ fn main() {
     test.assert(me <= 8, "early-exit bounded")
 
     let elapsed_us = time.since_ns(t0) // 1000
-    print("CASE_B_OK", "1m_chunks=", c1, "16m_chunks=", c16, "max_inflight_bytes=", b16, "elapsed_us=", elapsed_us)
+    print("CASE_B_OK", "1m_chunks=", c1, "16m_chunks=", c16, "estimated_window_bytes=", b16, "elapsed_us=", elapsed_us)
 }
