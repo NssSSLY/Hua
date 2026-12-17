@@ -154,6 +154,31 @@ endif()
 if(MINGW)
     target_link_options(hua PRIVATE -municode -static -Wl,--stack,8388608)
 endif()
+function(add_hua_cli target)
+    add_executable(${target} tests/cli_preview.cpp)
+    target_include_directories(${target} PRIVATE src)
+    target_link_libraries(${target} PRIVATE hua_semantics)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_sources(${target} PRIVATE src/native_linux.cpp)
+    endif()
+    if(MINGW)
+        target_link_options(${target} PRIVATE -municode -static -Wl,--stack,8388608)
+    endif()
+endfunction()
+
+option(HUA_BUILD_CLI_PREVIEW "Build a separate Hua CLI for differential testing" OFF)
+if(HUA_BUILD_CLI_PREVIEW)
+    add_hua_cli(hua_cli_reference)
+    set(cli_entry "${CMAKE_CURRENT_SOURCE_DIR}/selfhost/cli_preview.hua")
+    set(cli_archive "${CMAKE_CURRENT_BINARY_DIR}/cli-preview-$<CONFIG>.huab")
+    add_custom_command(OUTPUT "${cli_archive}"
+        COMMAND hua_cli_reference build "${cli_entry}" -o "${cli_archive}"
+        DEPENDS hua_cli_reference "${cli_entry}" VERBATIM)
+    add_hua_cli(hua_cli_preview)
+    target_sources(hua_cli_preview PRIVATE "${cli_archive}")
+    target_compile_definitions(hua_cli_preview PRIVATE HUA_CLI_PREVIEW_ARCHIVE="${cli_archive}")
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -205,6 +230,30 @@ if(BUILD_TESTING)
     if(Python3_Interpreter_FOUND)
         add_test(NAME vm_modules COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/module_tests.py $<TARGET_FILE:hua> ${CMAKE_CURRENT_SOURCE_DIR})
         add_test(NAME lsp_protocol COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/lsp_tests.py $<TARGET_FILE:hua>)
+        if(HUA_BUILD_CLI_PREVIEW)
+            add_test(NAME cli_frontend COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_frontend_tests.py $<TARGET_FILE:hua_cli_reference>)
+            add_test(NAME cli_preview COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_frontend_tests.py $<TARGET_FILE:hua_cli_reference>
+                --preview $<TARGET_FILE:hua_cli_preview>)
+            add_test(NAME cli_preview_fmt COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_fmt_tests.py
+                $<TARGET_FILE:hua_cli_reference> $<TARGET_FILE:hua_cli_preview>)
+            add_test(NAME cli_preview_check COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_check_tests.py
+                $<TARGET_FILE:hua_cli_reference> $<TARGET_FILE:hua_cli_preview>)
+            add_test(NAME cli_preview_build COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_preview_build_tests.py
+                $<TARGET_FILE:hua_cli_reference> $<TARGET_FILE:hua_cli_preview>)
+            set_tests_properties(cli_preview_fmt cli_preview_check cli_preview_build PROPERTIES TIMEOUT 120)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT BUILD_SHARED_LIBS AND NOT HUA_ENABLE_WASMTIME)
+                add_test(NAME cli_preview_build_linux COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_preview_build_tests.py
+                    $<TARGET_FILE:hua_cli_reference> $<TARGET_FILE:hua_cli_preview>
+                    --linux-release "${CMAKE_CXX_COMPILER}" $<TARGET_FILE_DIR:hua_semantics>)
+                set_tests_properties(cli_preview_build_linux PROPERTIES TIMEOUT 300)
+            endif()
+        endif()
         add_test(NAME cli_contract COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tests.py $<TARGET_FILE:hua> ${CMAKE_CURRENT_SOURCE_DIR})
         set_tests_properties(cli_contract PROPERTIES ENVIRONMENT "HUA_HOME=${CMAKE_CURRENT_SOURCE_DIR}/huaBin")
         if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/huaBin/bin/hua.exe")

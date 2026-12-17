@@ -1,5 +1,7 @@
 # 当前快照
 
-2026-12-16 · Windows x64 随仓 SDK（`huaBin`，125 项清单）已完成 `D024-D` 前六命令纯 Hua 化：`help`/`version`/`env`/`doctor`（内嵌 `cli_main.hua`）、`fmt`（`format_main.hua` -> `format.huab`）与 `check`（`check_main.hua` -> 原生 `hua-check.exe`，支持 `W3001` 与 32 条多错误诊断，补齐自举 `pub const`/`List<T>{}`）。`cli_tests.py` 86/86、搬迁 SDK、`step4_pkg_bind` 等核心套件全过；未验 Linux 与全量 CTest。下一项 `P1 · D024-D` 的 `build`、`run`、`test`、`pkg`、`release`。
+2026-12-18 · master 合并 a7b3829 与远程 324cc5c。远程预览分派保留在 `selfhost/cli_preview.hua`。打开 CMake 的 `HUA_BUILD_CLI_PREVIEW` 可构建独立对照和预览程序，覆盖 fmt、check、build 和 build --release。随仓 SDK 继续使用本机正式入口。普通 build 尚需修复绑定包中 `List<NativeHandle>{}` 的 C05 降级，临时可设 `HUA_BUILD_BACKEND=host`。
 
-[最新检查点](checkpoints/2026-12-16-zzz-d024-d-fmt-check.md) · [首批 CLI 检查点](checkpoints/2026-12-16-zz-d024-d-cli.md) · [SDK 规划](checkpoints/2026-12-16-sdk-roadmap-plan.md) · [下一项](TODO.md)
+Windows 本机合并前普通 build 对照 193 例，C2 与 C3 各 7,730,389 字节且一致。包绑定复现见 tests/artifacts/d024-build/bind，保留至修复。其余临时 SDK 副本待下一项核对清理，保留 rollback。合并后未复验 Linux 和完整 CTest。
+
+[下一项](TODO.md)

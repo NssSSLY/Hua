@@ -339,7 +339,7 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
         if (args.size() == 6) command.push_back(args[5]);
         return cli(command, output);
 #elif defined(__linux__)
-        return hua::native_linux::build(args, output);
+        return hua::native_linux::build(args[3], args.size() == 6 ? &args[5] : nullptr, output);
 #else
         std::cerr << "error[E0004]: release builds require the Windows x64 Hua SDK\n";
         return 2;

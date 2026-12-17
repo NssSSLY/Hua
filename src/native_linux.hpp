@@ -4,6 +4,6 @@
 #include <vector>
 
 namespace hua::native_linux {
-int build(const std::vector<std::string>& args, std::ostream& output);
+int build(const std::string& file, const std::string* destination, std::ostream& output);
 int run(const std::vector<std::string>& args);
 }

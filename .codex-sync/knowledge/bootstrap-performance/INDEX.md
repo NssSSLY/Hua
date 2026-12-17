@@ -1,5 +1,13 @@
 # Hua自举性能项目记忆索引
 
+- 2026-12-17 [D024-D 第四轮 build 分派与 HUAB、Linux 原生构建](runs/2026-12-17-d024-d-build.md)。
+
+- 2026-12-17 [D024-D 第三轮 check 分派与源码、归档检查](runs/2026-12-17-d024-d-check.md)。
+
+- 2026-12-17 [D024-D 第二轮 fmt 分派与格式化验收](runs/2026-12-17-d024-d-fmt.md)。
+
+- 2026-12-17 [D024-D 纯 Hua CLI 首轮与 Linux 对照](runs/2026-12-17-d024-d-cli.md)。
+
 - 2026-12-16 [D024-D `fmt` 与 `check` 纯 Hua CLI 迁移验收](runs/2026-12-16-zzz-d024-d-fmt-check.md)。
 
 - 2026-12-16 [D024-D 四命令、可搬迁 SDK 与启动耗时](runs/2026-12-16-zz-d024-d-cli.md)。
