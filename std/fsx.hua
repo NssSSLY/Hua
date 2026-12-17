@@ -1,0 +1,225 @@
+#**
+std.fsx: 纯 Hua 文件系统扩展（步骤 3.1）
+提供 Level 1 原子可见性写回（atomic_write_*，不承诺断电持久）与线性时间无回溯 glob。
+**#
+
+import std.alg as alg
+import std.bytes as bytes
+import std.error as error
+import std.fs as fs
+import std.list as list
+import std.path as path
+import std.strings as strings
+
+const MAX_GLOB_ENTRIES int = 100000
+
+fn fsx_err(code string, msg string) error.Value {
+    return unwrap(error.make("fsx", code, msg))
+}
+
+## Level 1 原子可见性写回：在目标同目录创建临时文件并写入后调用 fs.replace。
+## 保证读者只看到完整旧版或完整新版；不承诺断电持久（Level 2 需排他句柄与父目录 fsync）。
+pub fn atomic_write_bytes(file_path string, data Bytes) Result<void, error.Value> {
+    if file_path == "" {
+        return err(fsx_err("invalid_argument", "file_path must not be empty"))
+    }
+    let dir_res = path.dirname(file_path)
+    if is_err(dir_res) {
+        return err(fsx_err("invalid_argument", unwrap_err(dir_res)))
+    }
+    var dir = unwrap(dir_res)
+    if dir == "" {
+        dir = "."
+    }
+    let tmp_res = fs.temp_file(dir, ".hua-atomic-")
+    if is_err(tmp_res) {
+        return err(fsx_err("io", unwrap_err(tmp_res)))
+    }
+    let tmp = unwrap(tmp_res)
+    let wr = fs.write_bytes(tmp, data)
+    if is_err(wr) {
+        let _ = fs.remove(tmp)
+        return err(fsx_err("io", unwrap_err(wr)))
+    }
+    let rep = fs.replace(tmp, file_path)
+    if is_err(rep) {
+        let _ = fs.remove(tmp)
+        return err(fsx_err("io", unwrap_err(rep)))
+    }
+    return ok()
+}
+
+pub fn atomic_write_text(file_path string, text string) Result<void, error.Value> {
+    return atomic_write_bytes(file_path, bytes.from_text(text))
+}
+
+## 线性时间单段通配符匹配（支持 *、?、[a-z] / [!a-z]，无指数回溯）。
+pub fn glob_match_segment(pattern string, text string) bool {
+    let pb = bytes.from_text(pattern)
+    let tb = bytes.from_text(text)
+    let pn = bytes.len(pb)
+    let tn = bytes.len(tb)
+    var pi = 0
+    var ti = 0
+    var star_pi = -1
+    var star_ti = 0
+    while ti < tn {
+        if pi < pn && unwrap(bytes.at(pb, pi)) == 63 {
+            pi = pi + 1
+            ti = ti + 1
+        } else if pi < pn && unwrap(bytes.at(pb, pi)) == 42 {
+            star_pi = pi
+            star_ti = ti
+            pi = pi + 1
+        } else if pi < pn && unwrap(bytes.at(pb, pi)) == 91 {
+            var j = pi + 1
+            var negate = false
+            if j < pn && (unwrap(bytes.at(pb, j)) == 33 || unwrap(bytes.at(pb, j)) == 94) {
+                negate = true
+                j = j + 1
+            }
+            var matched = false
+            let ch = unwrap(bytes.at(tb, ti))
+            var closed = false
+            while j < pn {
+                let c1 = unwrap(bytes.at(pb, j))
+                if c1 == 93 && j > pi + 1 {
+                    closed = true
+                    j = j + 1
+                    break
+                }
+                if j + 2 < pn && unwrap(bytes.at(pb, j + 1)) == 45 && unwrap(bytes.at(pb, j + 2)) != 93 {
+                    let c2 = unwrap(bytes.at(pb, j + 2))
+                    if ch >= c1 && ch <= c2 {
+                        matched = true
+                    }
+                    j = j + 3
+                } else {
+                    if ch == c1 {
+                        matched = true
+                    }
+                    j = j + 1
+                }
+            }
+            if !closed {
+                if ch == 91 {
+                    pi = pi + 1
+                    ti = ti + 1
+                } else if star_pi >= 0 {
+                    star_ti = star_ti + 1
+                    ti = star_ti
+                    pi = star_pi + 1
+                } else {
+                    return false
+                }
+            } else {
+                var ok_class = matched
+                if negate {
+                    ok_class = !matched
+                }
+                if ok_class {
+                    pi = j
+                    ti = ti + 1
+                } else if star_pi >= 0 {
+                    star_ti = star_ti + 1
+                    ti = star_ti
+                    pi = star_pi + 1
+                } else {
+                    return false
+                }
+            }
+        } else if pi < pn && unwrap(bytes.at(pb, pi)) == unwrap(bytes.at(tb, ti)) {
+            pi = pi + 1
+            ti = ti + 1
+        } else if star_pi >= 0 {
+            star_ti = star_ti + 1
+            ti = star_ti
+            pi = star_pi + 1
+        } else {
+            return false
+        }
+    }
+    while pi < pn && unwrap(bytes.at(pb, pi)) == 42 {
+        pi = pi + 1
+    }
+    return pi == pn
+}
+
+## 按路径段匹配，支持 ** 跨任意多层目录（迭代双指针，无递归栈溢出）。
+pub fn glob_match(pattern string, rel_path string) bool {
+    let norm_p = strings.replace(pattern, "\\", "/")
+    let norm_t = strings.replace(rel_path, "\\", "/")
+    let psegs = strings.split(norm_p, "/")
+    let tsegs = strings.split(norm_t, "/")
+    let pn = len(psegs)
+    let tn = len(tsegs)
+    var pi = 0
+    var ti = 0
+    var dstar_pi = -1
+    var dstar_ti = 0
+    while ti < tn {
+        if pi < pn && psegs[pi] == "**" {
+            dstar_pi = pi
+            dstar_ti = ti
+            pi = pi + 1
+        } else if pi < pn && glob_match_segment(psegs[pi], tsegs[ti]) {
+            pi = pi + 1
+            ti = ti + 1
+        } else if dstar_pi >= 0 {
+            dstar_ti = dstar_ti + 1
+            ti = dstar_ti
+            pi = dstar_pi + 1
+        } else {
+            return false
+        }
+    }
+    while pi < pn && psegs[pi] == "**" {
+        pi = pi + 1
+    }
+    return pi == pn
+}
+
+## 在 root 目录下按 pattern 匹配相对路径（不跟随符号链接，设上限并按字典序返回）。
+pub fn glob(root string, pattern string, max_entries int) Result<[]string, error.Value> {
+    if root == "" || pattern == "" {
+        return err(fsx_err("invalid_argument", "root and pattern must not be empty"))
+    }
+    var limit = max_entries
+    if limit == 0 {
+        limit = MAX_GLOB_ENTRIES
+    }
+    if limit < 1 || limit > MAX_GLOB_ENTRIES {
+        return err(fsx_err("invalid_argument", "max_entries must be in 1..100000"))
+    }
+    let walked = fs.walk(root)
+    if is_err(walked) {
+        return err(fsx_err("io", unwrap_err(walked)))
+    }
+    let entries = unwrap(walked)
+    var norm_root = strings.replace(root, "\\", "/")
+    while strings.ends_with(norm_root, "/") && strings.len_bytes(norm_root) > 1 {
+        let stripped = strings.strip_suffix(norm_root, "/")
+        if stripped == nil { break }
+        norm_root = unwrap(stripped)
+    }
+    let prefix = norm_root + "/"
+    let empty []string = []
+    var matched = list.from_slice(empty)
+    var i = 0
+    while i < len(entries) {
+        let full = strings.replace(entries[i], "\\", "/")
+        let rel_opt = strings.strip_prefix(full, prefix)
+        var rel = full
+        if rel_opt != nil {
+            rel = unwrap(rel_opt)
+        }
+        if rel != "" && rel != "." && glob_match(pattern, rel) {
+            if list.len(matched) >= limit {
+                return err(fsx_err("limit", "glob exceeded max_entries"))
+            }
+            unwrap(list.append(matched, rel))
+        }
+        i = i + 1
+    }
+    return ok(unwrap(alg.sorted(list.snapshot(matched))))
+}

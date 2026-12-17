@@ -1,5 +1,20 @@
 # 当前状态
 
+## 2026-12-07 · 阶段 1（步骤 3.1 + 3.2，HUAB 40）与 Linux 1.3～3.2 双端验收通过
+
+基于 `main@1d35244` 完成 Step 2.3 + Linux 1.3～2.3 集中验收 + 阶段 1（3.1 & 3.2，尚未提交/推送 Git）：
+- **3.1-A（`HUAB 40`）**：`std.stream.copy_n`（最多复制 `n` 字节，绝不探测第 `n+1` 字节）与 `std.fs.temp_dir`（跨平台排他唯一目录创建）。
+- **3.1-B（纯 Hua SDK）**：`std/bufio.hua`（`ByteReader`/`ByteWriter` 接口、流适配器、`BufReader`、`BufWriter` 部分写重试不重复）与 `std/fsx.hua`（Level 1 `atomic_write_*` + 无回溯线性时间 `glob`）。
+- **3.2-A/B**：`std/jsonx.hua`（RFC 6901 Pointer、严格不吞错 `get_*_or`/`get_*_opt`、RFC 7396 `merge_patch`、`diff`）与 `hua gen json` 语义模型代码生成器（实测 2000 轮嵌套 `Order` 编码：`Buffer` 直出较中间 `Json` 树提速 Win `1.42×` / Linux `1.63×`）。
+- **双端验收**：Windows CTest 6/6 通过；Ubuntu Linux 虚拟机（`192.168.1.191`，零 Wasmtime 便携 SDK `116` 文件）12/12 CTest + `stage1_io_json_tests.py --sdk` 全部通过。[验收记录](knowledge/bootstrap-performance/runs/2026-12-07-stage1-io-json.md)
+
+## 2026-12-06 · 步骤 2.3 网络底层基础（`std.ip` + `std.dns` HUAB 39，Windows 五路径通过且 `huaBin/` 已同步）
+
+基于 `main@1d35244` 按用户确认方案落地步骤 2.3（尚未提交/推送 Git）：
+- 新增纯 Hua SDK 模块 `std.ip`（`std/ip.hua`，不升 HUAB）：`Family`/`IpAddr`/`Cidr`/`SocketAddr`、RFC 5952 格式化、严格安全解析、8 项 SSRF 分类谓词与网段运算；
+- 新增 C++ 内建薄原语 `std.dns`（`src/dns_stdlib.cpp`，`HUAB 39`）：`lookup_host`/`lookup_v4`/`lookup_v6`/`reverse_lookup`，接入 `TryFastSync` 字面量直通快路径、独立有界 DNS 阻塞池、超时与 Task 取消；
+- `tests/net_step2_3_tests.py` 在 `huaBin/` 下完成 `ip_suite`（HUAB 35）与 `dns_suite`（HUAB 39）完整五路径验收，6 项 CTest（含 `net_step2_3` 与 `stdlib_contract`）全过；Linux 实机待验。[设计提案](knowledge/bootstrap-performance/designs/2026-12-06-step2-3-dns-ip-cidr.md) · [验收记录](knowledge/bootstrap-performance/runs/2026-12-06-step2-3-net.md)
+
 ## 2026-12-05 · 2.2 整批撤回
 
 当前源码、运行时和 Windows SDK 已恢复至 2.1。新规划从应用用例验证开始。[路线](../docs/标准库设计与实现路线.md#concurrency-replan) · [撤回记录](checkpoints/2026-12-05-step2-2-withdrawal.md)

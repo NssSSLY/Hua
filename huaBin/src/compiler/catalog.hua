@@ -2,7 +2,7 @@
 import std.alg as alg
 pub fn core(name string) bool { return alg.contains(["print", "str", "int", "float", "len", "clone", "sqrt", "min", "max", "abs", "clamp", "type", "has", "delete", "ok", "err", "is_ok", "is_err", "unwrap", "unwrap_err", "unwrap_or", "is_some", "is_none", "byte", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "usize", "isize", "sizeof", "alignof"],name) }
 pub fn primitive(name string) bool { return alg.contains(["int","float","bool","string","byte","i8","i16","i32","i64","u8","u16","u32","u64","f32","f64","usize","isize","void","Json","Bytes","Buffer","List","Result","Task","NativeHandle","map"],name) }
-pub fn module(name string) bool { return alg.contains(["std.alg", "std.buffer", "std.bytes", "std.compress", "std.crypto", "std.deque", "std.encoding", "std.error", "std.file", "std.fs", "std.gc", "std.heap", "std.http", "std.io", "std.json", "std.list", "std.log", "std.maps", "std.math", "std.os", "std.path", "std.process", "std.random", "std.regex", "std.result", "std.sets", "std.signal", "std.simd", "std.stream", "std.strings", "std.task", "std.tcp", "std.test", "std.time", "std.url"],name) }
+pub fn module(name string) bool { return alg.contains(["std.alg", "std.buffer", "std.bytes", "std.compress", "std.crypto", "std.deque", "std.encoding", "std.error", "std.file", "std.fs", "std.gc", "std.heap", "std.http", "std.io", "std.json", "std.list", "std.log", "std.maps", "std.math", "std.os", "std.path", "std.process", "std.random", "std.regex", "std.result", "std.sets", "std.signal", "std.simd", "std.stream", "std.strings", "std.task", "std.tcp", "std.test", "std.time", "std.url", "std.dns"],name) }
 pub fn exports(module string) []string {
     if module == "std.alg" { return ["unique", "chunk", "product", "sorted", "reverse", "contains", "index", "lower_bound", "upper_bound", "binary_search", "sum", "min", "max", "map", "fold", "filter", "any", "all", "find", "find_index", "sorted_by_key", "sorted_by", "min_by_key", "max_by_key", "partition", "zip_with", "windows"] }
     if module == "std.buffer" { return ["new", "len", "append", "write_u8", "write_u32_le", "write_i64_le", "write_text", "bytes", "text", "clear", "write_str", "write_int", "take_text", "reserve"] }
@@ -39,6 +39,7 @@ pub fn exports(module string) []string {
     if module == "std.test" { return ["assert", "equal", "not_equal", "fail"] }
     if module == "std.time" { return ["Zone", "Layout", "since_ns", "format_duration", "parse_duration", "utc_parts", "utc_from_parts", "weekday", "day_of_year", "is_leap_year", "days_in_month", "format_rfc3339", "format_rfc3339_offset", "parse_rfc3339", "utc", "load_zone", "local_zone", "offset_seconds", "compile_layout", "format_in", "parse_in", "parse_candidates", "parse_iso8601", "format_rfc3339_in", "monotonic_ns", "unix_ms"] }
     if module == "std.url" { return ["parse", "encode", "decode", "build_query"] }
+    if module == "std.dns" { return ["lookup_host", "lookup_v4", "lookup_v6", "reverse_lookup"] }
     var empty []string = []
     return empty
 }

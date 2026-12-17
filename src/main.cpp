@@ -11,6 +11,7 @@
 #include "hua/dap.hpp"
 #include "hua/profiler.hpp"
 #include "hua/pkg_lock.hpp"
+#include "hua/json_gen.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
@@ -49,6 +50,7 @@ void usage(std::ostream& out) {
         << "       hua test <file.hua> [--filter text]\n"
         << "       hua bench <file.hua> [--filter text] [--warmup N] [--samples N] [--iterations N] [--execution-profile default|compiler]\n"
         << "       hua fmt [--check|--write] <file.hua>\n"
+        << "       hua gen json <file.hua> [-o out.hua]\n"
         << "       hua pkg <lock|check> [dir]\n"
         << "       hua debug\n"
         << "       hua lsp\n";
@@ -294,6 +296,14 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
             output<<"Generated "<<args[4]<<char(10);return 0;
         }catch(const hua::NativeUnsupported& u){std::cerr<<"native: unsupported "<<u.what<<" at "<<u.span.file_id<<':'<<u.span.line<<':'<<u.span.column<<char(10);return 2;}
         catch(const hua::Diagnostic& d){std::cerr<<"error["<<d.code()<<"]: "<<d.what()<<char(10);return 1;}
+    }
+    if (args.size() >= 2 && args[1] == "gen") {
+        if (args.size() < 4 || args[2] != "json") return usage_error();
+        if (!(args.size() == 4 || (args.size() == 6 && args[4] == "-o"))) return usage_error();
+        const std::filesystem::path in_path(std::u8string(args[3].begin(), args[3].end()));
+        std::filesystem::path out_path = in_path.parent_path() / (in_path.stem().string() + "_json.gen.hua");
+        if (args.size() == 6) out_path = std::filesystem::path(std::u8string(args[5].begin(), args[5].end()));
+        return hua::run_gen_json(in_path, out_path, output, std::cerr);
     }
     if(args.size()==3&&args[1]=="typed-ast"){
         hua::ModuleLoader typed_loader;

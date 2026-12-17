@@ -14,6 +14,7 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/syscall.h>
@@ -222,7 +223,7 @@ void move(const fs::path& from,const fs::path& to,bool replace) {
     if(result!=0)system_failure(replace?"replace":"rename",std::error_code(errno,std::generic_category()));
 #endif
 }
-std::string temporary(const std::string& directory,std::string prefix,RuntimeContext* context,const SourceSpan& span){
+std::string temporary(const std::string& directory,std::string prefix,RuntimeContext* context,const SourceSpan& span,bool is_dir=false){
     valid(prefix);
     if(prefix.size()>max_prefix)fail("PATH_LIMIT","temporary prefix exceeds 64 UTF-8 bytes");
     for(unsigned char c:prefix)if(c<32 || std::string("/\\<>:\"|?*").find(c)!=std::string::npos)fail("PATH_INVALID","temporary prefix must be a filename fragment");
@@ -236,8 +237,16 @@ std::string temporary(const std::string& directory,std::string prefix,RuntimeCon
     for(unsigned attempt=0;attempt<128;++attempt){
         task_checkpoint(context,span);
         auto token=(static_cast<std::uint64_t>(random())<<32)^random()^sequence.fetch_add(1);
-        auto name=prefix+std::to_string(token)+".tmp";
+        auto name=prefix+std::to_string(token)+(is_dir?"":".tmp");
         auto candidate=dir/fs::path(std::u8string(name.begin(),name.end()));valid(utf8(candidate),false);
+        if(is_dir){
+#ifdef _WIN32
+            if(!CreateDirectoryW(candidate.c_str(),nullptr)){auto error=GetLastError();if(error==ERROR_ALREADY_EXISTS)continue;system_failure("temp_dir",std::error_code(error,std::system_category()));}
+#else
+            if(::mkdir(candidate.c_str(),0700)!=0){if(errno==EEXIST)continue;system_failure("temp_dir",std::error_code(errno,std::generic_category()));}
+#endif
+            return utf8(candidate);
+        }
 #ifdef _WIN32
         auto handle=CreateFileW(candidate.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
         if(handle==INVALID_HANDLE_VALUE){auto error=GetLastError();if(error==ERROR_FILE_EXISTS||error==ERROR_ALREADY_EXISTS)continue;system_failure("temp_file",std::error_code(error,std::system_category()));}
@@ -393,9 +402,10 @@ Value tree_standard(const StandardFunction& f,const std::vector<Value>& args,con
 }
 Value invoke_filesystem_standard(const StandardFunction& f,const std::vector<Value>& args,const SourceSpan& span,RuntimeContext* context){
     task_checkpoint(context,span);
-    auto success=f.name=="stat"?"Json":(f.module=="path"||f.name=="temp_file"||f.name=="canonical")?"string":f.name=="walk"?"[]string":(f.name=="copy_dir"||f.name=="remove_all")?"int":"bool";
+    auto success=f.name=="stat"?"Json":(f.module=="path"||f.name=="temp_file"||f.name=="temp_dir"||f.name=="canonical")?"string":f.name=="walk"?"[]string":(f.name=="copy_dir"||f.name=="remove_all")?"int":"bool";
     try{
         if(f.module=="path")return lexical(f,args,span,context);
+        if(f.name=="temp_dir")return standard_result(Value(temporary(hua::string_value(args[0].data),hua::string_value(args[1].data),context,span,true)),true,success);
         if(f.since>=17)return tree_standard(f,args,span,context,success);
         if(f.name=="temp_file")return standard_result(Value(temporary(hua::string_value(args[0].data),hua::string_value(args[1].data),context,span)),true,success);
         auto from=native(hua::string_value(args[0].data),context);

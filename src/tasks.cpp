@@ -297,6 +297,11 @@ bool try_invoke_resumable_fast(const std::string& name,const std::vector<Value>&
         result = record_failure_source(std::move(result), span);
         return true;
     }
+    if (f && f->module == "dns") {
+        if (!try_dns_fast(*f, args, span, c, result)) return false;
+        result = record_failure_source(std::move(result), span);
+        return true;
+    }
     if (f && f->module == "task" && f->name == "timeout") {
         if (!c || !c->tasks) return false;
         (void)duration(args.at(1), span);
@@ -330,6 +335,8 @@ Routine<Value> invoke_resumable(std::string name,std::vector<Value> args,SourceS
     auto f=standard_function(name);
     if(f&&f->module=="signal"&&f->name=="wait")
         co_return record_failure_source(co_await signal_wait(*f,args,span,c),span);
+    if(f&&f->module=="dns")
+        co_return record_failure_source(co_await dns_invoke_async(*f,args,span,c),span);
     if(f&&f->module=="task"){
         if(f->name=="timeout")co_return co_await c->tasks->await_async(args.at(0),span,duration(args.at(1),span));
         if(f->name=="yield"){task_checkpoint(c,span);co_await Yield{true};task_checkpoint(c,span);co_return Value{};}

@@ -196,6 +196,30 @@
       "repo_path": "std/conc.hua",
       "sdk_path": "src/std/conc.hua",
       "since": 38
+    },
+    {
+      "module": "std.ip",
+      "repo_path": "std/ip.hua",
+      "sdk_path": "src/std/ip.hua",
+      "since": 39
+    },
+    {
+      "module": "std.bufio",
+      "repo_path": "std/bufio.hua",
+      "sdk_path": "src/std/bufio.hua",
+      "since": 40
+    },
+    {
+      "module": "std.fsx",
+      "repo_path": "std/fsx.hua",
+      "sdk_path": "src/std/fsx.hua",
+      "since": 40
+    },
+    {
+      "module": "std.jsonx",
+      "repo_path": "std/jsonx.hua",
+      "sdk_path": "src/std/jsonx.hua",
+      "since": 40
     }
   ],
   "modules": [
@@ -3230,6 +3254,30 @@
           "writable_result": false,
           "callback": false,
           "since": 6,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "temp_dir",
+          "host_parameters": [
+            "string",
+            "string"
+          ],
+          "host_result": "Result<string,string>",
+          "selfhost_parameters": [
+            "string",
+            "string"
+          ],
+          "selfhost_result": "Result<string,string>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 40,
           "backends": {
             "host": true,
             "selfhost_check": true,
@@ -9110,6 +9158,34 @@
             "selfhost_huab": true,
             "native_release": "bridged"
           }
+        },
+        {
+          "name": "copy_n",
+          "host_parameters": [
+            "std.stream.Writer",
+            "std.stream.Reader",
+            "int",
+            "int"
+          ],
+          "host_result": "Result<int,std.error.Value>",
+          "selfhost_parameters": [
+            "std.stream.Writer",
+            "std.stream.Reader",
+            "int",
+            "int"
+          ],
+          "selfhost_result": "Result<int,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 40,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
         }
       ]
     },
@@ -11740,6 +11816,110 @@
           "writable_result": false,
           "callback": false,
           "since": 31,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        }
+      ]
+    },
+    {
+      "module": "std.dns",
+      "short_name": "dns",
+      "exported_types": [],
+      "selfhost_exported_types": [],
+      "functions": [
+        {
+          "name": "lookup_host",
+          "host_parameters": [
+            "string",
+            "int"
+          ],
+          "host_result": "Result<[]string,std.error.Value>",
+          "selfhost_parameters": [
+            "string",
+            "int"
+          ],
+          "selfhost_result": "Result<[]string,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 39,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "lookup_v4",
+          "host_parameters": [
+            "string",
+            "int"
+          ],
+          "host_result": "Result<[]string,std.error.Value>",
+          "selfhost_parameters": [
+            "string",
+            "int"
+          ],
+          "selfhost_result": "Result<[]string,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 39,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "lookup_v6",
+          "host_parameters": [
+            "string",
+            "int"
+          ],
+          "host_result": "Result<[]string,std.error.Value>",
+          "selfhost_parameters": [
+            "string",
+            "int"
+          ],
+          "selfhost_result": "Result<[]string,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 39,
+          "backends": {
+            "host": true,
+            "selfhost_check": true,
+            "selfhost_huab": true,
+            "native_release": "bridged"
+          }
+        },
+        {
+          "name": "reverse_lookup",
+          "host_parameters": [
+            "string",
+            "int"
+          ],
+          "host_result": "Result<string,std.error.Value>",
+          "selfhost_parameters": [
+            "string",
+            "int"
+          ],
+          "selfhost_result": "Result<string,std.error.Value>",
+          "polymorphic_rule": "none",
+          "mutates_first": false,
+          "writable_result": false,
+          "callback": false,
+          "since": 39,
           "backends": {
             "host": true,
             "selfhost_check": true,

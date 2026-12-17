@@ -414,7 +414,7 @@ fn bridged(name string) bool {
     if module=="encoding" { return alg.contains(["hex_encode","hex_decode","base64_encode","base64_decode","base64url_encode","base64url_decode","utf8_valid","utf8_encode","utf8_decode","pack_uint","pack_int","unpack_uint","unpack_int","pack_f32","pack_f64","unpack_f32","unpack_f64"],func) }
     if module=="error" { return alg.contains(["make","wrap","from_string","with_context","with_origin","with_native","domain","code","message","cause","origin","native_domain","native_code","contexts","truncated","format"],func) }
     if module=="file" { return alg.contains(["open","read","write","seek","tell","flush","close","state","close_error","error","transferred","partial","read_line","read_all","read_exact","write_all"],func) }
-    if module=="fs" { return alg.contains(["stat","rename","replace","temp_file","walk","copy_file","copy_dir","remove_all","canonical","read_text","write_text","append_text","exists","remove","mkdir_all","list_dir","read_bytes","write_bytes","append_bytes"],func) }
+    if module=="fs" { return alg.contains(["stat","rename","replace","temp_file","temp_dir","walk","copy_file","copy_dir","remove_all","canonical","read_text","write_text","append_text","exists","remove","mkdir_all","list_dir","read_bytes","write_bytes","append_bytes"],func) }
     if module=="gc" { return alg.contains(["collect","live","allocated","collected"],func) }
     if module=="heap" { return alg.contains(["heapify","push","pop","peek","smallest","largest"],func) }
     if module=="http" { return alg.contains(["get","post","request","status","header","headers","body","text","open_stream","stream_status","stream_header","stream_headers","stream_body","stream_close","read_request","request_method","request_target","request_header","request_body","respond","respond_keep_alive"],func) }
@@ -431,12 +431,13 @@ fn bridged(name string) bool {
     if module=="sets" { return alg.contains(["from_slice","union","intersection","difference","is_subset","is_disjoint","symmetric_difference"],func) }
     if module=="signal" { return alg.contains(["close","raise","subscribe","supported","try_recv","wait"],func) }
     if module=="simd" { return alg.contains(["backend","add","sub","mul"],func) }
-    if module=="stream" { return alg.contains(["from_bytes","from_file","to_buffer","to_file","limit","read","read_exact","read_all","write","write_all","flush","close_reader","close_writer","copy"],func) }
+    if module=="stream" { return alg.contains(["from_bytes","from_file","to_buffer","to_file","limit","read","read_exact","read_all","write","write_all","flush","close_reader","close_writer","copy","copy_n"],func) }
     if module=="strings" { return alg.contains(["rune_count","lower_ascii","upper_ascii","join","replace","count","repeat","split_n","fields","lines","trim_start","trim_end","pad_left","pad_right","replace_n","parse_int","parse_float","format_float","format","center","codepoints","chars","from_codepoints","slice_runes","template","format_int_grouped","format_float_grouped","upper","lower","casefold","equal_fold","cut","cut_last","strip_prefix","strip_suffix","rsplit","rsplit_n","splitlines","trim_chars","trim_start_chars","trim_end_chars","is_blank","is_ascii","is_ascii_digit","is_ascii_alpha","is_ascii_alnum","reverse_runes"],func) }
     if module=="tcp" { return alg.contains(["accept","close","close_listener","connect","listen","local_port","reader","writer","accept_shared","share_listener"],func) }
     if module=="test" { return alg.contains(["assert","equal","not_equal","fail"],func) }
     if module=="time" { return alg.contains(["since_ns","format_duration","parse_duration","utc_parts","utc_from_parts","weekday","day_of_year","is_leap_year","days_in_month","format_rfc3339","format_rfc3339_offset","parse_rfc3339","utc","load_zone","local_zone","offset_seconds","compile_layout","format_in","parse_in","parse_candidates","parse_iso8601","format_rfc3339_in","monotonic_ns","unix_ms"],func) }
     if module=="url" { return alg.contains(["parse","encode","decode","build_query"],func) }
+    if module=="dns" { return alg.contains(["lookup_host","lookup_v4","lookup_v6","reverse_lookup"],func) }
     return false
 }
 # END GENERATED: stdlib_bridged
@@ -1823,9 +1824,11 @@ fn implementation(p Program, unit Unit, scalar bool) Result<string> {
     let e=p.e
     var output=list.from_slice(["namespace hua_generated {\n"])
     if !scalar && len(e.fresh_lists)>0 {
-        list.append(output,"static inline hn::I list_get_unwrap_proved(const hn::List<hn::I>& l,hn::I i,const hn::SourceSpan&,const hn::SourceSpan&){return (*l.data)[static_cast<std::size_t>(i)];}\n"
+        list.append(output,"#ifndef HUA_LIST_PROVED_HELPERS\n#define HUA_LIST_PROVED_HELPERS\n"
+            +"static inline hn::I list_get_unwrap_proved(const hn::List<hn::I>& l,hn::I i,const hn::SourceSpan&,const hn::SourceSpan&){return (*l.data)[static_cast<std::size_t>(i)];}\n"
             +"static inline hn::I list_append_unwrap_proved(const hn::List<hn::I>& l,hn::I v,const hn::SourceSpan&,const hn::SourceSpan&){++l.data->revision;l.data->push_back(v);return static_cast<hn::I>(l.data->size());}\n"
-            +"static inline bool list_set_unwrap_proved(const hn::List<hn::I>& l,hn::I i,hn::I v,const hn::SourceSpan&,const hn::SourceSpan&){++l.data->revision;(*l.data)[static_cast<std::size_t>(i)]=v;return true;}\n")?
+            +"static inline bool list_set_unwrap_proved(const hn::List<hn::I>& l,hn::I i,hn::I v,const hn::SourceSpan&,const hn::SourceSpan&){++l.data->revision;(*l.data)[static_cast<std::size_t>(i)]=v;return true;}\n"
+            +"#endif\n")?
     }
     list.append(output,"static const char "+unwrap(e.files[unit.module])+"[]="+quote(unit.module)+";\n")?
     for id in unit.first..unit.end {

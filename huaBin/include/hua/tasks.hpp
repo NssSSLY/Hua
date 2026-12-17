@@ -53,6 +53,7 @@ struct ExecutionScope {
 void release_task_admission()noexcept;
 void enqueue_task(const std::shared_ptr<TaskState>&,TaskResumeJob,RuntimeContext);
 Routine<Value> invoke_resumable(std::string name,std::vector<Value> args,SourceSpan,std::ostream&,std::vector<bool> contextual,std::string inferred,RuntimeContext*);
+bool try_invoke_resumable_fast(const std::string& name,const std::vector<Value>& args,const SourceSpan&,std::ostream&,const std::vector<bool>& contextual,const std::string& inferred,RuntimeContext*,Value&);
 void task_checkpoint(RuntimeContext*,const SourceSpan&);
 // task_checkpoint split for the VM hot path: the file pump part is exact (only when a
 // resource was ever created), cancellation is polled by the caller every few hundred steps.

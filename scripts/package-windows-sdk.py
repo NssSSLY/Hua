@@ -206,6 +206,11 @@ def assemble(build, destination, toolchain=None):
         copy(ROOT / "std/cli.hua", "src/std/cli.hua", "stdlib_source")
         copy(ROOT / "std/toml.hua", "src/std/toml.hua", "stdlib_source")
         copy(ROOT / "std/ini.hua", "src/std/ini.hua", "stdlib_source")
+        copy(ROOT / "std/conc.hua", "src/std/conc.hua", "stdlib_source")
+        copy(ROOT / "std/ip.hua", "src/std/ip.hua", "stdlib_source")
+        copy(ROOT / "std/bufio.hua", "src/std/bufio.hua", "stdlib_source")
+        copy(ROOT / "std/fsx.hua", "src/std/fsx.hua", "stdlib_source")
+        copy(ROOT / "std/jsonx.hua", "src/std/jsonx.hua", "stdlib_source")
         entries = (ENTRY, "native_main.hua", "format_main.hua") if toolchain else (ENTRY, "format_main.hua")
         for module in compiler_sources(*entries):
             copy(ROOT / "selfhost" / module, f"src/compiler/{module}", "compiler_source")
@@ -255,6 +260,11 @@ def assemble(build, destination, toolchain=None):
                 "std.cli": "src/std/cli.hua",
                 "std.toml": "src/std/toml.hua",
                 "std.ini": "src/std/ini.hua",
+                "std.conc": "src/std/conc.hua",
+                "std.ip": "src/std/ip.hua",
+                "std.bufio": "src/std/bufio.hua",
+                "std.fsx": "src/std/fsx.hua",
+                "std.jsonx": "src/std/jsonx.hua",
             },
             "compiler_seed": {
                 "path": seed_name, "producer": "bin/hua.exe build",

@@ -45,6 +45,9 @@ struct Blocking {
 };
 struct StandardFunction;
 Routine<Value> signal_wait(const StandardFunction&,const std::vector<Value>&,const SourceSpan&,RuntimeContext*);
+bool try_signal_wait_fast(const StandardFunction&,const std::vector<Value>&,const SourceSpan&,RuntimeContext*,Value&);
+Routine<Value> dns_invoke_async(const StandardFunction&,const std::vector<Value>&,const SourceSpan&,RuntimeContext*);
+bool try_dns_fast(const StandardFunction&,const std::vector<Value>&,const SourceSpan&,RuntimeContext*,Value&);
 Value sync_wait(Routine<Value>,RuntimeContext&);
 void sync_wait(Routine<void>,RuntimeContext&);
 unsigned task_worker_count();

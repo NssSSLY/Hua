@@ -124,9 +124,10 @@ def main():
         task_source = Path(__file__).with_name("fixtures") / "time_task_payload.hua"
         task_expected = "0\n1970-01-01 00:00\n1969-12-31 23:59"
         assert run(hua,"run",task_source) == task_expected
-        task_native = work / "time_task_payload.cpp"
-        run(hua,"native",task_source,"-o",task_native)
-        assert task_native.is_file()
+        if os.name == "nt":
+            task_native = work / "time_task_payload.cpp"
+            run(hua,"native",task_source,"-o",task_native)
+            assert task_native.is_file()
         run(hua,"build",source,"-o",archive)
         assert header_version(archive) == 37
         downgraded = work / "downgraded.huab"

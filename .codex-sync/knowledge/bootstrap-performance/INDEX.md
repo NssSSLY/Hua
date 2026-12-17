@@ -1,5 +1,9 @@
 # Hua自举性能项目记忆索引
 
+- 2026-12-07 [阶段 1（步骤 3.1 I/O & 文件系统 + 步骤 3.2 JSON 深化）双端验收](runs/2026-12-07-stage1-io-json.md)：完成 `std.stream.copy_n`/`std.fs.temp_dir`（HUAB 40）、纯 Hua `std.bufio`/`std.fsx`/`std.jsonx` 与 `hua gen json` 语义模型代码生成器（`Buffer` 直出较中间树提速 Win `1.42×` / Linux `1.63×`），Windows（6/6）与 Ubuntu Linux（12/12 + 便携 SDK 116 文件）全过。
+
+- 2026-12-06 [步骤 2.3 网络底层基础（`std.ip` + `std.dns` HUAB 39）](runs/2026-12-06-step2-3-net.md)：新增纯 Hua `std/ip.hua` 与 C++ `std.dns`（4 原语、`TryFastSync` 字面量直通、独立有界 DNS 阻塞池、超时/取消），Windows 五路径、`huaBin/` 同步及 6/6 CTest 全过，Linux 待验。
+
 - 2026-12-04 [步骤 2.1 系统信号与优雅退出](runs/2026-12-04-step2-1-signal.md)。
 
 - 2026-12-04 [步骤 1.6 基准、格式化和 SDK](runs/2026-12-04-step1-6-bench-fmt.md)。

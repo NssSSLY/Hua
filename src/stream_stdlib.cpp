@@ -496,6 +496,40 @@ Value invoke_stream_standard(const StandardFunction& function, const std::vector
         }
         return ok_result(Value(static_cast<std::int64_t>(total)), "int");
     }
+    if (op == "copy_n") {
+        auto* dst = get_if<WriterValue>(&args.at(0).data);
+        auto* src = get_if<ReaderValue>(&args.at(1).data);
+        auto* n_val = get_if<std::int64_t>(&args.at(2).data);
+        auto* buf_val = get_if<std::int64_t>(&args.at(3).data);
+        if (!dst || !src || !n_val || !buf_val)
+            runtime_error(span, "std.stream.copy_n expects (Writer, Reader, int, int)", "E4003");
+        if (*n_val < 0)
+            return stream_error_result({"io", "invalid_argument", "n must be non-negative", "", {}}, "int", origin);
+        if (*buf_val < 1 || *buf_val > 1048576)
+            return stream_error_result({"io", "invalid_argument", "buf_size must be in 1..1048576", "", {}}, "int", origin);
+        const std::size_t limit = static_cast<std::size_t>(*n_val);
+        const std::size_t chunk = static_cast<std::size_t>(*buf_val);
+        std::size_t total = 0;
+        while (total < limit) {
+            if (context && !context->cleanup && context->cancellation && context->cancellation->stopped()) {
+                return stream_error_result({"io", "canceled", "copy_n canceled", "", {}}, "int", origin);
+            }
+            // Never probe byte n + 1: request at most (limit - total).
+            const std::size_t want = std::min<std::size_t>(chunk, limit - total);
+            auto rd = src->data->read(want, context);
+            if (rd.error) return stream_error_result(*rd.error, "int", origin);
+            if (!rd.chunk || rd.chunk->empty()) break;
+            std::size_t sent = 0;
+            while (sent < rd.chunk->size()) {
+                auto wr = dst->data->write(std::span<const char>(rd.chunk->data() + sent, rd.chunk->size() - sent), context);
+                if (wr.error) return stream_error_result(*wr.error, "int", origin);
+                if (wr.written == 0) return stream_error_result({"io", "io", "writer made zero progress", "", {}}, "int", origin);
+                sent += wr.written;
+            }
+            total += rd.chunk->size();
+        }
+        return ok_result(Value(static_cast<std::int64_t>(total)), "int");
+    }
     runtime_error(span, "unknown std.stream function `" + op + "`", "E4001");
 }
 } // namespace hua

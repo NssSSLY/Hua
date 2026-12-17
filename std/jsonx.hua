@@ -1,0 +1,411 @@
+#**
+std.jsonx: 纯 Hua JSON 深化模块（步骤 3.2）
+提供严格 RFC 6901 JSON Pointer、严格不吞错的配置读取助手、RFC 7396 Merge Patch 与结构化 Diff。
+**#
+
+import std.alg as alg
+import std.bytes as bytes
+import std.error as error
+import std.json as json
+import std.list as list
+import std.strings as strings
+
+pub enum DiffKind {
+    Added
+    Removed
+    Changed
+}
+
+pub struct DiffEntry {
+    path string
+    kind DiffKind
+    old_val Json?
+    new_val Json?
+}
+
+fn jsonx_err(code string, msg string) error.Value {
+    return unwrap(error.make("json", code, msg))
+}
+
+fn unescape_token(tok string) Result<string, error.Value> {
+    let raw = bytes.from_text(tok)
+    let n = bytes.len(raw)
+    var i = 0
+    while i < n {
+        if unwrap(bytes.at(raw, i)) == 126 {
+            if i + 1 >= n {
+                return err(jsonx_err("invalid_pointer", "dangling '~' escape in JSON Pointer"))
+            }
+            let next = unwrap(bytes.at(raw, i + 1))
+            if next != 48 && next != 49 {
+                return err(jsonx_err("invalid_pointer", "invalid '~' escape in JSON Pointer"))
+            }
+            i = i + 2
+        } else {
+            i = i + 1
+        }
+    }
+    let step1 = strings.replace(tok, "~1", "/")
+    return ok(strings.replace(step1, "~0", "~"))
+}
+
+fn escape_token(tok string) string {
+    let step1 = strings.replace(tok, "~", "~0")
+    return strings.replace(step1, "/", "~1")
+}
+
+fn parse_pointer(ptr string) Result<[]string, error.Value> {
+    let empty []string = []
+    if ptr == "" {
+        return ok(empty)
+    }
+    if !strings.starts_with(ptr, "/") {
+        return err(jsonx_err("invalid_pointer", "non-empty JSON Pointer must start with '/'"))
+    }
+    let rest = unwrap(strings.strip_prefix(ptr, "/"))
+    let raw_parts = strings.split(rest, "/")
+    var out = list.from_slice(empty)
+    var i = 0
+    while i < len(raw_parts) {
+        let dec = unescape_token(raw_parts[i])?
+        unwrap(list.append(out, dec))
+        i = i + 1
+    }
+    return ok(list.snapshot(out))
+}
+
+fn parse_array_index(tok string) int? {
+    let raw = bytes.from_text(tok)
+    let n = bytes.len(raw)
+    if n == 0 || n > 9 {
+        return nil
+    }
+    if n > 1 && unwrap(bytes.at(raw, 0)) == 48 {
+        return nil
+    }
+    var acc = 0
+    var i = 0
+    while i < n {
+        let ch = unwrap(bytes.at(raw, i))
+        if ch < 48 || ch > 57 {
+            return nil
+        }
+        acc = acc * 10 + (ch - 48)
+        i = i + 1
+    }
+    return acc
+}
+
+## RFC 6901 查询：空串代表根；缺失返回 ok(nil)，存在且为 JSON null 返回 ok(json.null())。
+pub fn pointer_get(doc Json, ptr string) Result<Json?, error.Value> {
+    let tokens = parse_pointer(ptr)?
+    var cur = doc
+    var i = 0
+    while i < len(tokens) {
+        let tok = tokens[i]
+        let k = json.kind(cur)
+        if k == "object" {
+            let next = json.get(cur, tok)
+            if is_err(next) {
+                return ok(nil)
+            }
+            cur = unwrap(next)
+        } else if k == "array" {
+            let idx = parse_array_index(tok)
+            if idx == nil {
+                return ok(nil)
+            }
+            let next = json.at(cur, unwrap(idx))
+            if is_err(next) {
+                return ok(nil)
+            }
+            cur = unwrap(next)
+        } else {
+            return ok(nil)
+        }
+        i = i + 1
+    }
+    return ok(cur)
+}
+
+fn set_recursive(cur Json, tokens []string, depth int, val Json) Result<Json, error.Value> {
+    if depth == len(tokens) {
+        return ok(val)
+    }
+    let tok = tokens[depth]
+    let k = json.kind(cur)
+    let is_last = (depth + 1 == len(tokens))
+    if k == "object" {
+        if is_last {
+            let res = json.set(cur, tok, val)
+            if is_err(res) { return err(jsonx_err("io", unwrap_err(res))) }
+            return ok(unwrap(res))
+        }
+        let child_res = json.get(cur, tok)
+        if is_err(child_res) {
+            return err(jsonx_err("path_not_found", "missing parent object key: " + tok))
+        }
+        let updated = set_recursive(unwrap(child_res), tokens, depth + 1, val)?
+        let res = json.set(cur, tok, updated)
+        if is_err(res) { return err(jsonx_err("io", unwrap_err(res))) }
+        return ok(unwrap(res))
+    }
+    if k == "array" {
+        if is_last && tok == "-" {
+            let res = json.append(cur, val)
+            if is_err(res) { return err(jsonx_err("io", unwrap_err(res))) }
+            return ok(unwrap(res))
+        }
+        let idx = parse_array_index(tok)
+        if idx == nil {
+            return err(jsonx_err("index_out_of_bounds", "invalid array index: " + tok))
+        }
+        let n = unwrap(json.len(cur))
+        let iv = unwrap(idx)
+        if iv < 0 || iv >= n {
+            return err(jsonx_err("index_out_of_bounds", "array index out of bounds: " + tok))
+        }
+        if is_last {
+            let res = json.set_at(cur, iv, val)
+            if is_err(res) { return err(jsonx_err("io", unwrap_err(res))) }
+            return ok(unwrap(res))
+        }
+        let child = unwrap(json.at(cur, iv))
+        let updated = set_recursive(child, tokens, depth + 1, val)?
+        let res = json.set_at(cur, iv, updated)
+        if is_err(res) { return err(jsonx_err("io", unwrap_err(res))) }
+        return ok(unwrap(res))
+    }
+    return err(jsonx_err("path_not_found", "cannot traverse non-container at token: " + tok))
+}
+
+## RFC 6901 不可变写入：不自动创建缺失父节点，数组支持合法下标与 "-" 追加。
+pub fn pointer_set(doc Json, ptr string, val Json) Result<Json, error.Value> {
+    let tokens = parse_pointer(ptr)?
+    return set_recursive(doc, tokens, 0, val)
+}
+
+fn remove_recursive(cur Json, tokens []string, depth int) Result<Json, error.Value> {
+    let tok = tokens[depth]
+    let k = json.kind(cur)
+    let is_last = (depth + 1 == len(tokens))
+    if k == "object" {
+        let child_res = json.get(cur, tok)
+        if is_err(child_res) {
+            return err(jsonx_err("path_not_found", "missing object key: " + tok))
+        }
+        if is_last {
+            let res = json.remove(cur, tok)
+            if is_err(res) { return err(jsonx_err("io", unwrap_err(res))) }
+            return ok(unwrap(res))
+        }
+        let updated = remove_recursive(unwrap(child_res), tokens, depth + 1)?
+        let res = json.set(cur, tok, updated)
+        if is_err(res) { return err(jsonx_err("io", unwrap_err(res))) }
+        return ok(unwrap(res))
+    }
+    if k == "array" {
+        let idx = parse_array_index(tok)
+        if idx == nil {
+            return err(jsonx_err("index_out_of_bounds", "invalid array index: " + tok))
+        }
+        let n = unwrap(json.len(cur))
+        let iv = unwrap(idx)
+        if iv < 0 || iv >= n {
+            return err(jsonx_err("index_out_of_bounds", "array index out of bounds: " + tok))
+        }
+        if is_last {
+            let empty []Json = []
+            var items = list.from_slice(empty)
+            var i = 0
+            while i < n {
+                if i != iv {
+                    unwrap(list.append(items, unwrap(json.at(cur, i))))
+                }
+                i = i + 1
+            }
+            return ok(json.array(list.snapshot(items)))
+        }
+        let child = unwrap(json.at(cur, iv))
+        let updated = remove_recursive(child, tokens, depth + 1)?
+        let res = json.set_at(cur, iv, updated)
+        if is_err(res) { return err(jsonx_err("io", unwrap_err(res))) }
+        return ok(unwrap(res))
+    }
+    return err(jsonx_err("path_not_found", "cannot traverse non-container at token: " + tok))
+}
+
+## RFC 6901 不可变删除：拒绝删除根节点 ""，缺失返回 json.path_not_found。
+pub fn pointer_remove(doc Json, ptr string) Result<Json, error.Value> {
+    if ptr == "" {
+        return err(jsonx_err("invalid_pointer", "cannot remove root JSON document"))
+    }
+    let tokens = parse_pointer(ptr)?
+    return remove_recursive(doc, tokens, 0)
+}
+
+## 严格不吞错的配置读取：仅缺失或 JSON null 时返回默认值/nil，指针非法或类型不符返回 Err。
+pub fn get_string_opt(doc Json, ptr string) Result<string?, error.Value> {
+    let found = pointer_get(doc, ptr)?
+    if found == nil { return ok(nil) }
+    let v = unwrap(found)
+    if json.is_null(v) { return ok(nil) }
+    let s = json.as_string(v)
+    if is_err(s) { return err(jsonx_err("type_mismatch", "expected string at " + ptr)) }
+    return ok(unwrap(s))
+}
+
+pub fn get_string_or(doc Json, ptr string, fallback string) Result<string, error.Value> {
+    let opt = get_string_opt(doc, ptr)?
+    if opt == nil { return ok(fallback) }
+    return ok(unwrap(opt))
+}
+
+pub fn get_int_opt(doc Json, ptr string) Result<int?, error.Value> {
+    let found = pointer_get(doc, ptr)?
+    if found == nil { return ok(nil) }
+    let v = unwrap(found)
+    if json.is_null(v) { return ok(nil) }
+    let n = json.as_int(v)
+    if is_err(n) { return err(jsonx_err("type_mismatch", "expected int at " + ptr)) }
+    return ok(unwrap(n))
+}
+
+pub fn get_int_or(doc Json, ptr string, fallback int) Result<int, error.Value> {
+    let opt = get_int_opt(doc, ptr)?
+    if opt == nil { return ok(fallback) }
+    return ok(unwrap(opt))
+}
+
+pub fn get_float_opt(doc Json, ptr string) Result<float?, error.Value> {
+    let found = pointer_get(doc, ptr)?
+    if found == nil { return ok(nil) }
+    let v = unwrap(found)
+    if json.is_null(v) { return ok(nil) }
+    let f = json.as_float(v)
+    if is_err(f) { return err(jsonx_err("type_mismatch", "expected float at " + ptr)) }
+    return ok(unwrap(f))
+}
+
+pub fn get_float_or(doc Json, ptr string, fallback float) Result<float, error.Value> {
+    let opt = get_float_opt(doc, ptr)?
+    if opt == nil { return ok(fallback) }
+    return ok(unwrap(opt))
+}
+
+pub fn get_bool_opt(doc Json, ptr string) Result<bool?, error.Value> {
+    let found = pointer_get(doc, ptr)?
+    if found == nil { return ok(nil) }
+    let v = unwrap(found)
+    if json.is_null(v) { return ok(nil) }
+    let b = json.as_bool(v)
+    if is_err(b) { return err(jsonx_err("type_mismatch", "expected bool at " + ptr)) }
+    return ok(unwrap(b))
+}
+
+pub fn get_bool_or(doc Json, ptr string, fallback bool) Result<bool, error.Value> {
+    let opt = get_bool_opt(doc, ptr)?
+    if opt == nil { return ok(fallback) }
+    return ok(unwrap(opt))
+}
+
+## RFC 7396 JSON Merge Patch：非对象补丁（含顶层 null）替换整个文档，对象内 null 删除键。
+pub fn merge_patch(base Json, patch Json) Json {
+    if json.kind(patch) != "object" {
+        return patch
+    }
+    var result = base
+    if json.kind(result) != "object" {
+        result = json.object(map[string]Json{})
+    }
+    let ks = unwrap(json.keys(patch))
+    var i = 0
+    while i < len(ks) {
+        let key = ks[i]
+        let pv = unwrap(json.get(patch, key))
+        if json.is_null(pv) {
+            let existing = json.get(result, key)
+            if is_ok(existing) {
+                result = unwrap(json.remove(result, key))
+            }
+        } else {
+            let existing = json.get(result, key)
+            var next_val = pv
+            if is_ok(existing) {
+                next_val = merge_patch(unwrap(existing), pv)
+            } else if json.kind(pv) == "object" {
+                next_val = merge_patch(json.object(map[string]Json{}), pv)
+            }
+            result = unwrap(json.set(result, key, next_val))
+        }
+        i = i + 1
+    }
+    return result
+}
+
+fn diff_walk(path string, a Json, b Json, out mut List<DiffEntry>) {
+    let ka = json.kind(a)
+    let kb = json.kind(b)
+    if ka != kb {
+        unwrap(list.append(out, DiffEntry{path: path, kind: DiffKind.Changed(), old_val: a, new_val: b}))
+        return
+    }
+    if ka == "object" {
+        let aks = unwrap(alg.sorted(unwrap(json.keys(a))))
+        let bks = unwrap(alg.sorted(unwrap(json.keys(b))))
+        var i = 0
+        while i < len(aks) {
+            let k = aks[i]
+            let av = unwrap(json.get(a, k))
+            let bv_res = json.get(b, k)
+            let child_path = path + "/" + escape_token(k)
+            if is_err(bv_res) {
+                unwrap(list.append(out, DiffEntry{path: child_path, kind: DiffKind.Removed(), old_val: av, new_val: nil}))
+            } else {
+                diff_walk(child_path, av, unwrap(bv_res), out)
+            }
+            i = i + 1
+        }
+        var j = 0
+        while j < len(bks) {
+            let k = bks[j]
+            if is_err(json.get(a, k)) {
+                let bv = unwrap(json.get(b, k))
+                let child_path = path + "/" + escape_token(k)
+                unwrap(list.append(out, DiffEntry{path: child_path, kind: DiffKind.Added(), old_val: nil, new_val: bv}))
+            }
+            j = j + 1
+        }
+        return
+    }
+    if ka == "array" {
+        let na = unwrap(json.len(a))
+        let nb = unwrap(json.len(b))
+        var nmin = na
+        if nb < nmin { nmin = nb }
+        var i = 0
+        while i < nmin {
+            diff_walk(path + "/" + str(i), unwrap(json.at(a, i)), unwrap(json.at(b, i)), out)
+            i = i + 1
+        }
+        while i < na {
+            unwrap(list.append(out, DiffEntry{path: path + "/" + str(i), kind: DiffKind.Removed(), old_val: unwrap(json.at(a, i)), new_val: nil}))
+            i = i + 1
+        }
+        while i < nb {
+            unwrap(list.append(out, DiffEntry{path: path + "/" + str(i), kind: DiffKind.Added(), old_val: nil, new_val: unwrap(json.at(b, i))}))
+            i = i + 1
+        }
+        return
+    }
+    if unwrap(json.encode(a)) != unwrap(json.encode(b)) {
+        unwrap(list.append(out, DiffEntry{path: path, kind: DiffKind.Changed(), old_val: a, new_val: b}))
+    }
+}
+
+pub fn diff(a Json, b Json) []DiffEntry {
+    let empty []DiffEntry = []
+    var out = list.from_slice(empty)
+    diff_walk("", a, b, out)
+    return list.snapshot(out)
+}

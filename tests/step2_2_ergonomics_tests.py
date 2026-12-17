@@ -2,11 +2,12 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
-HUA = REPO / "tests/build/hua.exe"
-HUA_HOME = REPO / "huaBin"
+HUA = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else (REPO / "tests/build/hua.exe")
+HUA_HOME = Path(os.environ["HUA_HOME"]).resolve() if "HUA_HOME" in os.environ else (REPO / "huaBin")
 
 SRC = """import std.list as list
 import std.task as task

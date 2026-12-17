@@ -21,6 +21,7 @@ from pathlib import Path
 sdk = Path(sys.argv[1]).resolve()
 manifest_path = sdk / "manifest.json"
 manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {"schema": "hua.sdk.v1"}
+source_modules = manifest.setdefault("source_modules", {})
 files = manifest.setdefault("files", {})
 for p in sorted(sdk.rglob("*")):
     if not p.is_file() or p == manifest_path:
@@ -30,7 +31,11 @@ for p in sorted(sdk.rglob("*")):
     entry = files.get(rel, {})
     entry["bytes"] = len(data)
     entry["sha256"] = hashlib.sha256(data).hexdigest()
-    entry.setdefault("role", "runtime" if rel.startswith("bin/") or rel.startswith("lib/") else "sdk")
+    if rel.startswith("src/std/") and rel.endswith(".hua"):
+        entry["role"] = "stdlib_source"
+        source_modules[f"std.{p.stem}"] = rel
+    else:
+        entry.setdefault("role", "runtime" if rel.startswith("bin/") or rel.startswith("lib/") else "sdk")
     files[rel] = entry
 manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 print(f"Manifest generated: {len(files)} files")

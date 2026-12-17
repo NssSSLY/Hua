@@ -437,6 +437,7 @@ fn bridged(name string) bool {
     if module=="test" { return alg.contains(["assert","equal","not_equal","fail"],func) }
     if module=="time" { return alg.contains(["since_ns","format_duration","parse_duration","utc_parts","utc_from_parts","weekday","day_of_year","is_leap_year","days_in_month","format_rfc3339","format_rfc3339_offset","parse_rfc3339","utc","load_zone","local_zone","offset_seconds","compile_layout","format_in","parse_in","parse_candidates","parse_iso8601","format_rfc3339_in","monotonic_ns","unix_ms"],func) }
     if module=="url" { return alg.contains(["parse","encode","decode","build_query"],func) }
+    if module=="dns" { return alg.contains(["lookup_host","lookup_v4","lookup_v6","reverse_lookup"],func) }
     return false
 }
 # END GENERATED: stdlib_bridged
@@ -1823,9 +1824,11 @@ fn implementation(p Program, unit Unit, scalar bool) Result<string> {
     let e=p.e
     var output=list.from_slice(["namespace hua_generated {\n"])
     if !scalar && len(e.fresh_lists)>0 {
-        list.append(output,"static inline hn::I list_get_unwrap_proved(const hn::List<hn::I>& l,hn::I i,const hn::SourceSpan&,const hn::SourceSpan&){return (*l.data)[static_cast<std::size_t>(i)];}\n"
+        list.append(output,"#ifndef HUA_LIST_PROVED_HELPERS\n#define HUA_LIST_PROVED_HELPERS\n"
+            +"static inline hn::I list_get_unwrap_proved(const hn::List<hn::I>& l,hn::I i,const hn::SourceSpan&,const hn::SourceSpan&){return (*l.data)[static_cast<std::size_t>(i)];}\n"
             +"static inline hn::I list_append_unwrap_proved(const hn::List<hn::I>& l,hn::I v,const hn::SourceSpan&,const hn::SourceSpan&){++l.data->revision;l.data->push_back(v);return static_cast<hn::I>(l.data->size());}\n"
-            +"static inline bool list_set_unwrap_proved(const hn::List<hn::I>& l,hn::I i,hn::I v,const hn::SourceSpan&,const hn::SourceSpan&){++l.data->revision;(*l.data)[static_cast<std::size_t>(i)]=v;return true;}\n")?
+            +"static inline bool list_set_unwrap_proved(const hn::List<hn::I>& l,hn::I i,hn::I v,const hn::SourceSpan&,const hn::SourceSpan&){++l.data->revision;(*l.data)[static_cast<std::size_t>(i)]=v;return true;}\n"
+            +"#endif\n")?
     }
     list.append(output,"static const char "+unwrap(e.files[unit.module])+"[]="+quote(unit.module)+";\n")?
     for id in unit.first..unit.end {

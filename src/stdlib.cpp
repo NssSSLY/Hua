@@ -27,6 +27,10 @@ void bounded(const std::string& text,const SourceSpan& s){if(text.size()>max_tex
 const std::vector<StandardFunction>& standard_functions() {
     static const auto functions=[] {
         std::vector<StandardFunction> entries={
+        {"dns","lookup_host",{"string","int"},"Result<[]string,std.error.Value>",false,false,39},
+        {"dns","lookup_v4",{"string","int"},"Result<[]string,std.error.Value>",false,false,39},
+        {"dns","lookup_v6",{"string","int"},"Result<[]string,std.error.Value>",false,false,39},
+        {"dns","reverse_lookup",{"string","int"},"Result<string,std.error.Value>",false,false,39},
         {"signal","close",{"std.signal.Subscription"},"Result<void,std.error.Value>",false,false,38},
         {"signal","raise",{"string"},"Result<void,std.error.Value>",false,false,38},
         {"signal","subscribe",{"[]string"},"Result<std.signal.Subscription,std.error.Value>",false,false,38},
@@ -84,6 +88,7 @@ const std::vector<StandardFunction>& standard_functions() {
         {"fs","rename",{"string","string"},"Result<bool,string>",false,false,6},
         {"fs","replace",{"string","string"},"Result<bool,string>",false,false,6},
         {"fs","temp_file",{"string","string"},"Result<string,string>",false,false,6},
+        {"fs","temp_dir",{"string","string"},"Result<string,string>",false,false,40},
         {"math","floor",{"float"},"Result<float,string>",false,false,6},
         {"math","ceil",{"float"},"Result<float,string>",false,false,6},
         {"math","trunc",{"float"},"Result<float,string>",false,false,6},
@@ -460,6 +465,7 @@ const std::vector<StandardFunction>& standard_functions() {
         {"stream","close_reader",{"std.stream.Reader"},"Result<void,std.error.Value>",false,false,31},
         {"stream","close_writer",{"std.stream.Writer"},"Result<void,std.error.Value>",false,false,31},
         {"stream","copy",{"std.stream.Writer","std.stream.Reader","int"},"Result<int,std.error.Value>",false,false,31},
+        {"stream","copy_n",{"std.stream.Writer","std.stream.Reader","int","int"},"Result<int,std.error.Value>",false,false,40},
         {"url","parse",{"string"},"Result<map<string,string>,std.error.Value>",false,false,31},
         {"url","encode",{"string"},"string",false,false,31},
         {"url","decode",{"string"},"Result<string,std.error.Value>",false,false,31},
@@ -620,6 +626,7 @@ Value invoke_standard(const StandardFunction& f,const std::vector<Value>& input,
     if(mid==module_code("url"))return invoke_url_standard(f,args,s);
     if(mid==module_code("http"))return invoke_http_standard(f,args,s,context);
     if(mid==module_code("signal"))return invoke_signal_standard(f,args,s,context);
+    if(mid==module_code("dns"))return invoke_dns_standard(f,args,s,context);
     if(mid==module_code("tcp"))return invoke_tcp_standard(f,args,s,context);
     if(mid==module_code("file"))return invoke_file_standard(f,args,s,context);
     if(mid==module_code("error"))return invoke_error_standard(f,args,s);
