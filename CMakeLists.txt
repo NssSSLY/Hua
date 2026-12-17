@@ -215,7 +215,10 @@ if(BUILD_TESTING)
             add_test(NAME cli_preview_fmt COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_fmt_tests.py
                 $<TARGET_FILE:hua> $<TARGET_FILE:hua_cli_preview>)
-            set_tests_properties(cli_preview_fmt PROPERTIES TIMEOUT 120)
+            add_test(NAME cli_preview_check COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_check_tests.py
+                $<TARGET_FILE:hua> $<TARGET_FILE:hua_cli_preview>)
+            set_tests_properties(cli_preview_fmt cli_preview_check PROPERTIES TIMEOUT 120)
         endif()
         if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_test(NAME p2_network COMMAND ${Python3_EXECUTABLE}

@@ -24,6 +24,7 @@ fn usage() string {
 }
 
 # Private routes consumed only by the outer preview launcher.
+const CHECK_FILE int = 121
 const FMT_STDOUT int = 122
 const FMT_CHECK int = 123
 const FMT_WRITE int = 124
@@ -50,7 +51,7 @@ fn format_route(args []string) int {
 
 # Only inspect the verb. The host owns all arguments after it, including "--".
 fn host_command(command string) bool {
-    return command == "check" || command == "ast" || command == "typed-ast" ||
+    return command == "ast" || command == "typed-ast" ||
         command == "run" || command == "interpret" || command == "bytecode" ||
         command == "build" || command == "native" || command == "test" ||
         command == "bench" || command == "pkg" ||
@@ -71,6 +72,11 @@ fn dispatch(args []string) int {
         }
     }
     if len(args) > 0 {
+        if args[0] == "check" {
+            # One literal path. Even "--" is a filename here.
+            if len(args) != 2 { return usage_error() }
+            return CHECK_FILE
+        }
         if args[0] == "fmt" { return format_route(args) }
         if host_command(args[0]) { return HOST_COMMAND }
     }

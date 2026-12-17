@@ -236,6 +236,35 @@ std::filesystem::path formatter_root() {
     return executable.parent_path().parent_path();
 }
 
+// Both launchers pass a single literal operand. Keep native extension rules
+// and validate an archive without invoking its entry point.
+int check_file(const std::string& file, std::ostream& output) {
+    const auto path = std::filesystem::path(std::u8string(file.begin(), file.end()));
+    hua::ModuleLoader loader;
+    try {
+        if (path.extension() == ".huab") {
+            (void)hua::read_huab(path);
+        } else {
+            std::vector<hua::Diagnostic> errors, warnings;
+            if (const auto* tree = loader.load_for_check(path, errors))
+                hua::SemanticAnalyzer{}.analyze_for_check(*tree, errors, loader.externals(), &warnings);
+            for (const auto& warning : warnings)
+                write_diagnostic(warning, loader.source(warning.span().file_id), std::cerr);
+            int status = 0;
+            for (const auto& error : errors) {
+                write_diagnostic(error, loader.source(error.span().file_id), std::cerr);
+                status = std::max(status, hua::diagnostic_exit_code(error.code()));
+            }
+            if (status) return status;
+        }
+        output << "OK\n";
+        return 0;
+    } catch (const hua::Diagnostic& error) {
+        write_diagnostic(error, loader.source(error.span().file_id), std::cerr);
+        return hua::diagnostic_exit_code(error.code());
+    }
+}
+
 int run_formatter(const std::string& program, const std::string& mode,
                   const std::string& file, std::ostream& output);
 
@@ -248,6 +277,13 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
     if(args.size()>=3&&args[1]=="test")return run_tests(args);
     if (args.size() >= 2 && args[1] == "bench") return run_benchmarks(args, output);
 #ifndef HUA_CLI_PREVIEW_ARCHIVE
+    if (args.size() >= 2 && args[1] == "check") {
+        if (args.size() != 3) return usage_error();
+        // The old runtime setup required a valid working directory even for
+        // absolute paths. The preview already checks it when loading its HUAB.
+        (void)std::filesystem::current_path();
+        return check_file(args[2], output);
+    }
     if (args.size() >= 2 && args[1] == "fmt") {
         if (args.size() != 3 && args.size() != 4) return usage_error();
         const auto mode = args.size() == 3 ? "--stdout" : args[2];
@@ -342,7 +378,7 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
     hua::ExecutionOptions execution;
     bool valid_size=execute?hua::execution_options(args,execution):args.size()==3;
     if (build ? !(args.size() == 3 || (args.size() == 5 && args[3] == "-o")) :
-        (!valid_size || (args[1] != "check" && args[1] != "ast" && args[1] != "run" && args[1] != "interpret" && args[1] != "bytecode"))) { return usage_error(); }
+        (!valid_size || (args[1] != "ast" && args[1] != "run" && args[1] != "interpret" && args[1] != "bytecode"))) { return usage_error(); }
     auto metrics=execution.report?std::make_shared<hua::ExecutionMetrics>():nullptr;
     hua::ExecutionReport budget_report{execution,metrics,std::cerr};
     std::unique_ptr<hua::Source> source;
@@ -354,8 +390,7 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
         if(path.extension()==".huab") {
             if(build || args[1]=="ast" || args[1]=="interpret") { return usage_error(); }
             image=std::make_unique<hua::BytecodeImage>(hua::read_huab(path));
-            if(args[1]=="check")output<<"OK\n";
-            else if(args[1]=="bytecode")output<<hua::disassemble(image->bytecode);
+            if(args[1]=="bytecode")output<<hua::disassemble(image->bytecode);
             else {
                 std::unique_ptr<hua::CpuProfiler> profiler = execution.profile_cpu ? std::make_unique<hua::CpuProfiler>() : nullptr;
                 hua::VirtualMachine vm(image->model, output, &context, profiler.get());
@@ -366,20 +401,6 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
             return 0;
         }
         if(build&&args.size()==5&&std::filesystem::path(std::u8string(args[4].begin(),args[4].end())).extension()!=".huab")return usage_error();
-        if (args[1] == "check") {
-            std::vector<hua::Diagnostic> errors, warnings;
-            if (const auto* tree = loader.load_for_check(path, errors))
-                hua::SemanticAnalyzer{}.analyze_for_check(*tree, errors, loader.externals(), &warnings);
-            for (const auto& warning : warnings)
-                write_diagnostic(warning, loader.source(warning.span().file_id), std::cerr);
-            int status = 0;
-            for (const auto& error : errors) {
-                write_diagnostic(error, loader.source(error.span().file_id), std::cerr);
-                status = std::max(status, hua::diagnostic_exit_code(error.code()));
-            }
-            if (!status) output << "OK\n";
-            return status;
-        }
         if (args[1] != "ast") {
             const auto& tree = loader.load(path);
             auto model = hua::SemanticAnalyzer{}.analyze(tree,loader.externals());
@@ -467,6 +488,7 @@ int dispatch(const std::vector<std::string>& args) {
     } catch (const hua::ProgramExit& exit) {
         // Reserved by selfhost/cli_main.hua only, never by the user's program.
         switch (exit.code) {
+        case 121: return check_file(args.back(), std::cout);
         case 122: return run_formatter(args.front(), "--stdout", args.back(), std::cout);
         case 123: return run_formatter(args.front(), "--check", args.back(), std::cout);
         case 124: return run_formatter(args.front(), "--write", args.back(), std::cout);

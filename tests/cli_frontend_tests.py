@@ -36,8 +36,15 @@ if os.name == "nt":
     INVALID_FMT.append(("fmt", "dir\\.hua"))
 else:
     FMT_ROUTES[("fmt", "dir\\.hua")] = 122
+INVALID_CHECK = [
+    ("check",), ("check", "--", "file.hua"), ("check", "input", "--"),
+    ("check", "file.huab", "--help"), ("check", "a", "b"),
+    ("check", "file.hua", "--execution-profile", "compiler"),
+]
+# check takes one literal path, including empty and option-like arguments.
+CHECK_PATHS = ("", "--", "--help", "输入 文件.hua", "无后缀", "档 案.huab", ".huab", "x.HUAB")
 RELEASE = ("--release-sdk-inputs", "--release-sdk-inputs-v2", "--release-sdk-digests-v2")
-HOST = ("check", "ast", "run", "interpret", "bytecode", "build", "test", "bench",
+HOST = ("ast", "run", "interpret", "bytecode", "build", "test", "bench",
         "pkg", "debug", "lsp", "native", "typed-ast", *RELEASE)
 
 
@@ -61,7 +68,7 @@ def baseline(work, hua):
     invalid = b"error[E0004]: invalid command arguments" + newline + usage
     cases = {args: (0, usage, b"") for args in HELP}
     cases.update({args: (0, version, b"") for args in VERSION})
-    cases.update({args: (2, b"", invalid) for args in INVALID + INVALID_FMT})
+    cases.update({args: (2, b"", invalid) for args in INVALID + INVALID_FMT + INVALID_CHECK})
     for args, expected in cases.items():
         expect(work, [hua, *args], expected)
     return cases
@@ -72,9 +79,12 @@ def check_frontend(work, prefix, cases):
         expect(work, [*prefix, *args], expected)
     for args, route in FMT_ROUTES.items():
         expect(work, [*prefix, *args], (route, b"", b""))
+    for path in CHECK_PATHS:
+        expect(work, [*prefix, "check", path], (121, b"", b""))
     for verb in HOST:
         expect(work, [*prefix, verb, "--", "--help", ""], (125, b"", b""))
-    print(f"PASS {prefix} ({len(cases)} cases, {len(FMT_ROUTES)} fmt routes, {len(HOST)} handoffs)")
+    print(f"PASS {prefix} ({len(cases)} cases, {len(FMT_ROUTES)} fmt routes, "
+          f"{len(CHECK_PATHS)} check routes, {len(HOST)} handoffs)")
 
 
 def check_preview(work, hua, preview, cases):
@@ -120,6 +130,7 @@ fn main() {
     assert archive.read_bytes() == original
     source.unlink()
     compare("run", archive, *tail)
+    assert compare("check", archive) == (0, b"OK" + os.linesep.encode(), b"")
     print(f"PASS {preview} (top-level, delegation and source-free build/run)")
 
 
