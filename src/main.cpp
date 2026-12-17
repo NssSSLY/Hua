@@ -443,6 +443,23 @@ int cli(const std::vector<std::string>& args, std::ostream& output = std::cout) 
         return hua::diagnostic_exit_code(error.code());
     }
 }
+
+// Only the outer process entry goes through the preview. Internal calls to cli
+// (formatter, release driver) and the delegated command run exactly once.
+int dispatch(const std::vector<std::string>& args) {
+#ifdef HUA_CLI_PREVIEW_ARCHIVE
+    if (args.empty()) return usage_error();
+    std::vector<std::string> frontend{args[0], "run", HUA_CLI_PREVIEW_ARCHIVE, "--"};
+    frontend.insert(frontend.end(), args.begin() + 1, args.end());
+    try {
+        return cli(frontend);
+    } catch (const hua::ProgramExit& exit) {
+        // Reserved by selfhost/cli_main.hua only, never by the user's program.
+        if (exit.code != 125) throw;
+    }
+#endif
+    return cli(args);
+}
 }
 #ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
@@ -456,9 +473,9 @@ int wmain(int argc, wchar_t** argv) {
         WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, value.data(), size, nullptr, nullptr);
         value.pop_back(); args.push_back(std::move(value));
     }
-    return cli(args);
+    return dispatch(args);
     },std::cerr);
 }
 #else
-int main(int argc, char** argv) { return hua::command_boundary([&]{return cli(std::vector<std::string>(argv, argv + argc));},std::cerr); }
+int main(int argc, char** argv) { return hua::command_boundary([&]{return dispatch(std::vector<std::string>(argv, argv + argc));},std::cerr); }
 #endif

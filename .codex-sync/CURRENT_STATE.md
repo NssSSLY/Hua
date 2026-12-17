@@ -1,5 +1,7 @@
 # 当前快照
 
-2026-12-13 · Windows x64，`master`。D024-A 已建六路径基线，修复显式入口、Result 错误解包和无上下文 `ok()`。76 例中 63 例六路一致。D034 首轮 C2/C3 相同，异常产物拒绝通过。SDK 的 120 项清单及 D047 回归通过。宿主读取 HUAB 1–39，写入版本由引用决定。未做完整发行和跨平台验收。
+2026-12-17 · Linux x86_64，`master`。D024-D 已有独立预览入口，纯 Hua 处理帮助、版本与顶层参数。六路对照及定向 CTest 通过。默认分派仍由宿主执行。三项旧测试的基线失败和 Windows 待验范围见检查点。
 
-[本轮检查点](checkpoints/2026-12-13-z-d024-coverage.md) · [当前差异与验收](../docs/设计决策与未决事项.md#selfhost-coverage) · [下一项](TODO.md)
+[上轮 Windows 记录](checkpoints/2026-12-13-z-d024-coverage.md)中 D024-A 的 76 例有 63 例六路一致，D034 首轮 C2/C3 一致。宿主读取 HUAB 1–39，写入版本由引用决定。
+
+[本轮检查点](checkpoints/2026-12-17-d024-d-cli.md) · [当前差异与验收](../docs/设计决策与未决事项.md#selfhost-coverage) · [下一项](TODO.md)
