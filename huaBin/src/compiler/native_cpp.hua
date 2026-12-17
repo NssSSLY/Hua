@@ -24,6 +24,8 @@ struct Emitter { core lower.Core
     integer_keys map[string]bool
     ids map[int]string
     positions map[int]string
+    direct_locals map[string]bool
+    tasks bool
     closures bool
     current_return string
     fresh_lists map[string]bool
@@ -141,11 +143,14 @@ fn local_function(e Emitter,n lower.Node) Result<string> {
     }
     let parts=function_parameters(e,n)
     let name=variable(e,n)?
+    let direct=has(e.direct_locals,n.text)
     var params="const auto& captured,const auto& "+name
+    if direct { params="" }
     for i in 0..len(parts)-1 {
         let p=node(e.core,n.children[i])
         if strings.ends_with(p.text," mut") { return err(fail(p,"mutable local function parameter")) }
-        params+=","+cpp_type(e,p,parts[i])?+" "+variable(e,p)?
+        if params!="" { params+="," }
+        params+=cpp_type(e,p,parts[i])?+" "+variable(e,p)?
     }
     var inner=e
     inner.current_return=return_hua_type(e,n)
@@ -153,6 +158,7 @@ fn local_function(e Emitter,n lower.Node) Result<string> {
     let ret=return_type(e,n)?
     var tail=""
     if strings.starts_with(ret,"hn::Opt<") { tail="return std::nullopt;\n" }
+    if direct { return ok("const auto "+name+"=[]("+params+")->"+ret+"{\n"+body+tail+"};\n") }
     return ok("const auto "+name+"=Bind<"+callable_type(e,n,parts)?+">::make([]("+params+")->"+ret+"{\n"
         +bindings+body+tail+"}"+captures+");\n")
 }
@@ -172,14 +178,15 @@ fn indirect_call(e Emitter,n lower.Node,callee lower.Node,deferred bool) Result<
         args+="std::move("+name+")"
         captures+=","+name
     }
-    let enter="auto depth=hn::enter<false,false>("+location(e,n)+");"
-    let invoke="target.invoke("+args+");"
+    let enter="auto depth=hn::enter<false,"+str(e.tasks)+">("+location(e,n)+");"
+    var invoke="target.invoke("+args+");"
+    if has(e.direct_locals,callee.text) { invoke="target("+args+");" }
     if deferred {
         return ok("auto deferred"+suffix+"="+code+"["+captures+"]() mutable {"+enter+invoke
-            +"hn::leave<false>(depth);};});\nhn::Deferred guard"+suffix+"(std::move(deferred"+suffix+"));\n")
+            +"hn::leave<"+str(e.tasks)+">(depth);};});\nhn::Deferred guard"+suffix+"(std::move(deferred"+suffix+"));\n")
     }
-    if n.type_name=="void" { return ok(code+enter+invoke+"hn::leave<false>(depth);})") }
-    return ok(code+enter+"auto result="+invoke+"hn::leave<false>(depth);std::move(result);})")
+    if n.type_name=="void" { return ok(code+enter+invoke+"hn::leave<"+str(e.tasks)+">(depth);})") }
+    return ok(code+enter+"auto result="+invoke+"hn::leave<"+str(e.tasks)+">(depth);std::move(result);})")
 }
 
 fn exact_number(t string) bool {
@@ -682,6 +689,72 @@ fn callback_arity(name string) int {
     if name=="$std$alg$fold" || name=="$std$alg$sorted_by" || name=="$std$alg$zip_with" || name=="$std$list$sort_by" { return 2 }
     return 1
 }
+# Setup executes in the caller. Only the final operation belongs to the guard.
+fn finish_call(e Emitter,n lower.Node,deferred bool,setup string,body string) Result<string> {
+    if !deferred { return ok(setup+body+";})") }
+    let id=cpp_id(e,n.id)
+    return ok("auto deferred"+id+"="+setup+"[=]() mutable {"+body+";};});\nhn::Deferred guard"+id+"(std::move(deferred"+id+"));\n")
+}
+# Match VM index validation, snapshot boundaries, chunk order and join.
+# The shared Core emits the final writes only after this call succeeds.
+fn parallel_call(e Emitter,n lower.Node) Result<string> {
+    let site=location(e,n)
+    let kernel=expression(e,node(e.core,n.children[1]))?
+    let lo=expression(e,node(e.core,n.children[2]))?
+    let hi=expression(e,node(e.core,n.children[3]))?
+    let stride=expression(e,node(e.core,n.children[4]))?
+    let dest=expression(e,node(e.core,n.children[5]))?
+    let inclusive=node(e.core,n.children[6]).text
+    let item=cpp_type(e,n,element_type(n.type_name))?
+    let result=quote(n.type_name)
+    let fn_node=node(e.core,n.children[1])
+    let parts=callable_parts(e,fn_node,fn_node.type_name)?
+    var convert="x"
+    if parts[len(parts)-1]!=element_type(n.type_name) {
+        convert="hn::numeric_coerce<Item>(x,"+site+","+node(e.core,n.children[7]).text+")"
+    }
+    var code=""
+    code+=("({\n"
+        +"using Item="+item+";\n"
+        +"const hn::I lo="+lo+", hi="+hi+", stride="+stride+";\n"
+        +"const auto length=hn::sequence_view("+dest+").length;\n"
+        +"const bool inclusive="+inclusive+";\n"
+        +"if(!stride)hn::fail("+site+",\"parallel range step cannot be zero\",\"E4005\");\n")
+    code+=("std::vector<hn::I> indices;\n"
+        +"for(hn::I i=lo;stride>0?(inclusive?i<=hi:i<hi):(inclusive?i>=hi:i>hi);){\n"
+        +"    if(i<0||i>=length)hn::fail("+site+",\"parallel output index out of bounds\",\"E4006\");\n"
+        +"    if(indices.size()>=1000000)hn::fail("+site+",\"parallel iteration limit exceeded\",\"E4099\");\n"
+        +"    if((indices.size()&1023)==0)hn::task_poll(hn::current_state(),"+site+");\n"
+        +"    indices.push_back(i);\n")
+    code+=("    if((inclusive&&i==hi)||(stride>0&&i>std::numeric_limits<hn::I>::max()-stride)||(stride<0&&i<std::numeric_limits<hn::I>::min()-stride))break;\n"
+        +"    i+=stride;\n"
+        +"}\n"
+        +"const size_t batches=std::min<size_t>(8,indices.size());\n"
+        +"std::vector<hn::TaskHandle> jobs;\n"
+        +"for(size_t k=0;k<batches;++k){\n")
+    code+=("    auto kernel=closure_input("+kernel+","+site+");\n"
+        +"    std::vector<hn::I> part(indices.begin()+k*indices.size()/batches,indices.begin()+(k+1)*indices.size()/batches);\n"
+        +"    jobs.push_back(hn::start_task([f=std::move(kernel),batch=std::move(part)]() mutable -> hua::Value {\n"
+        +"        std::vector<Item> values;\n"
+        +"        values.reserve(batch.size());\n"
+        +"        for(auto i:batch){\n")
+    code+=("            auto depth=hn::enter<false,true>("+site+");\n"
+        +"            auto x=f.invoke(i);\n"
+        +"            hn::leave<true>(depth);\n"
+        +"            values.push_back("+convert+");\n"
+        +"        }\n"
+        +"        return hn::to_value(hn::Slice<Item>::of(std::move(values)));\n")
+    code+=("    },"+result+","+site+"));\n"
+        +"}\n"
+        +"std::vector<Item> merged;\n"
+        +"merged.reserve(indices.size());\n"
+        +"for(const auto& job:jobs){\n"
+        +"    auto part=hn::from_value<hn::Slice<Item>>(hn::await_task(job,"+site+"));\n")
+    code+=("    for(hn::I i=0;i<part.length;++i)merged.push_back(hn::at(part,i,"+site+"));\n"
+        +"}\n"
+        +"hn::Slice<Item>::of(std::move(merged));})\n")
+    return ok(code)
+}
 fn emit_call(e Emitter, n lower.Node, deferred bool) Result<string> {
     let callee=node(e.core,n.children[0])
     var code="({\n"
@@ -768,6 +841,14 @@ fn emit_call(e Emitter, n lower.Node, deferred bool) Result<string> {
             }
         }
     }
+    if deferred && alg.contains(["task_start","$task_move","task_group_begin"],builtin) {
+        return err(fail(n,"cannot defer a task launch"))
+    }
+    if builtin=="parallel_map" { return parallel_call(e,n) }
+    if builtin=="simd_check" {
+        # The verifier proves the array element type; evaluate the binding once.
+        return ok("(void)("+expression(e,node(e.core,n.children[1]))?+")")
+    }
     if builtin=="task_group_begin" { return ok("hn::task_group_begin()") }
     if builtin=="task_group_end" {
         let h=expression(e,node(e.core,n.children[1]))?
@@ -778,6 +859,7 @@ fn emit_call(e Emitter, n lower.Node, deferred bool) Result<string> {
     }
     if builtin=="task_await" {
         let h=expression(e,node(e.core,n.children[1]))?
+        if deferred { return finish_call(e,n,true,code+"auto arg1="+h+";","(void)hn::await_task(arg1,"+site+")") }
         if n.type_name=="void" { return ok("({(void)hn::await_task("+h+","+site+");})") }
         return ok("hn::from_value<"+cpp_type(e,n,n.type_name)?+">(hn::await_task("+h+","+site+"))")
     }
@@ -813,9 +895,9 @@ fn emit_call(e Emitter, n lower.Node, deferred bool) Result<string> {
         let fn_call="task_fn.invoke("+strings.join(list.snapshot(call_args),",")+")"
         var body_ret=""
         if inner_t=="void" {
-            body_ret="auto depth=hn::enter<false,false>("+site+");"+fn_call+";hn::leave<false>(depth);return hua::Value{};"
+            body_ret="auto depth=hn::enter<false,"+str(e.tasks)+">("+site+");"+fn_call+";hn::leave<"+str(e.tasks)+">(depth);return hua::Value{};"
         } else {
-            body_ret="auto depth=hn::enter<false,false>("+site+");auto r="+fn_call+";hn::leave<false>(depth);return hn::to_value(r);"
+            body_ret="auto depth=hn::enter<false,"+str(e.tasks)+">("+site+");auto r="+fn_call+";hn::leave<"+str(e.tasks)+">(depth);return hn::to_value(r);"
         }
         var launch="hn::start_task("
         var formal=""
@@ -833,7 +915,7 @@ fn emit_call(e Emitter, n lower.Node, deferred bool) Result<string> {
             list.append(args,"hn::to_value("+aname+")")?
         }
         let invoke="hn::task_wait("+quote(builtin)+",{"+strings.join(list.snapshot(args),",")+"},"+site+")"
-        if n.type_name=="void" { return ok(code+"(void)"+invoke+";})") }
+        if deferred || n.type_name=="void" { return finish_call(e,n,deferred,code,"(void)"+invoke) }
         return ok(code+"hn::from_value<"+cpp_type(e,n,n.type_name)?+">("+invoke+");})")
     }
     let cb_helper=callback_helper(builtin)
@@ -850,12 +932,12 @@ fn emit_call(e Emitter, n lower.Node, deferred bool) Result<string> {
         let arity=callback_arity(builtin)
         var lam=""
         if arity==2 {
-            lam="[&](auto&& p0,auto&& p1){auto depth=hn::enter<false,false>("+site+");auto r=callback.invoke(p0,p1);hn::leave<false>(depth);return r;}"
+            lam="[&](auto&& p0,auto&& p1){auto depth=hn::enter<false,"+str(e.tasks)+">("+site+");auto r=callback.invoke(p0,p1);hn::leave<"+str(e.tasks)+">(depth);return r;}"
         } else {
-            lam="[&](auto&& p0){auto depth=hn::enter<false,false>("+site+");auto r=callback.invoke(p0);hn::leave<false>(depth);return r;}"
+            lam="[&](auto&& p0){auto depth=hn::enter<false,"+str(e.tasks)+">("+site+");auto r=callback.invoke(p0);hn::leave<"+str(e.tasks)+">(depth);return r;}"
         }
         list.append(args,lam)?
-        return ok(code+cb_helper+"("+strings.join(list.snapshot(args),",")+","+site+");})")
+        return finish_call(e,n,deferred,code,cb_helper+"("+strings.join(list.snapshot(args),",")+","+site+")")
     }
     if !direct && !deferred && builtin=="float" && len(n.children)==2 {
         let arg=node(e.core,n.children[1])
@@ -885,10 +967,6 @@ fn emit_call(e Emitter, n lower.Node, deferred bool) Result<string> {
     }
     let bridge=bridged(builtin)
     let ext_call=direct && function.role=="external"
-    if deferred && (!direct || ext_call) { return err(fail(n,"unsupported native deferred intrinsic")) }
-    if deferred {
-        code="auto deferred"+cpp_id(e,n.id)+"=({\n"
-    }
     for i in 1..len(n.children) {
         let arg=node(e.core,n.children[i])
         let name="arg"+str(i)
@@ -948,47 +1026,47 @@ fn emit_call(e Emitter, n lower.Node, deferred bool) Result<string> {
         let linked=strings.split(function.text," ")[0]
         let invoke=("hn::call_external("+quote(linked)+","+location(e,n)+",{"+strings.join(arguments,",")
             +"},{"+strings.join(list.snapshot(flags),",")+"})")
-        if n.type_name=="void" { return ok(code+invoke+";})") }
+        if deferred || n.type_name=="void" { return finish_call(e,n,deferred,code,invoke) }
         return ok(code+"hn::from_value<"+cpp_type(e,n,n.type_name)?+">("+invoke+");})")
     }
-    if deferred {
-        return ok(code+"["+strings.join(arguments,",")+"]() mutable {auto depth=hn::enter<false,false>("
-            +location(e,n)+");"+function_name(e,function.id)+"("+strings.join(arguments,",")+");"
-            +"hn::leave<false>(depth);};});\nhn::Deferred guard"+cpp_id(e,n.id)+"(std::move(deferred"+cpp_id(e,n.id)+"));\n")
+    if deferred && direct {
+        return finish_call(e,n,true,code,"auto depth=hn::enter<false,"+str(e.tasks)+">("+site+");"
+            +function_name(e,function.id)+"("+strings.join(arguments,",")+");hn::leave<"+str(e.tasks)+">(depth)")
     }
     if direct {
-        code+="auto depth=hn::enter<false,false>("+location(e,n)+");\n"
+        code+="auto depth=hn::enter<false,"+str(e.tasks)+">("+location(e,n)+");\n"
         let invoke=function_name(e,function.id)+"("+strings.join(arguments,",")+");\n"
-        if n.type_name=="void" { return ok(code+invoke+"hn::leave<false>(depth);})") }
-        return ok(code+"auto result="+invoke+"hn::leave<false>(depth);\nstd::move(result);})")
+        if n.type_name=="void" { return ok(code+invoke+"hn::leave<"+str(e.tasks)+">(depth);})") }
+        return ok(code+"auto result="+invoke+"hn::leave<"+str(e.tasks)+">(depth);\nstd::move(result);})")
     }
     if bridge {
         let mut_arg=bridge_mut_arg(builtin)
         if mut_arg>0 {
-            code+="std::vector<hua::Value> bargs={"+strings.join(arguments,",")+"};\n"
+            let prepare="std::vector<hua::Value> bargs={"+strings.join(arguments,",")+"};\n"
             let invoke=("hn::call_builtin("+quote(builtin)+","+location(e,n)+",bargs,{"+strings.join(list.snapshot(flags),",")+"},"+quote(bridge_name(n.type_name))+")")
-            if n.type_name=="void" {
-                return ok(code+invoke+";\nhn::sync_from_value(arg"+str(mut_arg)+",bargs["+str(mut_arg-1)+"]);})")
+            let sync="hn::sync_from_value(arg"+str(mut_arg)+",bargs["+str(mut_arg-1)+"])"
+            if deferred || n.type_name=="void" {
+                return finish_call(e,n,deferred,code,prepare+invoke+";\n"+sync)
             }
-            return ok(code+"auto bres="+invoke+";\nhn::sync_from_value(arg"+str(mut_arg)+",bargs["+str(mut_arg-1)+"]);\nhn::from_value<"+cpp_type(e,n,n.type_name)?+">(bres);})")
+            return ok(code+prepare+"auto bres="+invoke+";\n"+sync+";\nhn::from_value<"+cpp_type(e,n,n.type_name)?+">(bres);})")
         }
         let invoke=("hn::call_builtin("+quote(builtin)+","+location(e,n)+",{"+strings.join(arguments,",")
             +"},{"+strings.join(list.snapshot(flags),",")+"},"+quote(bridge_name(n.type_name))+")")
-        if n.type_name=="void" { return ok(code+invoke+";})") }
+        if deferred || n.type_name=="void" { return finish_call(e,n,deferred,code,invoke) }
         return ok(code+"hn::from_value<"+cpp_type(e,n,n.type_name)?+">("+invoke+");})")
     }
     if builtin=="is_none" || builtin=="is_some" || builtin=="unwrap" || builtin=="unwrap_or" {
         let item=node(e.core,n.children[1])
         if !optional_name(e,item) && !strings.ends_with(item.type_name,"?") && len(rules.arguments(item.type_name,"Result"))==0 {
-            if builtin=="is_none" { return ok(code+str(item.type_name=="nil")+";})") }
-            if builtin=="is_some" { return ok(code+str(item.type_name!="nil")+";})") }
-            if item.type_name!="nil" { return ok(code+"arg1;})") }
-            if builtin=="unwrap_or" { return ok(code+"arg2;})") }
+            if builtin=="is_none" { return finish_call(e,n,deferred,code,str(item.type_name=="nil")) }
+            if builtin=="is_some" { return finish_call(e,n,deferred,code,str(item.type_name!="nil")) }
+            if item.type_name!="nil" { return finish_call(e,n,deferred,code,"arg1") }
+            if builtin=="unwrap_or" { return finish_call(e,n,deferred,code,"arg2") }
         }
     }
     let invoke=typed_builtin(e,n,builtin,arguments)
     if invoke=="" { return err(fail(callee,"unsupported native intrinsic "+builtin)) }
-    return ok(code+invoke+";})")
+    return finish_call(e,n,deferred,code,invoke)
 }
 # A literal prefix of at most 63 bytes plus any formatted int fits in the stack buffer.
 fn integer_key_shape(core lower.Core, n lower.Node) bool {
@@ -1017,6 +1095,13 @@ fn index(e Emitter, n lower.Node) Result<string> {
         return err(fail(n,"unsupported native index of "+base.type_name))
     }
     let key=node(e.core,n.children[1])
+    # The key cannot change a local owner. Return a value, never a borrowed element.
+    if base.kind=="Name" && !has(e.globals,base.text) && key.kind=="Integer" &&
+            (base.type_name=="[]int" || base.type_name=="map<int,int>") {
+        let value="hn::at("+read_variable(e,base)?+","+expression(e,key)?+","+location(e,n)+")"
+        if base.type_name=="[]int" { return ok("hn::I("+value+")") }
+        return ok(value)
+    }
     if strings.starts_with(base.type_name,"map<string,") {
         if key.kind=="Name" && has(e.integer_keys,key.text) {
             return ok("({auto base="+expression(e,base)?+";hn::at_text(base,"+variable(e,key)?+");})")
@@ -1071,12 +1156,15 @@ fn map_literal(e Emitter, n lower.Node) Result<string> {
     }
     return ok(code+"map;})")
 }
-fn contextual_expression(e Emitter, n lower.Node, expected string) Result<string> {
+fn contextual_expression(e Emitter,n lower.Node,expected string) Result<string> {
+    return contextual_at(e,n,expected,n)
+}
+fn contextual_at(e Emitter,n lower.Node,expected string,site lower.Node) Result<string> {
     var code=""
     if n.kind=="Array" { code=array_literal(e,n,expected)? }
     else { code=expression(e,n)? }
     if exact_number(expected) && rules.category(n.type_name)!="" && expected!=n.type_name {
-        return ok("hn::numeric_coerce<"+cpp_type(e,n,expected)?+">("+code+","+location(e,n)+",true)")
+        return ok("hn::numeric_coerce<"+cpp_type(e,n,expected)?+">("+code+","+location(e,site)+",true)")
     }
     let exp=record_name(expected)
     let act=record_name(n.type_name)
@@ -1261,6 +1349,49 @@ fn receiver(e Emitter, n lower.Node) Result<Receiver> {
     }
     return ok(Receiver{code:"",value:expression(e,n)?})
 }
+# Pin the original owner and evaluate each key once, before the RHS.
+fn prepare_place(e Emitter,target lower.Node,slot string) Result<string> {
+    var code=""
+    if target.kind=="Name" {
+        code+="auto& "+slot+"="+read_variable(e,target)?+";\n"
+    } else if target.kind=="Member" {
+        let base=node(e.core,target.children[0])
+        let name=record_name(base.type_name)
+        let field=field_id(e,target,name)?
+        let body=record_body(e,unwrap(e.records[name]))
+        let owner=receiver(e,base)?
+        code+=owner.code+"auto "+slot+"=field_location("+owner.value+",&"+body+"::"+field_name(e,field)+");\n"
+    } else if target.kind=="Index" {
+        let base=node(e.core,target.children[0])
+        let key=node(e.core,target.children[1])
+        var suffix=""
+        if slot!="slot" { suffix=cpp_id(e,target.id) }
+        let owner="base"+suffix
+        let index_name="key"+suffix
+        if fixed_type(base.type_name) {
+            let source=receiver(e,base)?
+            code+=source.code+"auto "+owner+"=hn::sequence_view("+source.value+");"
+        } else { code+="auto "+owner+"="+expression(e,base)?+";" }
+        code+="auto "+index_name+"="+expression(e,key)?+";\n"
+        let prefix="auto "+slot+"=hn::"
+        if map_type(base.type_name) {
+            code+=prefix+"locate_map(std::move("+owner+"),std::move("+index_name+"),"+location(e,target)+");\n"
+        } else if slice_type(base.type_name) || fixed_type(base.type_name) {
+            code+=prefix+"locate_sequence(std::move("+owner+"),"+index_name+","+location(e,target)+");\n"
+        } else { return err(fail(target,"unsupported native indexed assignment "+base.type_name)) }
+    } else { return err(fail(target,"unsupported native assignment target "+target.kind)) }
+    return ok(code)
+}
+# A plain local scalar read cannot rebind the receiver during evaluation.
+# All calls, indexed owners, compound updates and multi-writes keep the pin.
+fn stable_field(e Emitter,n lower.Node,target lower.Node) bool {
+    if target.kind!="Member" || n.kind!="Assignment" || n.text!="=" || rules.category(target.type_name)=="" { return false }
+    let base=node(e.core,target.children[0])
+    if base.kind!="Name" || has(e.globals,base.text) || !has(e.values,base.text) { return false }
+    let rhs=node(e.core,n.children[1])
+    if rhs.kind=="Integer" || rhs.kind=="Float" || rhs.kind=="Name" { return true }
+    return rhs.kind=="Member" && node(e.core,rhs.children[0]).kind=="Name"
+}
 fn assignment(e Emitter, n lower.Node) Result<string> {
     let target=node(e.core,n.children[0])
     var code="({"
@@ -1268,34 +1399,16 @@ fn assignment(e Emitter, n lower.Node) Result<string> {
     if n.kind!="Update" { value=contextual_expression(e,node(e.core,n.children[1]),n.type_name)? }
     var read="slot"
     var indirect=false
-    if target.kind=="Name" {
-        code+="auto& slot="+read_variable(e,target)?+";\n"
-    } else if target.kind=="Member" {
-        let base=node(e.core,target.children[0])
-        let name=record_name(base.type_name)
-        let field=field_id(e,target,name)?
-        let body=record_body(e,unwrap(e.records[name]))
-        let owner=receiver(e,base)?
-        code+=owner.code+"auto slot=field_location("+owner.value+",&"+body+"::"+field_name(e,field)+");\n"
+    let stable=stable_field(e,n,target)
+    if stable { code+="auto& slot="+receiver(e,target)?.value+";\n" }
+    else { code+=prepare_place(e,target,"slot")? }
+    if !stable && target.kind!="Name" {
+        indirect=true
         read="slot.read()"
-        indirect=true
-    } else if target.kind=="Index" {
-        let base=node(e.core,target.children[0])
-        let key=node(e.core,target.children[1])
-        if fixed_type(base.type_name) {
-            let source=receiver(e,base)?
-            code+=source.code+"auto base=hn::sequence_view("+source.value+");"
-        } else { code+="auto base="+expression(e,base)?+";" }
-        code+="auto key="+expression(e,key)?+";\n"
-        if map_type(base.type_name) {
-            code+="auto slot=hn::locate_map(std::move(base),std::move(key),"+location(e,target)+");\n"
+        if target.kind=="Index" && map_type(node(e.core,target.children[0]).type_name) {
             read="slot.read("+location(e,n)+")"
-        } else if slice_type(base.type_name) || fixed_type(base.type_name) {
-            code+="auto slot=hn::locate_sequence(std::move(base),key,"+location(e,target)+");\n"
-            read="slot.read()"
-        } else { return err(fail(target,"unsupported native indexed assignment "+base.type_name)) }
-        indirect=true
-    } else { return err(fail(target,"unsupported native assignment target "+target.kind)) }
+        }
+    }
     let t=cpp_type(e,n,n.type_name)?
     if n.kind=="Update" && exact_number(n.type_name) { value=t+"{1}" }
     code+=t+" rhs="+value+";\n"
@@ -1312,7 +1425,8 @@ fn loop_binding(e Emitter, n lower.Node, value string) string {
 fn iteration(e Emitter, n lower.Node) Result<string> {
     let count=len(n.children)-2
     let sequence=node(e.core,n.children[count])
-    let body=statement(e,node(e.core,n.children[count+1]))?
+    var body=statement(e,node(e.core,n.children[count+1]))?
+    if e.tasks { body="hn::task_poll(hn::current_state(),"+location(e,n)+");"+body }
     let first=node(e.core,n.children[0])
     let last=node(e.core,n.children[count-1])
     if sequence.kind=="Range" {
@@ -1363,9 +1477,36 @@ fn pack(e Emitter, children []int) Result<string> {
     }
     return ok(code+"std::make_tuple("+strings.join(list.snapshot(names),",")+");})")
 }
+# A pack of scalar computations cannot replace an owner or call user code.
+# All other expressions keep the general places alive across the RHS.
+fn stable_int(e Emitter,n lower.Node) bool {
+    if n.type_name!="int" { return false }
+    if n.kind=="Integer" || n.kind=="Name" { return true }
+    if n.kind=="Index" {
+        let owner=node(e.core,n.children[0])
+        return owner.kind=="Name" && owner.type_name=="[]int" && stable_int(e,node(e.core,n.children[1]))
+    }
+    if n.kind!="Binary" && n.kind!="Unary" { return false }
+    for id in n.children { if !stable_int(e,node(e.core,id)) { return false } }
+    return true
+}
+fn stable_places(e Emitter,bindings lower.Node,rhs lower.Node) bool {
+    if rhs.kind!="Pack" { return false }
+    for id in bindings.children {
+        let t=node(e.core,id)
+        if t.kind!="Index" { return false }
+        let base=node(e.core,t.children[0])
+        if base.kind!="Name" || has(e.globals,base.text) ||
+            (base.type_name!="[]int" && base.type_name!="map<int,int>") ||
+            !stable_int(e,node(e.core,t.children[1])) { return false }
+    }
+    for id in rhs.children { if !stable_int(e,node(e.core,id)) { return false } }
+    return true
+}
 fn multiple(e Emitter, n lower.Node) Result<string> {
     let bindings=node(e.core,n.children[0])
     let pack_name="pack"+cpp_id(e,n.id)
+    let stable=n.kind=="MultiAssignment" && stable_places(e,bindings,node(e.core,n.children[1]))
     var setup=""
     var writes=""
     for i in 0..len(bindings.children) {
@@ -1373,10 +1514,26 @@ fn multiple(e Emitter, n lower.Node) Result<string> {
         if binding.text=="_" { continue }
         let item="std::get<"+str(i)+">("+pack_name+")"
         if n.kind=="MultiAssignment" {
-            if binding.kind!="Name" { return err(fail(binding,"unsupported native multiple assignment target")) }
             let slot="target"+cpp_id(e,binding.id)
-            setup+="auto& "+slot+"="+read_variable(e,binding)?+";\n"
-            writes+=slot+"="+item+";\n"
+            if stable {
+                let base=node(e.core,binding.children[0])
+                let owner=read_variable(e,base)?
+                let key=expression(e,node(e.core,binding.children[1]))?
+                let site=location(e,binding)
+                setup+="hn::I "+slot+"="+key+";\n"
+                if map_type(base.type_name) {
+                    setup+="hn::require_writable("+owner+","+site+",\"cannot mutate immutable binding or read-only view\");\n"
+                    writes+="hn::put("+owner+","+slot+","+item+","+location(e,n)+");\n"
+                } else {
+                    setup+="(void)hn::at("+owner+","+slot+","+site+");\n"
+                    setup+="hn::require_writable("+owner+","+site+",\"cannot mutate immutable binding or read-only view\");\n"
+                    writes+="hn::slot("+owner+","+slot+","+site+")="+item+";\n"
+                }
+                continue
+            }
+            setup+=prepare_place(e,binding,slot)?
+            if binding.kind=="Name" { writes+=slot+"="+item+";\n" }
+            else { writes+=slot+".write("+item+","+location(e,n)+");\n" }
         } else {
             let name=variable(e,binding)?
             if n.text=="var" { writes+="auto "+name+"="+item+";\n" }
@@ -1534,7 +1691,7 @@ fn statement(e Emitter, n lower.Node) Result<string> {
         if k=="Let" && has(e.integer_keys,n.text) {
             return ok("const auto "+variable(e,n)?+"="+integer_key(e,initializer)?+";\n")
         }
-        var value=contextual_expression(e,initializer,n.type_name)?
+        var value=contextual_at(e,initializer,n.type_name,n)?
         if k=="Let" { value="capture_value("+value+")" }
         if n.text=="_" { return ok("(void)("+value+");\n") }
         let name=variable(e,n)?
@@ -1550,6 +1707,9 @@ fn statement(e Emitter, n lower.Node) Result<string> {
     if k=="If" || k=="While" {
         let condition=expression(e,node(e.core,n.children[0]))?
         var result="if"
+        if k=="While" && e.tasks {
+            return ok("while("+condition+"){hn::task_poll(hn::current_state(),"+location(e,n)+");"+statement(e,node(e.core,n.children[1]))?+"}"+ "\n")
+        }
         if k=="While" { result="while" }
         result+="("+condition+")"+statement(e,node(e.core,n.children[1]))?
         if len(n.children)==3 { result+="else "+statement(e,node(e.core,n.children[2]))? }
@@ -1576,17 +1736,40 @@ fn statement(e Emitter, n lower.Node) Result<string> {
 fn block_contents(e Emitter, n lower.Node) Result<string> {
     let empty []string=[]
     var lines=list.from_slice(empty)
-    for id in n.children { list.append(lines,statement(e,node(e.core,id))?)? }
+    for id in n.children {
+        let current=node(e.core,id)
+        # At the lexical end a direct void call has no intervening work.
+        # Preserve normal argument capture and call-depth checks.
+        if current.kind=="Defer" && id==n.children[len(n.children)-1] {
+            let invoke=node(e.core,current.children[0])
+            let callee=node(e.core,invoke.children[0])
+            if callee.kind=="Name" && has(e.functions,callee.text) && invoke.type_name=="void" &&
+                    node(e.core,unwrap(e.functions[callee.text])).role!="external" {
+                list.append(lines,emit_call(e,invoke,false)?+";\n")?
+                continue
+            }
+        }
+        list.append(lines,statement(e,current)?)?
+    }
     return ok(strings.join(list.snapshot(lines),""))
 }
 
 fn unit_id(module string) string {
     return "u"+str(bytes.crc32(bytes.from_text(module)))
 }
+fn pin_target(e mut Emitter,id int) {
+    var cur=node(e.core,id)
+    if cur.kind!="Member" { return }
+    while cur.kind=="Member" || cur.kind=="Index" {
+        let base=node(e.core,cur.children[0])
+        if cur.kind=="Member" { e.pinned[record_name(base.type_name)]=true }
+        cur=base
+    }
+}
 fn prepare(core lower.Core) Result<Program> {
     var e=Emitter{core:core,values:map[string]string{},functions:map[string]int{},
         records:map[string]int{},interfaces:map[string]int{},type_tags:map[string]int{},fields:map[string]int{},tags:map[string]int{},files:map[string]string{},
-        globals:map[string]bool{},pinned:map[string]bool{},value_types:map[string]string{},integer_keys:map[string]bool{},ids:map[int]string{},positions:map[int]string{},closures:false,current_return:"",
+        globals:map[string]bool{},pinned:map[string]bool{},value_types:map[string]string{},integer_keys:map[string]bool{},ids:map[int]string{},positions:map[int]string{},direct_locals:map[string]bool{},tasks:uses_tasks(core),closures:false,current_return:"",
         fresh_lists:map[string]bool{},proven_list:""}
     let empty []int=[]
     let no_units []Unit=[]
@@ -1711,14 +1894,9 @@ fn prepare(core lower.Core) Result<Program> {
             e.pinned[record_name(ptype)]=true
         }
         if n.kind=="Assignment" || n.kind=="Update" {
-            var cur=node(core,n.children[0])
-            if cur.kind=="Member" {
-                while cur.kind=="Member" || cur.kind=="Index" {
-                    let base=node(core,cur.children[0])
-                    if cur.kind=="Member" { e.pinned[record_name(base.type_name)]=true }
-                    cur=base
-                }
-            }
+            pin_target(e,n.children[0])
+        } else if n.kind=="MultiAssignment" {
+            for id in node(core,n.children[0]).children { pin_target(e,id) }
         }
         if n.kind=="Var" && n.type_name=="List<int>" && !has(e.globals,n.text) {
             let value=node(core,n.children[len(n.children)-1])
@@ -1746,6 +1924,7 @@ fn prepare(core lower.Core) Result<Program> {
             }
         }
     }
+    if e.closures { e.direct_locals=lower.direct_candidates(core) }
     var layouts=map[int]RecordCode{}
     for id in list.snapshot(records) { layouts[id]=layout(e,id)? }
     # The shared unbox path also reconstructs cstruct_unpack successes.
@@ -2027,6 +2206,12 @@ fn return_hua_type(e Emitter, n lower.Node) string {
         let part=node(e.core,id)
         if part.kind!="ReturnTypes" { continue }
         if len(part.children)==1 { return type_text(e.core,node(e.core,part.children[0])) }
+        var result="multi<"
+        for i in 0..len(part.children) {
+            if i>0 { result+="," }
+            result+=type_text(e.core,node(e.core,part.children[i]))
+        }
+        return result+">"
     }
     return ""
 }
@@ -2173,7 +2358,7 @@ fn implementation(p Program, unit Unit, scalar bool) Result<string> {
 
 fn uses_tasks(core lower.Core) bool {
     for n in list.snapshot(core.nodes) {
-        if n.role=="async-body" || n.text=="$core$task_start" || n.text=="$core$$task_move" || n.text=="$core$task_group_begin" || strings.starts_with(n.text,"$core$$std$task$") {
+        if n.role=="async-body" || n.text=="$core$task_start" || n.text=="$core$$task_move" || n.text=="$core$task_group_begin" || n.text=="$core$parallel_map" || strings.starts_with(n.text,"$core$$std$task$") {
             return true
         }
     }

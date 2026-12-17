@@ -1,0 +1,181 @@
+[compress]
+gzip_compress 将字节数据压缩为 GZIP 格式。
+gzip_decompress 解压 GZIP 数据，第二个参数限制解压后的字节数。
+gzip_reader 包装输入流，读取时逐步解压并检查输出上限。
+gzip_writer 包装输出流，写入时压缩。完成后关闭写端以写出尾部。
+[http]
+get 按 URL、请求头、超时毫秒数发出 GET。4xx 和 5xx 也会返回响应，请检查 status。
+post 依次传入 URL、请求头、正文和超时毫秒数，发出 POST 请求。
+request 传入方法、URL、请求头、正文和选项发送请求。传输失败返回错误。
+status 读取 HTTP 响应的数字状态码。
+header 按名称读取单个响应头，缺失时返回 nil。
+headers 取得响应头映射。
+body 取得响应正文的原始字节。
+text 将正文按文本读取，处理解码失败的 Result。
+open_stream 传入方法、URL、请求头、正文和选项。按流消费响应，结束后调用 stream_close。
+stream_status 取得流式响应的状态码。
+stream_header 按名称读取流式响应头，缺失返回 nil。
+stream_headers 取得流式响应的所有头字段。
+stream_body 取得正文读取器，配合 std.stream 分段消费数据。
+stream_close 关闭流式响应，检查关闭结果。
+read_request 从读取器解析 HTTP 请求，依次限制头部字节数、正文字节数和等待毫秒数。
+request_method 读取服务端收到的请求方法。
+request_target 读取原始请求目标，包含路径及查询部分。
+request_header 按名称查找请求头，缺失返回 nil。
+request_body 读取服务端接收的请求正文。
+respond 按状态码、头字段和正文发送响应，随后关闭写端。
+respond_keep_alive 写出响应并保留写端，可用于处理后续请求。
+[process]
+start 以参数数组、工作目录和环境变量启动子进程，返回进程句柄。
+stdin 取得子进程的标准输入写端。
+stdout 取得子进程的标准输出读端。
+stderr 取得子进程的标准错误读端。
+wait 在给定毫秒期限内等待进程退出，返回退出码。
+kill 请求终止子进程，检查操作结果。
+[regex]
+compile 编译正则表达式，可复用返回的 Pattern。
+is_match 判断文本是否包含匹配。
+find 查找首个匹配的文本，找不到返回 nil。
+find_all 按顺序收集匹配文本，最后一个参数限制数量。
+replace_all 对所有匹配做字面替换，不展开捕获组。
+split 按正则匹配位置分割文本，最后一个参数控制数量。
+compile_with 按标志编译表达式，支持 i、m、s。
+escape 将普通文本转义为正则字面模式。
+group_names 读取已编译模式的捕获组名称。
+captures 返回首次匹配及捕获信息，找不到返回 nil。
+captures_all 按数量限制收集匹配对象。
+match_group 按编号读取捕获组。未参与匹配时返回 nil。
+match_name 按名称读取捕获组。缺失返回 nil，空匹配返回空字符串。
+match_span 返回起止字节偏移和是否参与匹配，区间左闭右开。
+match_len 取得匹配对象的分组数量。
+replace 只替换第一处匹配，替换文本按字面处理。
+replace_expand 替换首处并展开模板中的捕获引用，如 $1。
+replace_all_expand 替换全部匹配并展开模板，$$ 表示字面美元符号。
+[signal]
+close 关闭信号订阅，释放接收资源。
+raise 按名称发出信号。请先确认运行平台支持并已配置接收端。
+subscribe 为名称列表创建信号订阅，用完后关闭。
+supported 列出当前平台可用的信号名称。
+try_recv 非阻塞读取。当前没有信号时成功值为 nil。
+wait 在给定毫秒期限内等待信号，检查错误和可选的信号名。
+[stream]
+from_bytes 从不可变字节创建读取器。
+from_file 从打开的文件借用读端，关闭视图后再移交文件。
+to_buffer 取得写入指定缓冲区的输出流。
+to_file 从文件借用写端，关闭视图后再移交文件。
+limit 包装现有读端，限制可读取的字节数。
+read 按给定字节数读取一段。成功值为 nil 表示文件结束。
+read_exact 请求读满指定字节数，提前结束时检查错误。
+read_all 在上限内读取剩余内容。
+write 写入一段字节，返回实际写入数，可能短写。
+write_all 持续写入直至完成或遇到错误。
+flush 将待写数据刷新到底层写端。
+close_reader 关闭读端并释放相关借用。
+close_writer 关闭写端，检查收尾时的错误。
+copy 依次传入目标写端、源读端和字节限制，返回复制量。
+[tcp]
+accept 从监听器接收新连接，传入接入与 I/O 超时参数。
+close 关闭当前任务拥有的连接。
+close_listener 关闭监听器。等待共享接入的任务将收到 tcp.closed。
+connect 按地址、端口和超时时间发起连接。
+listen 在数字 IP 地址和端口上监听，第三个参数为等待队列长度。端口为 0 时可查询实际端口。
+local_port 查询监听器绑定的本地端口。
+reader 从连接取得字节读端。
+writer 从连接取得字节写端。
+accept_shared 在工作任务中通过共享接收器接入，工作任务拥有返回的连接。
+share_listener 生成可显式交给 Task 的共享接收器，保留监听器的所有权。
+give_back 归还通过 spawn move 收到的连接。先结束在途操作并关闭读写视图。
+[url]
+parse 解析地址并返回 URL 各部分的映射。
+encode 将文本进行百分号编码。
+decode 解码百分号转义，非法输入通过 Result 报错。
+build_query 将键值对编码为 URL 查询字符串。
+[alg_integer]
+lower_bound 对升序整数序列二分查找首个不小于目标值的位置。
+[cli]
+compile 校验命令规格并编译参数解析器。
+Compiled.help 获取指定子命令路径的帮助文本。
+Compiled.parse 解析参数数组，返回解析结果。
+MatchView.at 按路径进入子命令的匹配结果。
+MatchView.provided 判断用户是否显式提供了该参数。
+[conc]
+max_workers 读取可用的工作并发上限。
+Range.len 计算区间长度。
+Range.is_empty 判断区间是否为空。
+clamp_workers 将期望工作数限制在可用范围。
+partition_ranges 将工作区间拆分成多段。
+next_range 计算下一段待处理区间。
+window_ranges 生成当前调度窗口内的区间。
+merge_ordered_ints 按顺序合并各分片的整数结果。
+merge_ordered_strings 按顺序合并各分片的字符串结果。
+[csv]
+new_reader 用读端和分隔符创建 CSV 读取器。
+close_reader 关闭 CSV 读取器。
+next_row 读取下一行并解析字段，检查错误和结束标记。
+format_row 对单行字段进行必要的引用与转义。
+write_row 将格式化后的记录写入目标流。
+[group]
+count_by 按键函数分类，统计每个键的元素数。
+try_count_by 按可能失败的回调分类计数，遇错停止。
+group_by 按回调结果分组，保留组内元素顺序。
+index_by 按键建立索引，重复键时检查错误。
+distinct_by 按键去重，保留首次出现的元素。
+[ini]
+new 创建空 INI 文档。
+Data.get 按节名和键读取配置值。
+Data.sections 枚举配置节名称。
+Data.keys 列出指定节中的键。
+Data.add_section 添加配置节。
+Data.set 设置配置值。
+Data.remove 移除指定配置项。
+parse 将 INI 文本解析为文档。
+encode 将 INI 文档编码为文本。
+[iter]
+pull 按游标拉取一步，检查有效元素是否推进了游标。
+from_slice 把切片转成按需读取的迭代源。
+generate 用回调生成元素。成功返回 nil 表示结束。
+map 按需对每个元素应用转换函数。
+try_map 惰性执行可能失败的转换，遇错停止。
+filter 惰性保留满足条件的元素。
+batches 将连续元素分批读取。
+take 最多消费指定数量的元素。
+first 读取首个元素，检查结果是否为空。
+try_fold 逐项更新累加器，回调失败时停止。
+[result]
+map 仅对成功值执行变换，保留错误类型。
+and_then 成功时调用下一个返回 Result 的函数。
+or_else 失败时调用恢复函数，成功时原样返回。
+ensure 对成功值检查条件，不满足时用回调构造错误。
+with_context 为失败分支的标准错误追加上下文。
+find_cause 沿原因链查找指定错误域和错误码。
+is_error 按错误域和错误码检查身份。
+[router]
+request 按方法和请求目标构造路由请求，适合本地测试。
+incoming 把 HTTP 服务端收到的请求转换为路由输入。
+text 用状态码和字符串构造文本响应。
+route 绑定请求方法、路径模式和处理函数。
+compile 校验路由表及中间件，构造可复用的应用。
+serve 分派请求并执行中间件，取得响应。
+[sse]
+new 从流式读端创建 SSE 解析器。
+close 关闭事件流解析器。
+next 读取下一个服务端推送事件。
+[toml]
+View.kind 取得当前值的类型标签。
+View.get 在表中按键查找子值。
+View.at 在数组中按索引读取元素。
+View.keys 枚举当前表的键。
+View.size 查询容器大小。
+get 以路径数组访问文档中的嵌套值。
+parse 将 TOML 文本解析为文档。
+text 用字符串构造 TOML 值。
+integer 构造整数值。
+boolean 构造布尔值。
+floating 构造浮点值并检查合法性。
+special_float 用文本显式表示特殊浮点值。
+datetime 按日期时间类别与内容创建值。
+array 从一组值构造数组。
+table 按对应的键和值构造表。
+with_key 返回写入指定键后的表。
+document 从根值构造文档。
+encode 将文档编码为 TOML 文本。

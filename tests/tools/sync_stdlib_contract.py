@@ -315,6 +315,12 @@ def build_manifest_from_repo(repo: Path, enable_step2: bool = True) -> dict[str,
                 "sdk_path": "src/std/result.hua",
                 "since": 38,
             },
+            {
+                "module": "std.router",
+                "repo_path": "std/router.hua",
+                "sdk_path": "src/std/router.hua",
+                "since": 38,
+            },
         ],
         "modules": modules_out,
     }
@@ -511,7 +517,7 @@ def render_sdk_modules_inc(manifest: dict[str, object]) -> str:
 def check_compiler_sources(repo: Path, sdk: Path, manifest: dict) -> list[str]:
     """Check every installed source plus the compiler import closure, even if a file was omitted."""
     expected = {"stdlib_manifest.json", "contract.json"}
-    pending = ["archive_main.hua", "format_main.hua"]
+    pending = ["archive_main.hua", "format_main.hua", "cli_main.hua"]
     if "native_release" in manifest:
         pending.extend(["native_main.hua", "release_main.hua"])
     errors = []
@@ -696,6 +702,7 @@ def run_negative_self_tests(repo: Path) -> None:
             "std/iter.hua",
             "std/group.hua",
             "std/result.hua",
+            "std/router.hua",
             "include/hua/generated_sdk_modules.inc",
             "selfhost/stdlib_manifest.json",
             "selfhost/catalog.hua",
@@ -759,10 +766,10 @@ def run_negative_self_tests(repo: Path) -> None:
         sdk = stage / "huaBin"
         compiler = sdk / "src/compiler"
         compiler.mkdir(parents=True)
-        for rel in ("archive_main.hua", "format_main.hua", "parser.hua", "contract.json"):
+        for rel in ("archive_main.hua", "format_main.hua", "parser.hua", "cli_main.hua", "contract.json"):
             value = "import parser as parser\n" if rel == "archive_main.hua" else ""
             (stage / "selfhost" / rel).write_text(value, encoding="utf-8")
-        for rel in ("archive_main.hua", "format_main.hua", "parser.hua", "contract.json", "stdlib_manifest.json"):
+        for rel in ("archive_main.hua", "format_main.hua", "parser.hua", "cli_main.hua", "contract.json", "stdlib_manifest.json"):
             shutil.copyfile(stage / "selfhost" / rel, compiler / rel)
         assert not check_compiler_sources(stage, sdk, {})
         (compiler / "parser.hua").write_text("# drift", encoding="utf-8")

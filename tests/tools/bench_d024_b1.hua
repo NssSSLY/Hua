@@ -1,0 +1,53 @@
+import std.time as time
+
+var total=0
+fn add(x int) { total+=x }
+
+fn scalar(n int) int {
+ var x=7
+ for i in 0..n { x=(x*33+i)&65535 }
+ return x
+}
+
+fn swap(n int) int {
+ var a []int=[7,13]
+ for i in 0..n {
+  a[0],a[1]=a[1],(a[0]*33+a[1]+i)&65535
+ }
+ return a[0]+a[1]
+}
+
+fn pairs(n int) int {
+ var m=map[int]int{0:7,1:13}
+ for i in 0..n {
+  let a=unwrap(m[0])
+  let b=unwrap(m[1])
+  m[0],m[1]=b,(a*33+b+i)&65535
+ }
+ return unwrap(m[0])+unwrap(m[1])
+}
+
+fn cleanup(n int) int {
+ total=0
+ var x=7
+ for i in 0..n {
+  x=(x*33+i)&65535
+  defer add(x)
+ }
+ return total
+}
+
+fn main(){
+ let n=2000000
+ let t0=time.monotonic_ns()
+ let a=scalar(n)
+ let t1=time.monotonic_ns()
+ let b=swap(n)
+ let t2=time.monotonic_ns()
+ let c=pairs(n)
+ let t3=time.monotonic_ns()
+ let d=cleanup(n)
+ let t4=time.monotonic_ns()
+ print(a,b,c,d)
+ print(t1-t0,t2-t1,t3-t2,t4-t3)
+}

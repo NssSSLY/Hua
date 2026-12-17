@@ -1,0 +1,20 @@
+import std.router as r
+import std.bytes as bytes
+
+fn hello(req r.Request) r.Response {
+    return r.text(200,"Hello, "+unwrap(req.params["name"]))
+}
+
+fn trace(req r.Request, next fn(r.Request) -> r.Response) r.Response {
+    print("before",req.target)
+    let reply = next(req)
+    print("after",reply.status)
+    return reply
+}
+
+fn main() {
+    let routes = [r.route("GET","/hello/:name",hello)]
+    let app = unwrap(r.compile(routes,[r.Middleware{run:trace}]))
+    let reply = r.serve(app,r.request("GET","/hello/Hua?lang=zh"))
+    print(unwrap(bytes.to_text(reply.body)))
+}

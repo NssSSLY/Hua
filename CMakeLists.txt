@@ -114,11 +114,29 @@ else()
     target_compile_options(hua_semantics PRIVATE -Wall -Wextra -Wpedantic)
     set_source_files_properties(src/register_vm.cpp PROPERTIES COMPILE_OPTIONS "-falign-functions=64;-falign-loops=32")
 endif()
-add_executable(hua src/main.cpp)
+# Bootstrap the trusted CLI from source using the same compiler library as hua.
+# The output is embedded so help and repair commands also work with a broken SDK.
+add_executable(hua_cli_image tools/cli_image.cpp)
+target_link_libraries(hua_cli_image PRIVATE hua_semantics)
+if(MINGW)
+    target_link_options(hua_cli_image PRIVATE -static -Wl,--stack,8388608)
+endif()
+set(cli_dir "${CMAKE_CURRENT_BINARY_DIR}/cli-image")
+file(MAKE_DIRECTORY "${cli_dir}")
+file(WRITE "${cli_dir}/hua.package.json" [[{"schema":"hua.package.v1","name":"hua_cli","version":"1"}]])
+configure_file(selfhost/cli_main.hua "${cli_dir}/cli_main.hua" COPYONLY)
+add_custom_command(OUTPUT "${cli_dir}/cli_image.inc"
+    COMMAND hua_cli_image
+    DEPENDS hua_cli_image "${cli_dir}/cli_main.hua"
+    BYPRODUCTS "${cli_dir}/cli.huab"
+    WORKING_DIRECTORY "${cli_dir}" VERBATIM)
+add_executable(hua src/main.cpp "${cli_dir}/cli_image.inc")
+target_include_directories(hua PRIVATE "${cli_dir}")
 target_link_libraries(hua PRIVATE hua_semantics)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(hua PRIVATE src/native_linux.cpp)
     install(TARGETS hua RUNTIME DESTINATION bin)
+    install(FILES docs/Hua参考手册.html DESTINATION doc)
     install(FILES src/timezone-data.NOTICE DESTINATION licenses)
     install(TARGETS hua_semantics hua_frontend ARCHIVE DESTINATION lib)
     install(DIRECTORY include/hua DESTINATION include)
@@ -188,6 +206,12 @@ if(BUILD_TESTING)
         add_test(NAME vm_modules COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/module_tests.py $<TARGET_FILE:hua> ${CMAKE_CURRENT_SOURCE_DIR})
         add_test(NAME lsp_protocol COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/lsp_tests.py $<TARGET_FILE:hua>)
         add_test(NAME cli_contract COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tests.py $<TARGET_FILE:hua> ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(cli_contract PROPERTIES ENVIRONMENT "HUA_HOME=${CMAKE_CURRENT_SOURCE_DIR}/huaBin")
+        if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/huaBin/bin/hua.exe")
+            add_test(NAME cli_sdk_info COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_sdk_info_tests.py ${CMAKE_CURRENT_SOURCE_DIR}/huaBin)
+            set_tests_properties(cli_sdk_info PROPERTIES TIMEOUT 90 LABELS "sdk-contract")
+        endif()
         if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_test(NAME p2_network COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/p2_network_tests.py
@@ -920,6 +944,9 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/stdlib_p1_tests.py $<TARGET_FILE:hua> ${CMAKE_CURRENT_SOURCE_DIR}/huaBin)
     set_tests_properties(stdlib_p1 PROPERTIES TIMEOUT 90 LABELS "stdlib-contract")
     if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/huaBin/lib/compiler/hua-generator.exe")
+        add_test(NAME cli_build_sdk COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_build_tests.py ${CMAKE_CURRENT_SOURCE_DIR}/huaBin)
+        set_tests_properties(cli_build_sdk PROPERTIES TIMEOUT 120 LABELS "sdk-contract")
         add_test(NAME d047_native_sdk COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/d047_native_tests.py --sdk ${CMAKE_CURRENT_SOURCE_DIR}/huaBin)
         set_tests_properties(d047_native_sdk PROPERTIES TIMEOUT 300 LABELS "native-contract;runtime-contract")

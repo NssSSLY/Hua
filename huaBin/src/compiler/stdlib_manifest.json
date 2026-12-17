@@ -226,6 +226,12 @@
       "repo_path": "std/result.hua",
       "sdk_path": "src/std/result.hua",
       "since": 38
+    },
+    {
+      "module": "std.router",
+      "repo_path": "std/router.hua",
+      "sdk_path": "src/std/router.hua",
+      "since": 38
     }
   ],
   "modules": [

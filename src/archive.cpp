@@ -258,9 +258,23 @@ void write_huab(const std::filesystem::path& path,const Bytecode& b,const Semant
 #endif
     }catch(...){std::error_code ec;std::filesystem::remove(tmp,ec);throw;}
 }
+static BytecodeImage decode_huab(std::string_view data, const SourceSpan& site,
+                                 const std::filesystem::path& path);
+
 BytecodeImage read_huab(const std::filesystem::path& path) {
     std::ifstream in(path,std::ios::binary|std::ios::ate);SourceSpan site{utf8(path),0,0,1,1};if(!in)bad(site,"cannot read file");auto size=in.tellg();if(size<32||size>static_cast<std::streamoff>(max_file))bad(site,"file size is outside 32 bytes..128 MiB");
     std::string data(static_cast<std::size_t>(size),'\0');in.seekg(0);if(!in.read(data.data(),size))bad(site,"truncated file");
+    return decode_huab(data, site, path);
+}
+
+BytecodeImage read_embedded_huab(std::string_view data) {
+    SourceSpan site{"<hua-cli>",0,0,1,1};
+    if (data.size()<32 || data.size()>max_file) bad(site,"invalid embedded image size");
+    return decode_huab(data, site, {});
+}
+
+static BytecodeImage decode_huab(std::string_view data, const SourceSpan& site,
+                                 const std::filesystem::path& path) {
     if(data.substr(0,8)!="HUAB\r\n\x1a\n")bad(site,"magic header mismatch");Reader header{std::string_view(data).substr(8,24),0,site};
     auto format=header.u32();if(format<1||format>39)bad(site,"unsupported bytecode format version");auto native_abi=header.u32();if(native_abi!=1&&native_abi!=2)bad(site,"unsupported native ABI version");if(native_abi==2&&format<30)bad(site,"native ABI 2 requires HUAB 30");auto length=header.u64();auto crc=header.u32();if(header.u32()!=0)bad(site,"unknown header flags");
     if(length!=data.size()-32||crc32(std::string_view(data).substr(32))!=crc)bad(site,"payload length/checksum mismatch");Reader r{std::string_view(data).substr(32),0,site,format};BytecodeImage image;
@@ -283,7 +297,9 @@ BytecodeImage read_huab(const std::filesystem::path& path) {
         if(raw==name+" nested")image.model.nested[n.get()]=true;
         image.declarations.push_back(std::move(n));
     }
-    auto external_count=r.count(128);if(external_count)image.model.external=std::make_shared<ExternalRegistry>(std::filesystem::canonical(path).parent_path());
+    auto external_count=r.count(128);
+    if (external_count && path.empty()) bad(site,"external modules forbidden in embedded commands");
+    if(external_count)image.model.external=std::make_shared<ExternalRegistry>(std::filesystem::canonical(path).parent_path());
     std::unordered_set<std::string> external_names;
     for(std::size_t i=0;i<external_count;++i) {
         ExternalModule m{};m.id=r.str();small_name(m.id,site);auto kind=r.u8();if(kind>1)bad(site,"unknown external module kind");m.kind=static_cast<ExternalKind>(kind);m.abi_version=format>=30?r.u8():1u;if(m.abi_version!=1&&m.abi_version!=2)bad(site,"unsupported external module ABI version");if(m.abi_version==2&&native_abi<2)bad(site,"external module ABI 2 requires header native_abi 2");m.artifact=r.str();m.span=src.read(r);m.wasm=r.str(true);auto count=r.count(4096);

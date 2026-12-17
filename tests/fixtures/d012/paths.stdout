@@ -1,0 +1,24 @@
+201 literal -
+201 literal -
+405 Method Not Allowed GET
+200 华 -
+200 %2F -
+202 42 -
+405 Method Not Allowed GET, POST
+404 Not Found -
+200 b=c -
+200 x=y -
+404 Not Found -
+201 literal -
+404 Not Found -
+400 Bad Request -
+400 Bad Request -
+400 Bad Request -
+404 Not Found -
+router duplicate_route
+router duplicate_route
+router invalid_parameter
+router invalid_parameter
+router invalid_path
+router invalid_path
+router invalid_method

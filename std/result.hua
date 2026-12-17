@@ -16,6 +16,20 @@ pub fn or_else<T,E>(input Result<T,E>, recover fn(E) -> Result<T,E>) Result<T,E>
     return recover(unwrap_err(input))
 }
 
+# 校验只处理成功值。仅在校验失败时构造错误。
+pub fn ensure<T,E>(input Result<T,E>, predicate fn(T) -> bool, failure fn(T) -> E) Result<T,E> {
+    if is_err(input) { return input }
+    let value = unwrap(input)
+    if predicate(value) { return input }
+    return err(failure(value))
+}
+
+# 只追加错误上下文，保留原错误的身份、来源与原因链。
+pub fn with_context<T>(input Result<T,error.Value>, context string) Result<T,error.Value> {
+    if is_ok(input) { return input }
+    return err(error.with_context(unwrap_err(input),context))
+}
+
 # 从当前错误起，向内查找首个 domain、code 均匹配的错误。
 pub fn find_cause(problem error.Value, domain string, code string) error.Value? {
     var current error.Value? = problem

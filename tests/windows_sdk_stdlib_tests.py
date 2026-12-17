@@ -60,7 +60,7 @@ def verify(sdk):
                                   encoding="utf-8", capture_output=True)
 
         def host_build(output, env=environment):
-            return invoke(host, "build", entry, "-o", output, env=env)
+            return invoke(host, "build", entry, "-o", output, env=dict(env, HUA_BUILD_BACKEND="host"))
 
         def hua_build(output, env=environment):
             launcher = package / "bin/hua-build.ps1"
@@ -116,13 +116,24 @@ def verify(sdk):
         finally:
             junction.rmdir()
             redirected.rename(junction)
-        rejected(host_build, "host-no-root", "E5001", outside_env)
-        direct = invoke(host,"run",package / manifest["compiler_seed"]["path"],
-                        "--execution-profile","compiler","--", entry, project / "no-root.huab",
+        # An installed host discovers its own SDK. An explicit bad root must still fail.
+        rejected(host_build, "host-wrong-root", "E5001", stale_environment)
+        automatic = project / "auto-host.huab"
+        assert host_build(automatic, outside_env).returncode == 0
+        assert invoke(host, "run", automatic, env=outside_env).stdout == EXPECTED
+        direct_output = project / "auto-seed.huab"
+        direct = invoke(host, "run", package / manifest["compiler_seed"]["path"],
+                        "--execution-profile", "compiler", "--", entry, direct_output,
                         env=outside_env)
+        assert direct.returncode == 0 and json.loads(direct.stdout)["status"] == "ok", direct
+        assert invoke(host, "run", direct_output, env=outside_env).stdout == EXPECTED
+        direct_output.unlink()
+        direct = invoke(host, "run", package / manifest["compiler_seed"]["path"],
+                        "--execution-profile", "compiler", "--", entry, direct_output,
+                        env=stale_environment)
         failure = json.loads(direct.stdout)
         assert failure["status"] == "error" and "E5001" in failure["error"], direct
-        assert not (project / "no-root.huab").exists()
+        assert not direct_output.exists()
         entry.write_text('import std.alg_integer as integer\n'
                          'fn main() { print(integer.lower_bound(["x"],1)) }\n', encoding="utf-8")
         rejected(host_build, "host-signature", "E3004")

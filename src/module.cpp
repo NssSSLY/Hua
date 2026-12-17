@@ -704,6 +704,12 @@ NodePtr ModuleLoader::link(Module& module) {
             if(name.starts_with(prefix+".") && (!selected || prefix.size()>selected->size())){selected=&prefix;target=candidate;}
         if(!target)return "";
         auto member=name.substr(selected->size()+1);
+        // std.result adds SDK combinators to the existing runtime functions.
+        // Match the loader's SDK identity, never the user's namespace alias.
+        if (!require_type && target->prefix == "$sdk$std$result$") {
+            const auto builtin = "$std$result$" + member;
+            if (standard_function(builtin)) return "$core$" + builtin;
+        }
         auto found=target->exports.find(member);
         if(found==target->exports.end())error(span,"module `"+*selected+"` has no public export `"+member+"`","E5003");
         if(require_type && found->second->kind!=N::Struct)error(span,"module export `"+name+"` is not a struct type","E5003");

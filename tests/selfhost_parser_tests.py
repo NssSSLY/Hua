@@ -64,7 +64,7 @@ def execute(name,text,phase):
    assert result['status']=='error' and 'nodes' not in result,(name,result)
    code,line,column=diagnostic(result)
    if phase=='negative':assert (code,line,column)==(reference['code'],reference['line'],reference['column']),(name,result,reference)
-   else:assert code=='E8201',(name,result)
+   else:assert code==('E3008' if text.startswith('unsafe') else 'E8201'),(name,result)
   checks+=1
  assert all(r==results[0] for r in results),name;checks+=1
  rows.append({'case':name,'phase':phase,'AST_VM_source_free_HUAB_SB1':'pass','oracle':'AST/span match' if phase=='positive' else 'code/line/column match' if phase=='negative' else 'explicit subset rejection','result':results[0]})

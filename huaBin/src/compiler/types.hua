@@ -59,10 +59,21 @@ pub struct Model { graph modules.Graph
     work int
     capability_passes int
     collecting_diagnostics bool
-    diagnostics List<string> }
+    diagnostics List<string>
+    collecting_warnings bool
+    result_discarded List<string>
+    result_bindings map[string]string
+    result_binding_order List<string>
+    result_reads map[string]bool }
+pub struct CheckReport {
+    errors []string
+    warnings []string
+    sources map[string]string
+}
 struct Environment { unit modules.Unit
     values map[string]Info
     result string
+    infer_local string
     function bool
     depth int }
 fn info(t string, w bool) Info { return Info{type_name:t,declared:t,writable:w,mutable_binding:false,readonly_children:false,projected:false,owner:""} }
@@ -78,7 +89,7 @@ fn tick(m mut Model, e Environment, n ast.Node) Result<void> {
 fn get(e Environment, id ast.NodeId) ast.Node { return unwrap(ast.get(e.unit.tree.pool,id)) }
 fn target(m Model, e Environment, n ast.Node) string { return unwrap_or(m.refs[key(e.unit.id,n.id.index)],"") }
 fn declaration(m Model, e Environment, n ast.Node) string { return unwrap_or(m.declarations[key(e.unit.id,n.id.index)],"") }
-fn environment(u modules.Unit, values mut map[string]Info) Environment { return Environment{unit:u,values:values,result:"void",function:false,depth:0} }
+fn environment(u modules.Unit, values mut map[string]Info) Environment { return Environment{unit:u,values:values,result:"void",infer_local:"",function:false,depth:0} }
 fn typename(m mut Model, e Environment, id ast.NodeId) Result<string> { return typename_context(m,e,id,false) }
 fn typename_context(m mut Model, e Environment, id ast.NodeId, allow_void bool) Result<string> {
     let n = get(e,id)
@@ -222,7 +233,10 @@ fn require(m mut Model, e Environment, expected string, actual Info, n ast.Node)
     return ok()
 }
 fn task_payload(m Model, t string) bool {
-    return rules.task_payload(t,0,m.task_fields,map[string]bool{})
+    return rules.task_payload(t,0,m.task_fields,map[string]bool{},false)
+}
+fn task_argument(m Model, t string) bool {
+    return rules.task_payload(t,0,m.task_fields,map[string]bool{},true)
 }
 fn signature(m mut Model, e Environment, n ast.Node, target string) Result<Function> {
     let params = get(e,n.children[0])
@@ -239,7 +253,7 @@ fn signature(m mut Model, e Environment, n ast.Node, target string) Result<Funct
             if len(p.children) == 0 { return err(fail(e,p,"E8201","C04-T1 requires parameter annotations")) }
             let typ = typename(m,e,p.children[0])?
             let write = strings.ends_with(ast.payload_text(p.payload)," mut") || ast.kind(get(e,p.children[0]).payload) == "MutableType"
-            if asynchronous && (write || !task_payload(m,typ)) { return err(fail(e,p,"E8201","async parameter must be readonly and snapshot-compatible")) }
+            if asynchronous && (write || !task_argument(m,typ)) { return err(fail(e,p,"E8201","async parameter must be readonly and snapshot-compatible")) }
             list.append(parameters,Parameter{target:declaration(m,e,p),type_name:typ,writable:write})?
         } else {
             var values []string = []
@@ -328,6 +342,11 @@ fn mutates_self(m Model, e Environment, id ast.NodeId, owner string) bool {
     if k == "Assignment" || k == "Update" {
         if root_is_self(e,n.children[0]) { return true }
     }
+    if k == "MultiAssignment" {
+        for lhs in get(e,n.children[0]).children {
+            if root_is_self(e,lhs) { return true }
+        }
+    }
     if k == "Call" && len(n.children) > 0 {
         let callee = get(e,n.children[0])
         if ast.kind(callee.payload) == "Member" && root_is_self(e,callee.children[0]) {
@@ -335,6 +354,7 @@ fn mutates_self(m Model, e Environment, id ast.NodeId, owner string) bool {
             if unwrap_or(m.mutating[mkey],false) { return true }
         }
         let ct = target(m,e,callee)
+        if ct == "builtin:core:delete" && len(n.children)==3 && root_is_self(e,n.children[1]) { return true }
         if has(m.functions,ct) {
             let cf = unwrap(m.functions[ct])
             for i in 0..len(cf.parameters) {
@@ -419,6 +439,13 @@ fn infer(m mut Model, units map[string]modules.Unit) Result<void> {
             var results = list.from_slice(empty)
             let n = unwrap(ast.get(u.tree.pool,ast.NodeId{pool:u.tree.pool.identity,index:f.node}))
             capscan(m,e,n.children[1],values,results)?
+            # Untyped top-level returns use host dynamic checks. Do not treat
+            # their value as void or move runtime errors ahead of side effects.
+            if f.result == "void" && !f.asynchronous && list.len(results)>0 &&
+                len(get(e,n.children[0]).children)==len(f.parameters) &&
+                name!=m.entry_target && name!=u.id+"#main" {
+                return err(fail(e,n,"E8201","dynamic return requires the host"))
+            }
             var writable = list.len(results) > 0
             for flag in list.snapshot(results) { writable = writable && flag }
             if !writable { var updated = f
@@ -729,6 +756,33 @@ fn standard(m mut Model, e Environment, n ast.Node, name string, arguments []Inf
 }
 fn core(m mut Model, e Environment, n ast.Node, name string, args []Info) Result<Info> {
     let method = rules.cut(name,13,len(name))
+    if method=="simd_check" || method=="parallel_map" {
+        var dest=0
+        if method=="parallel_map" { dest=4 }
+        if (dest==0 && len(args)!=1) || (dest==4 && len(args)!=7) {
+            return err(fail(e,n,"E3005","invalid kernel metadata"))
+        }
+        let array=args[dest].type_name
+        let element=rules.element(array)
+        if !strings.starts_with(array,"[") || rules.category(element)=="" {
+            return err(fail(e,n,"E3004","parallel/SIMD requires a numeric array"))
+        }
+        if dest==0 { return ok(info("void",false)) }
+        for i in 1..4 { require(m,e,"int",args[i],get(e,n.children[i+1]))? }
+        if !strings.starts_with(args[0].type_name,"fn:") {
+            return err(fail(e,n,"E3004","parallel requires a Hua kernel"))
+        }
+        let f=unwrap(m.functions[rules.cut(args[0].type_name,3,len(args[0].type_name))])
+        let fn_node=get(e,ast.NodeId{pool:e.unit.tree.pool.identity,index:f.node})
+        if !strings.starts_with(ast.payload_text(fn_node.payload),"$parallel$") {
+            return err(fail(e,n,"E3008","reserved parallel intrinsic"))
+        }
+        let body=get(e,fn_node.children[1])
+        let ret=get(e,body.children[0])
+        let rhs=get(e,ret.children[0])
+        require(m,e,element,info(f.result,false),rhs)?
+        return ok(info("[]"+element,true))
+    }
     if method=="task_group_begin" && len(args)==0 { return ok(info("int",false)) }
     if method=="task_group_end" && len(args)==1 {
         require(m,e,"int",args[0],get(e,n.children[1]))?
@@ -941,10 +995,14 @@ fn expression_body(m mut Model, e mut Environment, n ast.Node) Result<Info> {
     }
     if k == "Name" || (k == "Member" && target(m,e,n) != "") {
         let name = target(m,e,n)
+        if m.collecting_warnings && name != "" { m.result_reads[name] = true }
         if has(m.functions,name) { return ok(info("fn:"+name,false)) }
         if has(m.variants,name) { return ok(info("variant:"+name,false)) }
         if strings.starts_with(name,"builtin:core:") || is_some(signatures.signature(name)) { return ok(info(name,false)) }
-        if !has(e.values,name) { return err(fail(e,n,"E8201","value type not established")) }
+        if !has(e.values,name) {
+            if m.collecting_diagnostics && name == "" { return err("$diagnostic-dependent") }
+            return err(fail(e,n,"E8201","value type not established"))
+        }
         let value = unwrap(e.values[name])
         if value.type_name == "$invalid-check-binding" { return err("$diagnostic-dependent") }
         return ok(value)
@@ -955,7 +1013,7 @@ fn expression_body(m mut Model, e mut Environment, n ast.Node) Result<Info> {
         var arguments = list.from_slice(empty)
         for i in 1..len(n.children) {
             let value = expression(m,e,n.children[i])?
-            if value.type_name == "void" { return err(fail(e,get(e,n.children[i]),"E3004","void argument")) }
+            if value.type_name == "void" && callee.type_name != "builtin:core:print" { return err(fail(e,get(e,n.children[i]),"E3004","void argument")) }
             if len(rules.arguments(value.type_name,"multi")) > 0 { return err(fail(e,n,"E3006","multiple values require positional binding")) }
             list.append(arguments,value)?
         }
@@ -1027,6 +1085,14 @@ fn expression_body(m mut Model, e mut Environment, n ast.Node) Result<Info> {
         return ok(info(typ,true))
     }
     if k == "StructLiteral" {
+        if (text == "" || text == "$specialized") && len(n.children) == 1 {
+            let first = get(e,n.children[0])
+            if ast.kind(first.payload) == "Specialize" && len(first.children) == 2 && ast.payload_text(get(e,first.children[0]).payload) == "List" {
+                let elem = typename(m,e,first.children[1])?
+                if elem == "void" { return err(fail(e,n,"E3004","List<void> is invalid")) }
+                return ok(info("List<"+elem+">",true))
+            }
+        }
         let typ = target(m,e,n)
         if has(m.interfaces,typ) { return err(fail(e,n,"E3004","interface cannot be constructed directly")) }
         var seen = map[string]bool{}
@@ -1143,7 +1209,7 @@ fn expression_body(m mut Model, e mut Environment, n ast.Node) Result<Info> {
                 if alg.contains(["std.file.File","std.tcp.Connection"],parameter.type_name) {
                     return err(fail(e,n,"E3008","resource requires explicit spawn move"))
                 }
-                if parameter.writable || !task_payload(m,parameter.type_name) {
+                if parameter.writable || !task_argument(m,parameter.type_name) {
                     return err(fail(e,n,"E8201","spawn requires readonly snapshot-compatible parameters"))
                 }
             }
@@ -1545,6 +1611,42 @@ fn eval_const(m Model, e Environment, id ast.NodeId) Result<ConstValue> {
     }
     return err(fail(e,n,"E3007","const initializer is not a supported compile-time expression"))
 }
+# A recursive return may precede its base case. Look for an independent
+# literal or an existing typed binding, never a return inside another closure.
+fn return_anchor(m mut Model,e Environment,n ast.Node) Result<string> {
+    tick(m,e,n)?
+    let k=ast.kind(n.payload)
+    if k=="Function" { return ok("") }
+    if k=="Return" && len(n.children)==1 {
+        let item=get(e,n.children[0])
+        let tag=ast.kind(item.payload)
+        if tag=="Integer" { return ok("int") }
+        if tag=="Boolean" { return ok("bool") }
+        if tag=="Float" { return ok("float") }
+        if tag=="String" { return ok("string") }
+        if tag=="Name" {
+            let name=target(m,e,item)
+            if has(e.values,name) { return ok(unwrap(e.values[name]).declared) }
+        }
+        if tag=="StructLiteral" { return ok(target(m,e,item)) }
+    }
+    if k=="Block" || k=="If" || k=="Match" || k=="MatchArm" || k=="For" || k=="While" {
+        for child in n.children {
+            let found=return_anchor(m,e,get(e,child))?
+            if found!="" { return ok(found) }
+        }
+    }
+    return ok("")
+}
+fn calls_self(m mut Model,e Environment,n ast.Node,name string) Result<bool> {
+    tick(m,e,n)?
+    if ast.kind(n.payload)=="Name" { return ok(target(m,e,n)==name) }
+    if ast.kind(n.payload)=="Function" { return ok(false) }
+    for child in n.children {
+        if calls_self(m,e,get(e,child),name)? { return ok(true) }
+    }
+    return ok(false)
+}
 fn statement(m mut Model, e mut Environment, id ast.NodeId) Result<void> {
     let n = get(e,id)
     tick(m,e,n)?
@@ -1559,6 +1661,9 @@ fn statement(m mut Model, e mut Environment, id ast.NodeId) Result<void> {
         var inner = environment(e.unit,clone(e.values))
         inner.function = true
         inner.result = f.result
+        if !f.asynchronous && len(get(e,n.children[0]).children)==len(f.parameters) {
+            inner.infer_local=name
+        }
         for id, input in e.values {
             if rules.lexical_target(id) {
                 var readonly = input
@@ -1575,7 +1680,7 @@ fn statement(m mut Model, e mut Environment, id ast.NodeId) Result<void> {
             m.symbols[p.target] = value
         }
         statement(m,inner,n.children[1])?
-        if f.result != "void" && !strings.ends_with(f.result,"?") && !returns(inner,get(inner,n.children[1])) {
+        if inner.result != "void" && !strings.ends_with(inner.result,"?") && !returns(inner,get(inner,n.children[1])) {
             return err(fail(inner,n,"E3006","typed local function may reach end"))
         }
         return ok()
@@ -1589,6 +1694,13 @@ fn statement(m mut Model, e mut Environment, id ast.NodeId) Result<void> {
         let value = get(e,n.children[len(n.children)-1])
         let actual = expression(m,e,value.id)?
         binding(m,e,n,actual,value,k == "Var")?
+        if m.collecting_warnings && e.function && k != "Const" && ast.payload_text(n.payload) != "_" {
+            let decl = declaration(m,e,n)
+            if decl != "" && has(e.values,decl) && strings.starts_with(unwrap(e.values[decl]).declared,"Result<") {
+                m.result_bindings[decl] = fail(e,n,"W3001","unused local Result binding")
+                list.append(m.result_binding_order,decl)?
+            }
+        }
         if k == "Const" {
             let decl = declaration(m,e,n)
             var folded = eval_const(m,e,value.id)?
@@ -1629,9 +1741,60 @@ fn statement(m mut Model, e mut Environment, id ast.NodeId) Result<void> {
         }
         return ok()
     }
-    if k == "ExpressionStatement" || k == "Defer" { expression(m,e,n.children[0])?
+    if k == "ExpressionStatement" || k == "Defer" {
+        let expr_info = expression(m,e,n.children[0])?
+        if k == "ExpressionStatement" && m.collecting_warnings && strings.starts_with(expr_info.type_name,"Result<") {
+            list.append(m.result_discarded,fail(e,get(e,n.children[0]),"W3001","unused Result value"))?
+        }
         return ok() }
     if k == "Return" {
+        # Publish the first concrete return before checking recursive calls.
+        # Later exits use the same checks as an annotated signature.
+        if e.infer_local!="" {
+            let name=e.infer_local
+            e.infer_local=""
+            if len(n.children)==0 { return ok() }
+            let anchor_fn=unwrap(m.functions[name])
+            if calls_self(m,e,n,name)? {
+                let fn_node=get(e,ast.NodeId{pool:e.unit.tree.pool.identity,index:anchor_fn.node})
+                let anchor=return_anchor(m,e,get(e,fn_node.children[1]))?
+                if anchor=="" || anchor=="void" {
+                    # A direct self-call with no value-producing base case
+                    # carries no result. Still check argument arity and types.
+                    if len(n.children)==1 {
+                        let call=get(e,n.children[0])
+                        if ast.kind(call.payload)=="Call" && target(m,e,get(e,call.children[0]))==name {
+                            expression(m,e,call.id)?
+                            return ok()
+                        }
+                    }
+                    return err(fail(e,n,"E3006","recursive local function requires a concrete return type"))
+                }
+                var recursive=anchor_fn
+                recursive.result=anchor
+                m.functions[name]=recursive
+                e.result=anchor
+                return statement(m,e,id)
+            }
+            var parts=""
+            for child in n.children {
+                let item=expression(m,e,child)?
+                let t=item.type_name
+                if t=="" || t=="void" || t=="nil" || strings.starts_with(t,"fn:") ||
+                    strings.contains(t,"<,") || strings.contains(t,",>") ||
+                    (len(n.children)>1 && strings.starts_with(t,"multi<")) {
+                    return err(fail(e,n,"E3006","local function requires an explicit return type"))
+                }
+                if parts!="" { parts+="," }
+                parts+=t
+            }
+            if len(n.children)>1 { parts="multi<"+parts+">" }
+            var f=unwrap(m.functions[name])
+            f.result=parts
+            m.functions[name]=f
+            e.result=parts
+            return ok()
+        }
         var rs = rules.arguments(e.result,"multi")
         if len(rs) == 0 && e.result != "void" { rs = [e.result] }
         if len(n.children) == 1 && len(rs) > 1 {
@@ -1679,7 +1842,7 @@ fn statement(m mut Model, e mut Environment, id ast.NodeId) Result<void> {
                     item = ts[0]
                     if count == 2 { item = ts[1] } }
                 else { item = rules.element(value.type_name)
-                    if item == "" { return err(fail(e,iterable,"E3004","for requires range/slice/map")) } }
+                    if item == "" && value.type_name != "[]" { return err(fail(e,iterable,"E3004","for requires range/slice/map")) } }
             }
             for i in 0..count { let p = get(e,n.children[i])
                 var t = item
@@ -1880,18 +2043,49 @@ fn c_layout(m Model,t string,cache mut map[string]CLayout) CLayout {
 pub fn analyze(entry string) Result<Model> {
     let empty []string=[]
     var errors=list.from_slice(empty)
-    return analyze_impl(entry,false,errors)
+    return analyze_impl(entry,false,errors,false)
 }
 pub fn check_diagnostics(entry string) Result<[]string> {
     let empty []string=[]
     let baseline=analyze(entry)
     if is_ok(baseline) { return ok(empty) }
     var errors=list.from_slice(empty)
-    let checked=analyze_impl(entry,true,errors)
+    let checked=analyze_impl(entry,true,errors,false)
     if is_err(checked) && list.len(errors)==0 { list.append(errors,unwrap_err(checked))? }
     return ok(list.snapshot(errors))
 }
-fn analyze_impl(entry string, checking bool, errors mut List<string>) Result<Model> {
+pub fn check_report(entry string) Result<CheckReport> {
+    let empty []string=[]
+    var base_errors=list.from_slice(empty)
+    let baseline=analyze_impl(entry,false,base_errors,true)
+    if is_ok(baseline) {
+        let m=unwrap(baseline)
+        var sources=map[string]string{}
+        for u in list.snapshot(m.graph.units) { sources[u.id]=u.path }
+        var warns=list.from_slice(empty)
+        for w in list.snapshot(m.result_discarded) {
+            if list.len(warns)>=32 { break }
+            list.append(warns,w)?
+        }
+        for decl in list.snapshot(m.result_binding_order) {
+            if list.len(warns)>=32 { break }
+            if !has(m.result_reads,decl) && has(m.result_bindings,decl) {
+                list.append(warns,unwrap(m.result_bindings[decl]))?
+            }
+        }
+        return ok(CheckReport{errors:empty,warnings:list.snapshot(warns),sources:sources})
+    }
+    var errors=list.from_slice(empty)
+    let checked=analyze_impl(entry,true,errors,false)
+    var sources=map[string]string{}
+    if is_ok(checked) {
+        let m=unwrap(checked)
+        for u in list.snapshot(m.graph.units) { sources[u.id]=u.path }
+    }
+    if is_err(checked) && list.len(errors)==0 { list.append(errors,unwrap_err(checked))? }
+    return ok(CheckReport{errors:list.snapshot(errors),warnings:empty,sources:sources})
+}
+fn analyze_impl(entry string, checking bool, errors mut List<string>, warnings bool) Result<Model> {
     var resolved Result<modules.Graph> = err("uninitialized module check")
     if checking { resolved = modules.check_compiler(entry,errors) }
     else { resolved = modules.analyze_compiler(entry) }
@@ -1899,8 +2093,9 @@ fn analyze_impl(entry string, checking bool, errors mut List<string>) Result<Mod
     var units = map[string]modules.Unit{}
     for u in list.snapshot(graph.units) { units[u.id] = u }
     let pending []TaskFieldCheck=[]
+    let empty_str []string=[]
     let symbols=list.snapshot(graph.symbols)
-    var m = Model{graph:graph,entry_target:"",pending_void_ok:map[string]string{},refs:map[string]string{},declarations:map[string]string{},symbols:map[string]Info{},fields:map[string]string{},task_fields:map[string][]string{},task_field_checks:list.from_slice(pending),collecting_task_fields:true,functions:map[string]Function{},variants:map[string]Function{},mutating:map[string]bool{},self_targets:map[string]string{},interfaces:map[string]bool{},repr_c:map[string]bool{},abstracts:map[string]bool{},relations:map[string]map[string]bool{},facts:map[string]Info{},constants:map[string]ConstValue{},const_nodes:map[string]ConstValue{},capabilities:map[string]flow.Fact{},work:0,capability_passes:0,collecting_diagnostics:false,diagnostics:errors}
+    var m = Model{graph:graph,entry_target:"",pending_void_ok:map[string]string{},refs:map[string]string{},declarations:map[string]string{},symbols:map[string]Info{},fields:map[string]string{},task_fields:map[string][]string{},task_field_checks:list.from_slice(pending),collecting_task_fields:true,functions:map[string]Function{},variants:map[string]Function{},mutating:map[string]bool{},self_targets:map[string]string{},interfaces:map[string]bool{},repr_c:map[string]bool{},abstracts:map[string]bool{},relations:map[string]map[string]bool{},facts:map[string]Info{},constants:map[string]ConstValue{},const_nodes:map[string]ConstValue{},capabilities:map[string]flow.Fact{},work:0,capability_passes:0,collecting_diagnostics:false,diagnostics:errors,collecting_warnings:warnings,result_discarded:list.from_slice(empty_str),result_bindings:map[string]string{},result_binding_order:list.from_slice(empty_str),result_reads:map[string]bool{}}
     for ref in list.snapshot(graph.references) { m.refs[key(ref.module,ref.node)] = ref.target }
     let entry_unit=unwrap(list.get(graph.units,0)).id
     let main_target=entry_unit+"#main"
@@ -1913,7 +2108,7 @@ fn analyze_impl(entry string, checking bool, errors mut List<string>) Result<Mod
         if symbol.kind=="Struct" || symbol.kind=="Enum" { m.task_fields[symbol.target]=[] }
     }
     for symbol in symbols {
-        if symbol.scope != 0 || !alg.contains(["Struct","Enum","Interface","Variant"],symbol.kind) { continue }
+        if !alg.contains(["Struct","Enum","Interface","Variant"],symbol.kind) { continue }
         let e = environment(unwrap(units[symbol.module]),map[string]Info{})
         let n = unwrap(ast.get(e.unit.tree.pool,ast.NodeId{pool:e.unit.tree.pool.identity,index:symbol.node}))
         if symbol.kind == "Struct" {

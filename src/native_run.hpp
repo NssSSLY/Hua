@@ -50,13 +50,12 @@ inline BOOL WINAPI wait_for_child_on_interrupt(DWORD signal) {
     return signal == CTRL_C_EVENT || signal == CTRL_BREAK_EVENT;
 }
 
-inline int execute(const fs::path& image, const std::vector<std::string>& args) {
+inline int execute_tool(const fs::path& image, const std::vector<std::string>& tool_args) {
     std::wstring command_line;
     windows_command_line::append_argument(command_line, image.native());
-    // Native entry points consume this separator before exposing argv to Hua.
     windows_command_line::append_argument(command_line, L"--");
-    for (std::size_t i = 5; i < args.size(); ++i) {
-        windows_command_line::append_argument(command_line, windows_command_line::wide(args[i]));
+    for (const auto& arg : tool_args) {
+        windows_command_line::append_argument(command_line, windows_command_line::wide(arg));
     }
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
@@ -70,7 +69,7 @@ inline int execute(const fs::path& image, const std::vector<std::string>& args) 
     if (!CreateProcessW(image.c_str(), command_line.data(), nullptr, nullptr, TRUE, 0,
                         nullptr, nullptr, &startup, &child)) {
         if (handler) SetConsoleCtrlHandler(wait_for_child_on_interrupt, FALSE);
-        throw std::runtime_error("cannot start the native Hua program");
+        throw std::runtime_error("cannot start the native Hua tool");
     }
     CloseHandle(child.hThread);
     DWORD code = 0;
@@ -78,7 +77,13 @@ inline int execute(const fs::path& image, const std::vector<std::string>& args) 
     const auto have_code = waited == WAIT_OBJECT_0 && GetExitCodeProcess(child.hProcess, &code);
     CloseHandle(child.hProcess);
     if (handler) SetConsoleCtrlHandler(wait_for_child_on_interrupt, FALSE);
-    if (!have_code) throw std::runtime_error("cannot obtain the native Hua program exit status");
+    if (!have_code) throw std::runtime_error("cannot obtain the native Hua tool exit status");
     return static_cast<int>(code);
+}
+
+inline int execute(const fs::path& image, const std::vector<std::string>& args) {
+    std::vector<std::string> forwarded;
+    if (args.size() > 5) forwarded.assign(args.begin() + 5, args.end());
+    return execute_tool(image, forwarded);
 }
 }

@@ -16,7 +16,7 @@ WASMTIME = ROOT / ".tools/wasmtime-v49.0.2-x86_64-windows-c-api/lib/wasmtime.dll
 SUPERVISOR_SECONDS = 600
 
 
-def link_cpp(host, cpp, output, *, count_steps, timeout=None, runtime_dir=None):
+def link_cpp(host, cpp, output, *, count_steps, timeout=None, runtime_dir=None, sdk_compiler=False):
     """Compile a generated translation unit against the selected runtime."""
     runtime = runtime_dir if runtime_dir is not None else host.parent
     return subprocess.run(
@@ -24,7 +24,8 @@ def link_cpp(host, cpp, output, *, count_steps, timeout=None, runtime_dir=None):
          f"-DHUA_NATIVE_COUNT_STEPS={int(count_steps)}",
          "-I", str(ROOT / "include"), str(cpp), "-o", str(output),
          str(runtime / "libhua_semantics.a"), str(runtime / "libhua_frontend.a"),
-         "-lpthread", "-lbcrypt", "-lws2_32", str(WASMTIME), "-static", "-Wl,--stack,8388608"],
+         "-lpthread", "-lbcrypt", "-lws2_32", str(WASMTIME), "-static",
+         "-Wl,--stack,67108864" if sdk_compiler else "-Wl,--stack,8388608"],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
     )
 
@@ -75,7 +76,10 @@ def run(options):
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(str(CLANG), SUPERVISOR_SECONDS)
             product = stage / "program.exe"
-            linked = link_cpp(host, cpp, product, count_steps=False, timeout=remaining, runtime_dir=runtime)
+            sdk_tool = (environment.get("HUA_SDK_COMPILER_BUILD") == "1" and
+                        source.name in {"native_main.hua", "archive_main.hua", "check_main.hua"})
+            linked = link_cpp(host, cpp, product, count_steps=False, timeout=remaining,
+                              runtime_dir=runtime, sdk_compiler=sdk_tool)
             if linked.returncode:
                 sys.stderr.write(linked.stderr)
                 return 3

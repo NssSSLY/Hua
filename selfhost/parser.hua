@@ -128,11 +128,15 @@ fn power(s State, op string) int {
     return 0
 }
 fn excluded(s State, t lexer.Token) bool {
-    if s.extended { return alg.contains(["parallel","simd","unsafe","extern"],t.kind) }
+    if s.extended { return alg.contains(["unsafe","extern"],t.kind) }
     let kinds = ["import","struct","enum","interface","pub","async","await","spawn","taskgroup","parallel","simd","defer","unsafe","extern","match","for","nil","string","[", "]",".","?","@","&","|","^","~","<<",">>","++","--","..","..="]
     return alg.contains(kinds,t.kind)
 }
-fn unsupported(t lexer.Token) string { return failure(t,"E8201","frontend profile excludes "+t.kind) }
+fn unsupported(t lexer.Token) string {
+    if t.kind=="unsafe" || t.text=="ptr" || t.text=="ref" { return failure(t,"E3008","unsafe and reference operations are reserved") }
+    if t.kind=="extern" { return failure(t,"E2002","extern declarations are reserved") }
+    return failure(t,"E8201","frontend profile excludes "+t.kind)
+}
 fn scalar_type(s mut State) Result<ast.NodeId> {
     if s.extended { return compound_type(s) }
     let t = s.data[s.pos]
@@ -146,6 +150,7 @@ fn scalar_type(s mut State) Result<ast.NodeId> {
 }
 fn primary(s mut State) Result<ast.NodeId> {
     let t = take(s)?
+    if s.extended && t.kind=="&" { return err(failure(t,"E3008","taking a reference is reserved")) }
     if s.extended && t.kind == "fn" && s.functions > 0 && s.data[s.pos].kind == "(" {
         s.pos -= 1
         let closure = function(s)?
@@ -492,7 +497,8 @@ fn statement(s mut State) Result<ast.NodeId> {
     let t = s.data[s.pos]
     var result ast.NodeId = ast.NodeId{pool:s.pool.identity,index:0}
     if excluded(s,t) { return err(unsupported(t)) }
-    if s.extended && (t.kind == "let" || t.kind == "var" || t.kind == "const") { result = binding(s)? }
+    if s.extended && (t.kind=="parallel" || t.kind=="simd") { result=kernel_loop(s)? }
+    else if s.extended && (t.kind == "let" || t.kind == "var" || t.kind == "const") { result = binding(s)? }
     else if s.extended && alg.contains(["import","struct","enum","interface","pub","for","match","defer","taskgroup","@"],t.kind) { result = extended_statement(s)? }
     else if t.kind == "let" || t.kind == "var" || t.kind == "const" {
         take(s)?
@@ -893,8 +899,11 @@ fn multi_assignment(s mut State, t lexer.Token, first ast.NodeId) Result<ast.Nod
 }
 fn structure(s mut State, public bool) Result<ast.NodeId> {
     let t = take(s)?
-    if s.blocks != 0 { return err(unsupported(t)) }
+    if s.blocks != 0 && (!s.extended || public) { return err(unsupported(t)) }
     let name = expect(s,"identifier")?
+    if s.blocks != 0 && s.data[s.pos].kind=="<" {
+        return err(failure(s.data[s.pos],"E2002","generic structures require module scope"))
+    }
     var has_gp = false
     var gp = ast.NodeId{pool:s.pool.identity,index:0}
     if s.data[s.pos].kind == "<" {
@@ -948,6 +957,104 @@ fn enumeration(s mut State, public bool) Result<ast.NodeId> {
     var text = name.text
     if public { text += " pub" }
     return node(s,ast.Payload.Enum(text),t.start,close.end,list.snapshot(variants))
+}
+# Parse to ordinary scoped nodes before name resolution. Only the compiler
+# can construct the two intrinsic names, never a source identifier.
+fn kernel_expr(s mut State,id ast.NodeId,index string) Result<bool> {
+    tick(s)?
+    let n=ast.get(s.pool,id)?
+    let k=ast.kind(n.payload)
+    if alg.contains(["Integer","Float","Boolean","Name"],k) { return ok(true) }
+    if k=="Index" {
+        let base=ast.get(s.pool,n.children[0])?
+        let at=ast.get(s.pool,n.children[1])?
+        return ok(ast.kind(base.payload)=="Name" && ast.kind(at.payload)=="Name" && ast.payload_text(at.payload)==index)
+    }
+    var first=0
+    if k=="Call" {
+        let target=ast.get(s.pool,n.children[0])?
+        if ast.kind(target.payload)!="Name" || !alg.contains(["int","float","byte","i8","i16","i32","i64","u8","u16","u32","u64","usize","isize","f32","f64","abs","sqrt","min","max","clamp"],ast.payload_text(target.payload)) { return ok(false) }
+        first=1
+    } else if k=="Unary" {
+        if !alg.contains(["+","-","!","~"],ast.payload_text(n.payload)) { return ok(false) }
+    } else if k!="Binary" { return ok(false) }
+    for i in first..len(n.children) {
+        if !kernel_expr(s,n.children[i],index)? { return ok(false) }
+    }
+    return ok(true)
+}
+fn kernel_error(n ast.Node) string {
+    return "E3011@"+str(n.span.line)+":"+str(n.span.column)+" expected out[i] = independent numeric expression"
+}
+fn kernel_loop(s mut State) Result<ast.NodeId> {
+    let t=take(s)?
+    if t.kind=="parallel" && s.data[s.pos].kind=="simd" { take(s)? }
+    if s.data[s.pos].kind!="for" { return err(failure(s.data[s.pos],"E2001","expected for")) }
+    let loop=ast.get(s.pool,for_loop(s)?)?
+    let end=loop.span.end
+    if len(loop.children)!=3 { return err(failure(t,"E3011","expected one range index")) }
+    let range=ast.get(s.pool,loop.children[1])?
+    if ast.kind(range.payload)!="Range" { return err(failure(t,"E3011","expected a range")) }
+    let index=ast.payload_text(ast.get(s.pool,loop.children[0])?.payload)
+    let body=ast.get(s.pool,loop.children[2])?
+    if len(body.children)!=1 { return err(kernel_error(body)) }
+    let stmt=ast.get(s.pool,body.children[0])?
+    if ast.kind(stmt.payload)!="ExpressionStatement" { return err(kernel_error(body)) }
+    let assign=ast.get(s.pool,stmt.children[0])?
+    if ast.kind(assign.payload)!="Assignment" { return err(kernel_error(body)) }
+    let target=ast.get(s.pool,assign.children[0])?
+    let rhs=assign.children[1]
+    if ast.payload_text(assign.payload)!="=" || ast.kind(target.payload)!="Index" ||
+        !kernel_expr(s,target.id,index)? || !kernel_expr(s,rhs,index)? { return err(kernel_error(assign)) }
+    let out=ast.get(s.pool,target.children[0])?
+    let dest=node(s,out.payload,out.span.start,out.span.end,[])?
+    if t.kind=="simd" {
+        let check=leaf(s,ast.Payload.Name("$simd_check"),t)?
+        let call=node(s,ast.Payload.Call(),t.start,end,[check,dest])?
+        let validate=node(s,ast.Payload.ExpressionStatement(),t.start,end,[call])?
+        let ordered=node(s,ast.Payload.For(),t.start,end,loop.children)?
+        return node(s,ast.Payload.Block(),t.start,end,[validate,ordered])
+    }
+    let key="$parallel$"+str(t.start)
+    let typ=leaf(s,ast.Payload.TypeName("int"),t)?
+    let arg=node(s,ast.Payload.Parameter(index),t.start,end,[typ])?
+    let params=node(s,ast.Payload.Parameters(),t.start,end,[arg])?
+    let ret=node(s,ast.Payload.Return(),t.start,end,[rhs])?
+    let code=node(s,ast.Payload.Block(),t.start,end,[ret])?
+    let kernel=node(s,ast.Payload.Function(key),t.start,end,[params,code])?
+    var block_nodes=list.from_slice([kernel])
+    var args=list.from_slice([leaf(s,ast.Payload.Name("$parallel_map"),t)?,leaf(s,ast.Payload.Name(key),t)?])
+    let empty []ast.NodeId=[]
+    var bounds=list.from_slice(empty)
+    for i in 0..3 {
+        let name=key+"$bound"+str(i)
+        var value=range.children[0]
+        if i<len(range.children) { value=range.children[i] }
+        else { value=leaf(s,ast.Payload.IntegerLiteral("1"),t)? }
+        list.append(block_nodes,node(s,ast.Payload.Let(name),t.start,end,[value])?)?
+        list.append(args,leaf(s,ast.Payload.Name(name),t)?)?
+        list.append(bounds,leaf(s,ast.Payload.Name(name),t)?)?
+    }
+    list.append(args,dest)?
+    list.append(args,leaf(s,ast.Payload.Boolean(ast.payload_text(range.payload)=="..="),t)?)?
+    var lit=ast.get(s.pool,rhs)?
+    while ast.kind(lit.payload)=="Unary" && alg.contains(["+","-"],ast.payload_text(lit.payload)) { lit=ast.get(s.pool,lit.children[0])? }
+    list.append(args,leaf(s,ast.Payload.Boolean(alg.contains(["Integer","Float"],ast.kind(lit.payload))),t)?)?
+    let launch=node(s,ast.Payload.Call(),t.start,end,list.snapshot(args))?
+    let results=key+"$results"
+    let slot=key+"$slot"
+    list.append(block_nodes,node(s,ast.Payload.Let(results),t.start,end,[launch])?)?
+    let zero=leaf(s,ast.Payload.IntegerLiteral("0"),t)?
+    list.append(block_nodes,node(s,ast.Payload.Var(slot),t.start,end,[zero])?)?
+    let value=node(s,ast.Payload.Index(),t.start,end,[leaf(s,ast.Payload.Name(results),t)?,leaf(s,ast.Payload.Name(slot),t)?])?
+    let store=node(s,assign.payload,assign.span.start,assign.span.end,[target.id,value])?
+    let commit=node(s,stmt.payload,stmt.span.start,stmt.span.end,[store])?
+    let inc=node(s,ast.Payload.Update("++"),t.start,end,[leaf(s,ast.Payload.Name(slot),t)?])?
+    let advance=node(s,ast.Payload.ExpressionStatement(),t.start,end,[inc])?
+    let writes=node(s,ast.Payload.Block(),body.span.start,end,[commit,advance])?
+    let replay=node(s,range.payload,range.span.start,range.span.end,list.snapshot(bounds))?
+    list.append(block_nodes,node(s,ast.Payload.For(),t.start,end,[loop.children[0],replay,writes])?)?
+    return node(s,ast.Payload.Block(),t.start,end,list.snapshot(block_nodes))
 }
 fn for_loop(s mut State) Result<ast.NodeId> {
     let t = take(s)?
@@ -1192,16 +1299,16 @@ fn attributed_statement(s mut State) Result<ast.NodeId> {
     var has_noinline = false
     for attr in list.snapshot(attrs) {
         if kind != "Function" && alg.contains(["inline","noinline","entry","test","bench"],attr) {
-            return err(failure(next,"E2002","function attribute used on a struct"))
+            return err(failure(s.data[s.pos],"E2002","function attribute used on a struct"))
         }
         if kind != "Struct" && attr == "repr=c" {
-            return err(failure(next,"E2002","@repr(C) attribute requires a struct declaration"))
+            return err(failure(s.data[s.pos],"E2002","@repr(C) attribute requires a struct declaration"))
         }
         if attr == "inline" { has_inline = true }
         if attr == "noinline" { has_noinline = true }
         text += " @" + attr
     }
-    if has_inline && has_noinline { return err(failure(next,"E2002","conflicting inline attributes")) }
+    if has_inline && has_noinline { return err(failure(s.data[s.pos],"E2002","conflicting inline attributes")) }
     var payload = ast.Payload.Function(text)
     if kind == "Struct" { payload = ast.Payload.Struct(text) }
     var location=ast.span(s.pool,s.source,first.start,old.span.end)?
@@ -1224,7 +1331,11 @@ fn extended_statement(s mut State) Result<ast.NodeId> {
             else { result = function(s)? }
             let old = ast.get(s.pool,result)?
             ast.replace(s.pool,result,ast.Payload.Function(ast.payload_text(old.payload)+" pub"),old.span,old.children)?
-        } else { return err(failure(s.data[s.pos],"E2002","pub requires function/struct/enum/interface")) }
+        } else if s.data[s.pos].kind == "const" {
+            result = binding(s)?
+            let old = ast.get(s.pool,result)?
+            ast.replace(s.pool,result,ast.Payload.Const(ast.payload_text(old.payload)+" pub"),old.span,old.children)?
+        } else { return err(failure(s.data[s.pos],"E2002","pub requires function/struct/enum/interface/const")) }
         let old = ast.get(s.pool,result)?
         ast.replace(s.pool,result,old.payload,ast.span(s.pool,s.source,t.start,old.span.end)?,old.children)?
         return ok(result)

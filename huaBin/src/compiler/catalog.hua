@@ -14,6 +14,7 @@ pub fn source_path(name string) string {
     if name == "std.iter" { return "src/std/iter.hua" }
     if name == "std.group" { return "src/std/group.hua" }
     if name == "std.result" { return "src/std/result.hua" }
+    if name == "std.router" { return "src/std/router.hua" }
     return ""
 }
 pub fn exports(module string) []string {

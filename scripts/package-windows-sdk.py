@@ -57,7 +57,7 @@ def archive_info(file):
     return {"format": version, "native_abi": abi, "crc32": crc}
 
 
-def require_x64(file):
+def require_x64(file, *, compiler=False):
     with file.open("rb") as image:
         if image.read(2) != b"MZ":
             raise ValueError(f"Not a Windows executable: {file}")
@@ -65,6 +65,12 @@ def require_x64(file):
         image.seek(int.from_bytes(image.read(4), "little"))
         if image.read(6) != b"PE\0\0\x64\x86":
             raise ValueError(f"Expected a Windows x64 image: {file}")
+        if compiler:
+            # PE32+ SizeOfStackReserve is 72 bytes into the optional header.
+            image.seek(18 + 72, os.SEEK_CUR)
+            reserve = image.read(8)
+            if len(reserve) != 8 or int.from_bytes(reserve, "little") < 64 * 1024 * 1024:
+                raise ValueError(f"Rebuild {file.name} with HUA_SDK_COMPILER_BUILD=1 (64 MiB stack)")
 
 
 def clean_environment():
@@ -72,6 +78,7 @@ def clean_environment():
     system_root = os.environ["SystemRoot"]
     env["PATH"] = os.path.join(system_root, "System32")
     env.pop("HUA_HOME", None)
+    env.pop("HUA_BUILD_BACKEND", None)
     env.pop("HUA_PATH", None)
     return env
 
@@ -125,9 +132,9 @@ def prepare_release_assets(sdk, release, record):
 
 
 def native_configuration(toolchain, build, sdk, copy):
-    for binary, name in (("generator", "hua-generator"), ("archive", "hua-archive")):
+    for binary, name in (("generator", "hua-generator"), ("archive", "hua-archive"), ("check", "hua-check")):
         source = build / f"{binary}.exe"
-        require_x64(source)
+        require_x64(source, compiler=True)
         copy(source, f"lib/compiler/{name}.exe", "native_compiler")
     for lib in ("libhua_semantics.a", "libhua_frontend.a"):
         copy(build / lib, f"lib/windows-x86_64/{lib}", "target_runtime")
@@ -158,8 +165,10 @@ def native_configuration(toolchain, build, sdk, copy):
         "generator": "lib/compiler/hua-generator.exe",
         "generator_mode": "modules-v1",
         "archive": "lib/compiler/hua-archive.exe",
+        "check": "lib/compiler/hua-check.exe",
         "generator_entry": "src/compiler/native_main.hua",
         "archive_entry": f"src/compiler/{ENTRY}",
+        "check_entry": "src/compiler/check_main.hua",
         "clang": clang,
         "clang_version": version,
         "linker": f"{target}/bin/ld.lld.exe",
@@ -200,6 +209,8 @@ def assemble(build, destination, toolchain=None):
         copy(ROOT / "LICENSE", "licenses/Hua.txt", "license")
         copy(ROOT / "src/timezone-data.NOTICE", "licenses/timezone-data.txt", "license")
         copy(ROOT / "scripts/hua-build.ps1", "bin/hua-build.ps1", "launcher")
+        copy(ROOT / "selfhost/cli_main.hua", "src/compiler/cli_main.hua", "cli_source")
+        copy(ROOT / "docs/Hua参考手册.html", "doc/Hua参考手册.html", "documentation")
         catalog = json.loads((ROOT / "selfhost/stdlib_manifest.json").read_text(encoding="utf-8"))
         source_modules = {}
         for item in catalog["source_modules"]:
@@ -211,7 +222,7 @@ def assemble(build, destination, toolchain=None):
                 raise ValueError(f"Invalid SDK module entry: {item!r}")
             source_modules[name] = item["sdk_path"]
             copy(ROOT / item["repo_path"], item["sdk_path"], "stdlib_source")
-        entries = (ENTRY, "native_main.hua", "format_main.hua") if toolchain else (ENTRY, "format_main.hua")
+        entries = (ENTRY, "native_main.hua", "format_main.hua", "check_main.hua") if toolchain else (ENTRY, "format_main.hua", "check_main.hua")
         for module in compiler_sources(*entries):
             copy(ROOT / "selfhost" / module, f"src/compiler/{module}", "compiler_source")
         copy(ROOT / "selfhost/contract.json", "src/compiler/contract.json", "compiler_contract")
@@ -220,13 +231,17 @@ def assemble(build, destination, toolchain=None):
             relative = f"examples/frontend_modules/{module}"
             copy(ROOT / relative, relative, "example")
 
-        def run(*args):
+        def run(*args, backend="host"):
             return subprocess.run(
-                [str(sdk / "bin/hua.exe"), *args], cwd=sdk, env=clean_environment(),
+                [str(sdk / "bin/hua.exe"), *args], cwd=sdk, env=dict(clean_environment(), HUA_BUILD_BACKEND=backend),
                 check=True, timeout=TIMEOUT, stdout=subprocess.PIPE, text=True,
                 encoding="utf-8",
             ).stdout.strip()
 
+        # Give SDK archives stable source IDs without leaking the scratch directory.
+        # The temporary package marker is not part of the installed compiler tree.
+        marker = sdk / "src/compiler/hua.package.json"
+        marker.write_text('{"schema":"hua.package.v1","name":"hua_tools","version":"1"}', encoding="utf-8")
         version = run("version")
         seed = sdk / "lib/bootstrap/compiler.huab"
         seed.parent.mkdir(parents=True)
@@ -283,6 +298,7 @@ def assemble(build, destination, toolchain=None):
             release["toolchain_inventory"] = "toolchain/files.json"
             manifest["native_release"] = release
 
+        marker.unlink()
         (sdk / "manifest.json").write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n",
         )
@@ -299,6 +315,12 @@ def assemble(build, destination, toolchain=None):
                 raise ValueError(f"Native archive compiler failed: {command.stdout} {command.stderr}")
             release["archive_probe"] = archive_info(sdk / probe)
             run("check", probe)
+            # Detect an old JSON-only compiler paired with a build-v1 host.
+            cli_probe = "cli-probe.huab"
+            message = run("build", entry, "-o", cli_probe, backend="hua")
+            if message != f"Built {cli_probe}" or (sdk / cli_probe).read_bytes() != (sdk / probe).read_bytes():
+                raise ValueError("Hua build driver differs from the archive compiler")
+            (sdk / cli_probe).unlink()
             (sdk / probe).unlink()
             run("build", "--release", entry, "-o", "native-probe.exe")
             output = subprocess.run([str(sdk / "native-probe.exe")], cwd=scratch,
@@ -309,6 +331,7 @@ def assemble(build, destination, toolchain=None):
             (sdk / "manifest.json").write_text(
                 json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n",
             )
+        run("doctor")
         # The completed package is moved onto its destination on the same volume.
         if destination.is_dir():
             destination.rmdir()

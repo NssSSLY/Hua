@@ -1,0 +1,174 @@
+# The host passes four facts before user arguments: exe, home, origin and validity.
+# Only builtin modules are safe here. A broken SDK must still be diagnosable.
+import std.os as os
+import std.io as io
+import std.fs as fs
+import std.json as json
+import std.crypto as crypto
+import std.encoding as encoding
+
+fn usage() string {
+    return "Hua language\n" +
+        "Usage: hua version\n" +
+        "       hua help | --help | --version\n" +
+        "       hua env [HUA_HOME|HUA_EXE|HUA_HOME_SOURCE|HUA_PLATFORM|HUA_DOC]\n" +
+        "       hua doctor\n" +
+        "       hua check <file.hua|file.huab>\n" +
+        "       hua ast <file.hua>\n" +
+        "       hua run <file.hua|file.huab> [--execution-profile default|compiler] [--report-budget] [--profile-cpu] [-- args...]\n" +
+        "       hua run --release <file.hua> [-- args...]\n" +
+        "       hua interpret <file.hua> [--execution-profile default|compiler] [--report-budget] [-- args...]\n" +
+        "       hua bytecode <file.hua|file.huab>\n" +
+        "       hua build <file.hua> [-o file.huab]\n" +
+        "       hua build --release <file.hua> [-o file.exe]\n" +
+        "       hua test <file.hua> [--filter text]\n" +
+        "       hua bench <file.hua> [--filter text] [--warmup N] [--samples N] [--iterations N] [--execution-profile default|compiler]\n" +
+        "       hua fmt [--check|--write] <file.hua>\n" +
+        "       hua pkg <lock|check> [dir]\n" +
+        "       hua pkg bind <python|cpp> ...\n" +
+        "       hua debug\n" +
+        "       hua lsp\n"
+}
+
+fn invalid() {
+    let written = io.write_err("error[E0004]: invalid command arguments\n" + usage())
+    if is_err(written) { os.exit(1) }
+    os.exit(2)
+}
+
+fn environment(args []string) {
+    let keys = ["HUA_HOME","HUA_EXE","HUA_HOME_SOURCE","HUA_PLATFORM","HUA_DOC"]
+    let home = args[1]
+    var doc = ""
+    if args[3] == "absolute" { doc = home + "/doc/Hua参考手册.html" }
+    let values = [home,args[0],args[2],os.platform()+"-"+os.arch(),doc]
+    for i in 0..len(keys) {
+        if len(args) == 5 {
+            print(keys[i]+"="+values[i])
+        } else if args[5] == keys[i] {
+            print(values[i])
+            return
+        }
+    }
+    if len(args) != 5 { invalid() }
+}
+
+fn field(obj Json, key string) string {
+    let v = json.get(obj,key)
+    if is_err(v) { return "" }
+    return unwrap_or(json.as_string(unwrap(v)),"")
+}
+
+fn size_of_file(path string) int {
+    let info = fs.stat(path)
+    if is_err(info) { return -1 }
+    let data = unwrap(info)
+    if field(data,"kind") != "file" { return -1 }
+    let bytes = json.get(data,"size_bytes")
+    if is_err(bytes) { return -1 }
+    return unwrap_or(json.as_int(unwrap(bytes)),-1)
+}
+
+fn verify(home string, files Json, relative string, role string) Result<void> {
+    let path = home + "/" + relative
+    let resolved = fs.canonical(path)
+    if is_ok(resolved) && unwrap(resolved) != fs.canonical(home)? + "/" + relative {
+        return err("unexpected file redirection: "+relative)
+    }
+    let size = size_of_file(path)
+    if size <= 0 { return err("missing or empty file: "+relative) }
+    let rec = json.get(files,relative)
+    if is_err(rec) || field(unwrap(rec),"role") != role { return err("invalid manifest entry: "+relative) }
+    let record = unwrap(rec)
+    let count = json.get(record,"bytes")
+    if is_err(count) || unwrap_or(json.as_int(unwrap(count)),-1) != size || size > 134217728 {
+        return err("invalid size: "+relative)
+    }
+    let blob = fs.read_bytes(path)
+    if is_err(blob) { return err("unreadable file: "+relative) }
+    if encoding.hex_encode(crypto.sha256(unwrap(blob))) != field(record,"sha256") {
+        return err("SHA-256 mismatch: "+relative)
+    }
+    return ok()
+}
+
+fn inspect(args []string) Result<void> {
+    let home = args[1]
+    if args[3] != "absolute" { return err("set HUA_HOME to an absolute SDK root or use SDK/bin/hua") }
+    let path = home + "/manifest.json"
+    let size = size_of_file(path)
+    if size <= 0 || size > 1048576 { return err("missing or invalid manifest.json; check HUA_HOME") }
+    let raw = fs.read_text(path)
+    if is_err(raw) { return err("cannot read manifest.json") }
+    let parsed = json.decode(unwrap(raw))
+    if is_err(parsed) || field(unwrap(parsed),"schema") != "hua.sdk.v1" { return err("invalid manifest.json schema or JSON") }
+    let manifest = unwrap(parsed)
+    let files = json.get(manifest,"files")?
+    let modules = json.get(manifest,"source_modules")?
+    let platform = os.platform()+"-"+os.arch()
+    if os.platform() == "windows" && field(manifest,"target") != platform { return err("SDK target mismatch: expected "+platform) }
+    let names = args[5:]
+    for name in names {
+        let rel = "src/std/"+name+".hua"
+        if field(modules,"std."+name) != rel { return err("incorrect registration: std."+name) }
+        if os.platform() == "windows" {
+            verify(home,files,rel,"stdlib_source")?
+        } else {
+            if size_of_file(home+"/"+rel) <= 0 || field(json.get(files,rel)?,"role") != "stdlib_source" { return err("invalid module: "+rel) }
+        }
+    }
+    print("OK standard modules",len(names))
+    if os.platform() == "windows" {
+        if unwrap_or(fs.canonical(args[0]),"") != unwrap_or(fs.canonical(home+"/bin/hua.exe"),"") {
+            return err("HUA_HOME disagrees with the running hua.exe; check PATH or unset HUA_HOME")
+        }
+        verify(home,files,"bin/hua.exe","host")?
+        verify(home,files,"src/compiler/cli_main.hua","cli_source")?
+        verify(home,files,"bin/wasmtime.dll","host_dependency")?
+        verify(home,files,"lib/bootstrap/compiler.huab","compiler_seed")?
+        verify(home,files,"lib/compiler/format.huab","formatter")?
+        verify(home,files,"doc/Hua参考手册.html","documentation")?
+        print("OK host, compiler seed, formatter and documentation")
+        if is_ok(json.get(manifest,"native_release")) {
+            verify(home,files,"lib/compiler/release.huab","release_driver")?
+            verify(home,files,"lib/compiler/hua-archive.exe","native_compiler")?
+            verify(home,files,"lib/compiler/hua-generator.exe","native_compiler")?
+            verify(home,files,"lib/compiler/hua-check.exe","native_compiler")?
+            for tool in ["clang++.exe","clang-23.exe","ld.lld.exe"] {
+                if size_of_file(home+"/toolchain/windows-x86_64/bin/"+tool) <= 0 { return err("missing native tool: "+tool) }
+            }
+            print("OK native drivers and tool presence")
+        } else {
+            print("SKIP optional native tools")
+        }
+    }
+    return ok()
+}
+
+fn main() {
+    let args = os.args()
+    if len(args) < 5 { invalid() }
+    let cmd = args[4]
+    if cmd == "env" && len(args) <= 6 {
+        environment(args)
+        return
+    }
+    if cmd != "doctor" && len(args) != 5 { invalid() }
+    if cmd == "version" || cmd == "--version" {
+        print("Hua 0.1.0-dev\nspec 0.1\nabi 1\nbytecode 6")
+    } else if cmd == "help" || cmd == "--help" {
+        let written = io.write(usage())
+        if is_err(written) { os.exit(1) }
+    } else if cmd == "doctor" {
+        print("HUA_HOME="+args[1])
+        let status = inspect(args)
+        if is_err(status) {
+            let written = io.write_err("error[E0001]: hua doctor: "+unwrap_err(status)+"\n")
+            if is_err(written) { os.exit(1) }
+            os.exit(1)
+        }
+        print("OK Hua SDK")
+    } else {
+        invalid()
+    }
+}

@@ -39,7 +39,7 @@ fn intrinsic(text string) bool {
         let parts = strings.split(rules.cut(n,5,len(n)),"$")
         return len(parts)==2 && is_some(signatures.signature("builtin:std."+parts[0]+"#"+parts[1]))
     }
-    return n=="task_start" || n=="$task_move" || n=="task_await" || n=="task_group_begin" || n=="task_group_end" || catalog.core(n)
+    return n=="task_start" || n=="$task_move" || n=="task_await" || n=="task_group_begin" || n=="task_group_end" || text=="$core$parallel_map" || text=="$core$simd_check" || catalog.core(n)
 }
 fn valid_type(c Catalog, t string, depth int) bool {
     if depth>64 || !small(t,true) { return false }

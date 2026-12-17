@@ -1,11 +1,26 @@
 # Hua 0.1.0-dev
 
+**[Hua 离线参考手册](docs/Hua参考手册.html)**　下载或在本地双击打开，按 Ctrl+K 搜索语法、模块和方法。单个 HTML 文件可独立使用。
+
 从设计思想开始系统学习、检查每项规则，请先读 [Hua语言百科与设计核对](docs/语言百科与设计核对.md)：36章、207个编号条目，已有内容填入，未定结论留空，可逐项确认。
 
 
-轻量系统脚本语言。当前完成 **前端、基础语义、Map/多返回/Result/Optional 常用语义、栈式字节码 VM、`.huab` 文件读写、本地源码/Native/WASM 模块加载，以及程序输入/文本与二进制文件/字符串/JSON/动态列表/缓冲标准库，以及可选嵌入式 Python Bridge；本轮加入 interface/enum/match、泛型、闭包/defer、精确数值与固定数组布局**。
+Hua 是静态类型的轻量系统脚本语言。默认用寄存器 VM 运行源码，也支持 AST 解释、独立 HUAB 和原生发布。Hua 编译器已在 Windows 上验证两代自举产物一致。当前随仓 SDK 含 35 个内建模块和 11 个纯 Hua 源码模块。
 
-D002-c/E5已接入可恢复Task、共享FIFO计算域、定时器及Task内文件阻塞适配，两执行器/无源码HUAB均验证。可运行 [异步文件示例](examples/async_file.hua)，运行命令与 [POSIX实测条件](docs/开发与运行指南.md#posix-verification)见运行指南；连接/设备/公开Event与POSIX验收后续推进。
+在 Windows x64 的 PowerShell 中进入仓库根目录，使用随仓 SDK 运行示例。未设置 `HUA_HOME` 时，命令会从自身所在的 `bin` 目录定位 SDK。若已安装多个版本，先用 `env` 核对实际路径。
+
+```powershell
+.\huaBin\bin\hua.exe help
+.\huaBin\bin\hua.exe version
+.\huaBin\bin\hua.exe env
+.\huaBin\bin\hua.exe doctor
+.\huaBin\bin\hua.exe run .\examples\iter_group_result.hua
+.\huaBin\bin\hua.exe run .\examples\router.hua
+```
+
+要先生成字节码再运行，可执行 `hua build .\examples\hello.hua -o .\hello.huab`，随后执行 `hua run .\hello.huab`。完整 Windows SDK 默认使用 Hua 编写的[归档编译器](selfhost/archive_main.hua)，[后端选择与输出规则](docs/开发与运行指南.md#使用-hua-编译器生成字节码)见开发指南。
+
+[泛型与结果组合](examples/iter_group_result.hua)展示按需读取和分组。[HTTP 路由](examples/router.hua)展示参数匹配和中间件，最后输出 `Hello, Hua`。更多用法见[开发指南](docs/开发与运行指南.md#sdk-quick-run)、[路由参考](docs/标准库与内建接口.md#router)和[异步文件示例](examples/async_file.hua)。
 
 写好第一个程序后：保存为main.hua，在它所在目录的VS Code终端输入 `hua run .\main.hua`。 Windows 原生 SDK 可用 `hua run --release .\main.hua` 一次完成原生构建与运行。详细步骤和找不到hua时的处理见 [第一个程序怎么运行](docs/开发与运行指南.md)。
 
@@ -34,7 +49,7 @@ D002-c/E5已接入可恢复Task、共享FIFO计算域、定时器及Task内文�
 `check` 加载完整本地依赖图，再检查作用域、声明、可变性、函数签名和已知基础类型。
 `ast` 只解析当前文件；`run` 在全部依赖通过语义检查后编译为指令并交给 VM 执行。
 `interpret` 保留原解释器供对照；`bytecode` 只显示指令，不执行。
-退出码：0 成功，1 输入/读取/检查/执行或普通入口Err，2 命令用法错误，3 内部故障。默认main无需返回；可选Result<void>入口可用?传播失败，int返回保持旧行为。公开Hua编译器入口为selfhost/compiler_main.hua，运行方式与错误分类见 [A06公开入口](docs/开发与运行指南.md#a06-public-entry)。
+退出码：0 成功，1 输入/读取/检查/执行或普通入口Err，2 命令用法错误，3 内部故障。默认main无需返回；可选Result<void>入口可用?传播失败，int返回保持旧行为。公开Hua编译器入口为selfhost/compiler_main.hua，运行方式与错误分类见 [A06公开入口](docs/语言设计与类型规则.md#a06-entry-contract)。
 
 ## 构建
 
@@ -111,7 +126,7 @@ Bytes 保存任意字节，Buffer 支持追加文本/小端整数，List<T> 支�
 ```
 
 示例写入 17 字节并读回验证，输出与解释器对照见 [字节与容器合同](docs/标准库与内建接口.md)。
-2026-10-22：Hua编写的完整编译器（[selfhost/archive_main.hua](selfhost/archive_main.hua)）已在Windows本机编译自身并到达代际不动点（第二、第三代HUAB逐字节相同，2026-10-23在本机约203–208秒）；复现步骤见[开发指南](docs/开发与运行指南.md)，现状与边界见[项目概览](docs/项目概览与进度.md#current-bootstrap-evidence)。
+[Hua 归档编译器](selfhost/archive_main.hua)已在 Windows 编译自身。原生归档器生成 C2，VM 运行 C2 生成 C3，两份 HUAB 逐字节一致。[复现步骤](docs/开发与运行指南.md#bootstrap-current) · [最近验收](docs/项目概览与进度.md#current-bootstrap-evidence)
 
 ## 本地模块
 
@@ -179,16 +194,16 @@ Lexer 用 depth 计数处理嵌套，并记录各层普通/文档闭合标记；
 - 固定数值/bool/嵌套数组使用连续小端布局；非平凡元素仍是受管理 Value 槽位，不等于 C ABI 布局。
 - 已有局部 Optional 分支/循环/早退收窄和已知调用的返回写能力推断；动态函数、深层字段别名仍保守。Optional<Result>、Map 直接 Result 值、通用 Tuple 尚未实现。
 - ref/ptr 执行、unsafe 内存操作及复杂 FFI 仍未实现。
-- 本地源码/Native/WASM 与 std.os/io/fs/strings/json/bytes/buffer/list 已加载；包管理、选择导入及其他标准模块尚未实现。
-- `.huab` 是完整可执行程序，不能作为 import 模块；尚无自动磁盘编译缓存；局部函数与结构已执行，闭包捕获只读快照。
-- GC/async/parallel/SIMD 当前合同见 Phase 10；事件循环、通用自动 SIMD、Web/AI 库、LLVM 后端和 AOT 尚未完成。
-- VM 默认最多 1,000,000 条指令、128 层函数调用；超限 E4099。
+- 可导入本地 Hua 模块、标准库与外部包。用 `hua pkg bind` 生成 C/C++ 或 Python 绑定，详见[开发指南](docs/开发与运行指南.md)。
+- `.huab` 可直接执行。跨模块复用请使用[源码模块](docs/开发与运行指南.md#a08-module-usage)。
+- `hua build --release` 可生成原生程序。[原生发布与缓存](docs/VM与自举性能改造分析.md#native-release-route-20261114)列出适用范围。
+- 默认每个 VM 执行器最多 1,000,000 条指令。用户函数调用深度在 Windows 为 1,024 层，其他平台源码默认 128 层，超限报 E4099。
 - 本地模块图最多 128 文件/64 依赖层/64 MiB 源码，单文件 16 MiB。
 - check 不是完整静态类型证明；动态值、索引、别名和数值边界仍需运行时检查。
 
 ## S1a：本地路径与文件状态
 
-新增`std.path.join/normalize/basename/dirname/ext/relative`和`std.fs.stat/rename/replace/temp_file`；当前15模块/125函数。路径为宿主纯词法处理；rename不覆盖，replace同卷普通文件改名，temp排他创建并关闭，由调用者删除。
+新增`std.path.join/normalize/basename/dirname/ext/relative`和`std.fs.stat/rename/replace/temp_file`。路径为宿主纯词法处理；rename不覆盖，replace同卷普通文件改名，temp排他创建并关闭，由调用者删除。
 
 ```powershell
 .\tests\build\hua.exe check .\examples\local_paths.hua
@@ -198,7 +213,7 @@ Lexer 用 depth 计数处理嵌套，并记录各层普通/文档闭合标记；
 .\tests\build\hua.exe run .\tests\build\local_paths.huab
 ```
 
-输出`b demo.txt .txt`和`file 8`。错误、资源和平台边界见 [S1a合同](docs/标准库与内建接口.md#s1a路径与文件状态详细合同)。本次Windows验收；POSIX/第二卷未实测，不承诺断电持久提交。下一切片S1b JSON/配置。
+输出`b demo.txt .txt`和`file 8`。错误、资源和平台边界见 [S1a合同](docs/标准库与内建接口.md#s1a路径与文件状态详细合同)。本次Windows验收；POSIX/第二卷未实测，不承诺断电持久提交。
 
 ## 工程目录
 
@@ -230,7 +245,7 @@ HUAB 写入 v6、读取 v1–v6；Native ABI 仍为 1。
 
 ## Phase 9 语言与类型示例
 
-接口符合性、带数据枚举与穷尽 match、显式用户泛型、局部函数/结构、词法块 defer 已可在两种执行器与 HUAB 中使用。
+接口符合性、带数据枚举与穷尽 match、显式泛型和跨模块调用推断、局部函数/结构、词法块 defer 已可在两种执行器与 HUAB 中使用。
 精确数值和固定数组支持范围/溢出检查及 sizeof/alignof；已知调用图推断容器返回写能力。
 
 ```powershell
@@ -245,7 +260,7 @@ HUAB 写入 v6、读取 v1–v6；Native ABI 仍为 1。
 
 专用地址稳定GC已接入。async/await/spawn、Task<T>、结构化taskgroup，以及std.task取消/毫秒超时/all/race可运行。
 parallel for支持独立数组计算，最多8线程块；simd for为受检查提示，std.simd.add/sub/mul使用实际SSE2浮点向量运算，无SSE2时采用标量后备。
-标准库125接口、HUAB writer6/reader1–6；Native ABI1与可选Python接口不变。任务采用私有深复制快照，禁止跨任务可变借用/全局写入、stdin和后台Native/WASM/Python调用。事件循环、async方法、Channel、通用自动SIMD仍待完成。
+任务隔离和资源移交见[运行时协议](docs/运行时与扩展设计.md#task-move)。读取旧程序或分发新产物前，请核对 [HUAB 版本与兼容范围](docs/运行时与扩展设计.md#current-huab-contract)。
 
 ```powershell
 .\tests\build\hua.exe run .\examples\concurrency.hua
@@ -270,8 +285,8 @@ hua test .\examples\hello.hua   # 运行文件中的 @test 函数（无则输出
 code --install-extension .\tests\build\hua-language-0.1.0.vsix
 ```
 
-安装包不存在时运行 `python .\scripts\package-vscode.py`。首次构建请先用build.ps1（默认生成tests/build，可指定-BuildDirectory tests/build-python-off）或前文CMake方式生成核心；其他构建可传安装脚本-BuildDirectory，例如 `.\scripts\install-local.ps1 -BuildDirectory tests/build -AddToUserPath`。配置用户PATH后重新打开其他终端/VS Code。安装目录选择、缺文件处理与本机验证见 [开发与运行指南](docs/开发与运行指南.md#安装入口验证2026-10-07)。
-基础插件源码在 [editors/vscode](editors/vscode/README.md)：高亮、片段、保存检查和检查/运行/构建命令；无LSP、定义跳转或调试器。
+安装包不存在时运行 `python .\scripts\package-vscode.py`。首次构建请先用build.ps1（默认生成tests/build，可指定-BuildDirectory tests/build-python-off）或前文CMake方式生成核心；其他构建可传安装脚本-BuildDirectory，例如 `.\scripts\install-local.ps1 -BuildDirectory tests/build -AddToUserPath`。配置用户PATH后重新打开其他终端/VS Code。安装目录选择、缺文件处理与本机验证见 [开发与运行指南](docs/开发与运行指南.md#windows-install-current)。
+[VS Code 插件](editors/vscode/README.md)通过 `hua lsp` 提供实时诊断、补全和跨模块定义跳转，也提供检查、运行与构建命令。
 Hua编写的 [词法器](selfhost/lexer.hua) 已能扫描自身源码；135输入、541项进程检查对照C++/解释器/VM/移除源码后的HUAB。插件6项针对性测试及真实VS Code隔离安装通过。
 
 ```powershell
@@ -286,10 +301,10 @@ python .\tools\hua_frontend.py check .\examples\frontend_modules\main.hua --hua 
 
 上述check由Hua分析、不执行输入，输出类型JSON；公共hua.exe check继续用C++前端。C05-L1已生成可校验VM核心树；C06-BC1已由Hua生成/验证指令，C07已提供当前子集完整HUAB容器编码；当前源码完整自举已在本机跑通（C2=C3逐字节相同），C09覆盖与正式验收待补，现有C++ Runtime保留。安装、限制与分阶段路线见 [开发与自举指南](docs/开发与运行指南.md)。
 
-错误基础新增Result<void,E>与只读std.error.Value，默认string错误保持。当前16标准模块/141函数。运行`.\tests\build\hua.exe run .\examples\error_foundation.hua`；[Error接口与逐接口盘点](docs/标准库与内建接口.md#standard-error-contract)、[本轮验收与边界](docs/项目概览与进度.md#er-foundation-verification)。普通HUAB写6，新错误能力写7，读1–7；Native ABI1保持。
+错误处理支持 `Result<void,E>`、只读的 `std.error.Value` 和默认的字符串错误。运行 `.\huaBin\bin\hua.exe run .\examples\error_foundation.hua` 查看用法。[Error 接口](docs/标准库与内建接口.md#standard-error-contract) · [Result 组合](docs/标准库与内建接口.md#result-combinators) · [历史验收](.codex-sync/knowledge/planning/2026-10-20-consolidation/originals/docs/项目概览与进度.md#er-foundation-verification)
 
-同步文件句柄已完成D002-b：新增std.file的File/IOFailure与12接口，当前17模块/153函数。
-运行 `.\tests\build\hua.exe run .\examples\file_stream.hua`（在当前目录创建/覆盖hua-file-demo.bin）；[File接口](docs/标准库与内建接口.md#standard-file-contract)、[所有权/GC/额度](docs/运行时与扩展设计.md#d002-file-runtime)、[验收](docs/项目概览与进度.md#d002-b-verification)。普通HUAB6、Error7、File8，读取1–8；已有安装应部署新版核心。异步/E5和其他公开资源后置。
+`std.file` 提供文件句柄 `File` 和错误类型 `IOFailure`。
+运行 `.\huaBin\bin\hua.exe run .\examples\file_stream.hua` 会在当前目录创建或覆盖 `hua-file-demo.bin`。[File 接口](docs/标准库与内建接口.md#standard-file-contract) · [所有权与配额](docs/运行时与扩展设计.md#d002-file-runtime) · [历史验收](.codex-sync/knowledge/planning/2026-10-20-consolidation/originals/docs/项目概览与进度.md#d002-b-verification)
 
 Hua最小降级命令（先分析输入，再输出核心JSON，不运行输入）：
 
@@ -297,7 +312,7 @@ Hua最小降级命令（先分析输入，再输出核心JSON，不运行输入�
 python .\tools\hua_frontend.py lower .\examples\frontend_modules\main.hua --hua .\tests\build\hua.exe -o .\tests\build\frontend.core.json
 ```
 
-查看 [C05使用与测试适配](docs/开发与运行指南.md#c05-usage) 和 [核心树合同](docs/设计决策与未决事项.md#c05-minimal-lowering)。测试适配的字节码/HUAB仍由C++生成，生产CLI保持现有路径。
+查看 [C05使用与测试适配](docs/开发与运行指南.md#c05-usage) 和 [核心树合同](docs/语言设计与类型规则.md#c05-core-rules)。测试适配的字节码/HUAB仍由C++生成，生产CLI保持现有路径。
 
 Hua指令生成命令（不执行输入；输出已回填/验证的指令JSON）：
 
@@ -305,7 +320,7 @@ Hua指令生成命令（不执行输入；输出已回填/验证的指令JSON）
 python .\tools\hua_frontend.py emit .\examples\frontend_modules\main.hua --hua .\tests\build\hua.exe -o .\tests\build\frontend.bytecode.json
 ```
 
-查看[C06命令与指令加载器](docs/开发与运行指南.md#c06-usage)。Hua已生成指令，C07完整容器/样例已验，完整自身预算及C08代际仍待；[A/B阶段仍未整体验收](docs/设计决策与未决事项.md#abc-current-status)，基础库可独立推进。
+查看[各阶段命令](docs/开发与运行指南.md#c06-usage)和[指令验证规则](docs/运行时与扩展设计.md#c06-bytecode-contract)。
 
 
 Hua完整HUAB构建（当前SB1/BC1，不执行输入）：
@@ -315,4 +330,4 @@ python tools/hua_frontend.py build examples/frontend_modules/main.hua --hua test
 .\tests\build\hua.exe run .\tests\build\frontend-hua.huab
 ```
 
-示例输出`2 2`。Hua完成分析、降级、指令与二进制编码，Python监督/独立读取/安全发布；[用法](docs/开发与运行指南.md#c07-usage)。完整自身已在本机跑通（见[自举现状](docs/项目概览与进度.md#current-bootstrap-evidence)），正式C08/C09验收待补。
+示例输出 `2 2`。Hua 完成分析、降级、指令生成与二进制编码。Python 驱动负责监督、独立读取与发布。[两代自举复现](docs/开发与运行指南.md#bootstrap-current) · [C2/C3、G2/G3、A2/A3 对照结果](docs/项目概览与进度.md#current-bootstrap-evidence)

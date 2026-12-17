@@ -10,7 +10,8 @@
     "std.conc": "src/std/conc.hua",
     "std.iter": "src/std/iter.hua",
     "std.group": "src/std/group.hua",
-    "std.result": "src/std/result.hua"
+    "std.result": "src/std/result.hua",
+    "std.router": "src/std/router.hua"
   },
   "files": {
     "src/std/alg_integer.hua": { "role": "stdlib_source" },
@@ -22,6 +23,7 @@
     "src/std/conc.hua": { "role": "stdlib_source" },
     "src/std/iter.hua": { "role": "stdlib_source" },
     "src/std/group.hua": { "role": "stdlib_source" },
-    "src/std/result.hua": { "role": "stdlib_source" }
+    "src/std/result.hua": { "role": "stdlib_source" },
+    "src/std/router.hua": { "role": "stdlib_source" }
   }
 }

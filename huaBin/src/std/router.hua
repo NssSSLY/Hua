@@ -1,0 +1,223 @@
+# HTTP 路由。注册时编译路径和中间件，分发时只创建本次请求的参数表。
+import std.alg as alg
+import std.bytes as bytes
+import std.error as error
+import std.http as http
+import std.list as list
+import std.strings as s
+
+pub struct Request {
+    method string
+    target string
+    body Bytes
+    header fn(string) -> string?
+    params map[string]string
+}
+
+pub struct Response {
+    status int
+    headers map[string]string
+    body Bytes
+}
+
+pub struct Route {
+    method string
+    pattern string
+    handle fn(Request) -> Response
+}
+
+pub struct Middleware {
+    run fn(Request,fn(Request) -> Response) -> Response
+}
+
+pub struct Router {
+    dispatch fn(Request) -> Response
+}
+
+pub fn request(method string, target string) Request {
+    return Request{method:method, target:target, body:bytes.from_text(""),
+        header:fn(name string) string? { return nil }, params:map[string]string{}}
+}
+
+# 按需读取原请求头。连接的写入、关闭和超时仍由调用方处理。
+pub fn incoming(raw http.IncomingRequest) Request {
+    return Request{method:http.request_method(raw), target:http.request_target(raw),
+        body:http.request_body(raw), params:map[string]string{},
+        header:fn(name string) string? { return http.request_header(raw,name) }}
+}
+
+pub fn text(status int, body string) Response {
+    var headers = map[string]string{}
+    headers["Content-Type"] = "text/plain; charset=utf-8"
+    return Response{status:status, headers:headers, body:bytes.from_text(body)}
+}
+
+pub fn route(method string, pattern string, handle fn(Request) -> Response) Route {
+    return Route{method:method, pattern:pattern, handle:handle}
+}
+
+struct Pattern {
+    parts []string
+    shape string
+    rank string
+}
+
+struct Endpoint {
+    names []string
+    handle fn(Request) -> Response
+}
+
+struct Table {
+    exact map[string]bool
+    dynamic map[int][]Pattern
+    by_path map[string]map[string]Endpoint
+    allow map[string]string
+}
+
+fn problem(code string, detail string) error.Value {
+    return unwrap(error.make("router",code,detail))
+}
+
+fn valid_method(method string) bool {
+    if method == "" { return false }
+    for c in s.chars(method) {
+        if !s.is_ascii_alnum(c) && !s.contains("!#$%&'*+-.^_`|~",c) { return false }
+    }
+    return true
+}
+
+fn valid_name(name string) bool {
+    if name == "" { return false }
+    let chars = s.chars(name)
+    if s.is_ascii_digit(chars[0]) { return false }
+    for c in chars {
+        if c != "_" && !s.is_ascii_alnum(c) { return false }
+    }
+    return true
+}
+
+fn valid_path(path string) bool {
+    if !s.starts_with(path,"/") || s.contains(path,"//") || s.contains(path,"\\") { return false }
+    for c in s.codepoints(path) {
+        if c <= 32 || c == 127 || c == 35 || c == 63 { return false }
+    }
+    return true
+}
+
+fn parse(pattern string) Result<Pattern,error.Value> {
+    if !valid_path(pattern) { return err(problem("invalid_path",pattern)) }
+    let parts = s.split(pattern,"/")
+    var seen = map[string]bool{}
+    var rank = ""
+    var shape = ""
+    for i in 1..len(parts) {
+        let part = parts[i]
+        if s.starts_with(part,":") {
+            let name = s.trim_prefix(part,":")
+            if !valid_name(name) || has(seen,name) { return err(problem("invalid_parameter",part)) }
+            seen[name] = true
+            rank += "0"
+            shape += "/:"
+        } else {
+            rank += "1"
+            shape += "/" + part
+        }
+    }
+    return ok(Pattern{parts:parts, shape:shape, rank:rank})
+}
+
+fn matches(p Pattern, path []string) bool {
+    if len(p.parts) != len(path) { return false }
+    for i in 1..len(path) {
+        if s.starts_with(p.parts[i],":") {
+            if path[i] == "" { return false }
+        } else if p.parts[i] != path[i] { return false }
+    }
+    return true
+}
+
+fn dispatch(table Table, req Request) Response {
+    let path = s.split_n(req.target,"?",2)[0]
+    if !valid_method(req.method) || !valid_path(path) || s.contains(req.target,"#") {
+        return text(400,"Bad Request")
+    }
+    var key = path
+    # 静态路径直接命中。动态路径只检查段数相同的候选项。
+    var parts []string = []
+    if !has(table.exact,path) {
+        parts = s.split(path,"/")
+        if !has(table.dynamic,len(parts)) { return text(404,"Not Found") }
+        var rank = ""
+        for pattern in unwrap(table.dynamic[len(parts)]) {
+            if pattern.rank > rank && matches(pattern,parts) {
+                key = pattern.shape
+                rank = pattern.rank
+            }
+        }
+        if rank == "" { return text(404,"Not Found") }
+    }
+    let methods = unwrap(table.by_path[key])
+    if !has(methods,req.method) {
+        var reply = text(405,"Method Not Allowed")
+        reply.headers["Allow"] = unwrap(table.allow[key])
+        return reply
+    }
+    let endpoint = unwrap(methods[req.method])
+    var params = map[string]string{}
+    for i in 1..len(parts) {
+        let part = endpoint.names[i]
+        if s.starts_with(part,":") { params[s.trim_prefix(part,":")] = parts[i] }
+    }
+    let handle = endpoint.handle
+    return handle(Request{method:req.method, target:req.target, body:req.body, header:req.header, params:params})
+}
+
+fn wrap(layer Middleware, next fn(Request) -> Response) fn(Request) -> Response {
+    return fn(req Request) Response {
+        let run = layer.run
+        return run(req,next)
+    }
+}
+
+pub fn compile(routes []Route, layers []Middleware) Result<Router,error.Value> {
+    var exact = map[string]bool{}
+    var buckets = map[int]List<Pattern>{}
+    var by_path = map[string]map[string]Endpoint{}
+    var allow = map[string]string{}
+    for item in routes {
+        if !valid_method(item.method) { return err(problem("invalid_method",item.method)) }
+        let p = parse(item.pattern)?
+        if !has(by_path,p.shape) {
+            by_path[p.shape] = map[string]Endpoint{}
+            if s.contains(p.rank,"0") {
+                let count = len(p.parts)
+                if !has(buckets,count) {
+                    var empty []Pattern = []
+                    buckets[count] = list.from_slice(empty)
+                }
+                unwrap(list.append(unwrap(buckets[count]),p))
+            } else { exact[p.shape] = true }
+        }
+        var methods = unwrap(by_path[p.shape])
+        if has(methods,item.method) { return err(problem("duplicate_route",item.method+" "+item.pattern)) }
+        methods[item.method] = Endpoint{names:p.parts,handle:item.handle}
+        by_path[p.shape] = methods
+    }
+    for key, methods in by_path {
+        var names []string = []
+        var values = list.from_slice(names)
+        for method, endpoint in methods { unwrap(list.append(values,method)) }
+        allow[key] = s.join(unwrap(alg.sorted(list.snapshot(values))),", ")
+    }
+    var dynamic = map[int][]Pattern{}
+    for count, bucket in buckets { dynamic[count] = list.snapshot(bucket) }
+    let table = Table{exact:exact,dynamic:dynamic,by_path:by_path,allow:allow}
+    var chain fn(Request) -> Response = fn(req Request) Response { return dispatch(table,req) }
+    for i in 0..len(layers) { chain = wrap(layers[len(layers)-1-i],chain) }
+    return ok(Router{dispatch:chain})
+}
+
+pub fn serve(router Router, req Request) Response {
+    let run = router.dispatch
+    return run(req)
+}

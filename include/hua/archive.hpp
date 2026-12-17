@@ -12,5 +12,6 @@ struct BytecodeImage {
 void verify_bytecode(const Bytecode& code, const SemanticModel& model);
 void write_huab(const std::filesystem::path& path, const Bytecode& code,
                 const SemanticModel& model, const std::vector<const Source*>& sources);
+BytecodeImage read_embedded_huab(std::string_view data);
 BytecodeImage read_huab(const std::filesystem::path& path);
 }

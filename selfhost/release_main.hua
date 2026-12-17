@@ -296,7 +296,7 @@ fn build(args []string) Result<BuildReceipt> {
     var policy = "native-units-v2"
     if unwrap_or(unwrap_or(os.getenv("HUA_SDK_COMPILER_BUILD"),nil),"") == "1" {
         let entry = path.basename(source)?
-        if entry == "native_main.hua" || entry == "archive_main.hua" {
+        if entry == "native_main.hua" || entry == "archive_main.hua" || entry == "check_main.hua" {
             stack_flag = "-Wl,--stack,67108864"
             policy = policy + ":sdk-compiler-64m"
         }

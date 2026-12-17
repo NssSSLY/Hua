@@ -110,6 +110,886 @@
       "phase": "static",
       "source": "ok()\n",
       "error": "E3004"
+    },
+    {
+      "id": "B1_MIXED",
+      "title": "混合字段、切片、Map 与丢弃位",
+      "source": "struct Box { x int }\nfn main(){\n var b=Box{x:1}\n var a []int=[2,3]\n var m=map[int]int{0:4}\n b.x,a[0],m[1],_=a[0],unwrap(m[0]),b.x,9\n print(b.x,a[0],unwrap(m[1]))\n}\n",
+      "output": "2 4 1\n",
+      "phase": "execute"
+    },
+    {
+      "id": "B1_ORDER",
+      "title": "先定位再求值与重复目标",
+      "source": "fn mark(n int) int {print(n)\nreturn n}\nfn main(){\n var a []int=[1,2]\n a[mark(0)],a[mark(1)]=mark(8),mark(9)\n a[0],a[0]=a[1],a[0]\n print(a[0],a[1])\n}\n",
+      "output": "0\n1\n8\n9\n8 9\n",
+      "phase": "execute"
+    },
+    {
+      "id": "B1_FIXED",
+      "title": "固定数组交换",
+      "source": "fn main(){\n var a [2]int=[2,3]\n a[0],a[1]=a[1],a[0]\n print(a[0],a[1])\n}\n",
+      "output": "3 2\n",
+      "phase": "execute"
+    },
+    {
+      "id": "B1_DEFER",
+      "title": "先捕获参数再逆序清理",
+      "source": "fn mark(n int) int {print(n)\nreturn n}\nfn main(){\n var i=2\n defer print(\"last\",mark(i))\n i=3\n defer print(\"first\",i)\n print(\"body\")\n}\n",
+      "output": "2\nbody\nfirst 3\nlast 2\n",
+      "phase": "execute"
+    },
+    {
+      "id": "B1_ERROR",
+      "title": "异常出口按逆序清理",
+      "source": "fn main(){\n defer print(\"last\")\n defer print(\"first\")\n let n=0\n print(1//n)\n}\n",
+      "output": "first\nlast\n",
+      "phase": "runtime",
+      "error": "E4004"
+    },
+    {
+      "id": "B1_TRY",
+      "title": "早退不提交并执行清理",
+      "source": "var a []int=[1,2]\nfn bad() Result<int>{return err(\"bad\")}\nfn act() Result<int>{\n defer print(\"cleanup\")\n a[0],a[1]=7,bad()?\n return ok(0)\n}\nprint(unwrap_err(act()))\nprint(a[0],a[1])\n",
+      "output": "cleanup\nbad\n1 2\n",
+      "phase": "execute"
+    },
+    {
+      "id": "B1_DEFER_FAIL",
+      "title": "清理失败后仍执行其余清理",
+      "source": "fn bad() Result<int>{return err(\"bad\")}\nfn main(){\n defer print(\"last\")\n defer unwrap(bad())\n print(\"body\")\n}\n",
+      "output": "body\nlast\n",
+      "phase": "runtime",
+      "error": "E4009"
+    },
+    {
+      "id": "B1_IO",
+      "title": "延迟标准库写文件",
+      "source": "import std.fs as fs\nfn main(){\n defer fs.write_text(\"deferred.txt\",\"done\")\n print(\"before\")\n}\n",
+      "output": "before\n",
+      "phase": "execute"
+    },
+    {
+      "id": "B1_TASK",
+      "title": "任务内多重清理",
+      "source": "async fn work() int {\n defer print(\"last\")\n defer print(\"first\")\n return 5\n}\nfn main(){\n taskgroup {spawn work()}\n print(\"joined\")\n}\n",
+      "output": "first\nlast\njoined\n",
+      "phase": "execute"
+    },
+    {
+      "id": "B1_BOUNDS",
+      "title": "越界先于右值求值",
+      "source": "fn rhs() int{print(\"wrong\")\nreturn 1}\nfn main(){\n var a []int=[1,2]\n a[0],a[2]=rhs(),4\n}\n",
+      "output": "",
+      "phase": "runtime",
+      "error": "E4006"
+    },
+    {
+      "id": "B1_MAP",
+      "title": "局部 Map 插入、覆盖和重复键",
+      "source": "fn main(){\n var m=map[int]int{0:7}\n m[0],m[1]=5,6\n m[1],m[1]=2,3\n print(unwrap(m[0]),unwrap(m[1]))\n}\n",
+      "output": "5 3\n",
+      "phase": "execute"
+    },
+    {
+      "id": "B1_ALIAS",
+      "title": "切片别名与动态索引快照",
+      "source": "fn main(){\n var a []int=[1,0]\n var b=a\n a[a[0]],b[a[1]]=b[1],a[0]+2\n print(a[0],a[1])\n}\n",
+      "output": "3 0\n",
+      "phase": "execute"
+    },
+    {
+      "id": "B1_EXIT",
+      "title": "循环退出与块末延迟调用",
+      "source": "fn show(n int){print(n)}\nfn main(){\n for i in 0..4 {\n  defer show(i)\n  if i==0 {continue}\n  if i==2 {break}\n  defer show(9)\n }\n}\n",
+      "output": "0\n9\n1\n2\n",
+      "phase": "execute"
+    },
+    {
+      "id": "B1_OWNER",
+      "title": "右值替换全局切片保留原位置",
+      "source": "var a []int=[1,2]\nfn change() int{a=[5,6]\nreturn 8}\nfn main(){\n var b=a\n a[0],a[1]=change(),9\n print(a[0],a[1],b[0],b[1])\n}\n",
+      "output": "5 6 8 9\n",
+      "phase": "execute"
+    },
+    {
+      "id": "B1_INIT",
+      "title": "依赖先初始化并只执行一次",
+      "source": "import helper\nprint(\"module\")\n@entry\nfn start(){print(helper.value())}\n",
+      "output": "dep\nmodule\n3\n",
+      "phase": "execute",
+      "modules": {
+        "helper.hua": "print(\"dep\")\npub fn value() int{return 3}\n"
+      }
+    },
+    {
+      "id": "B2_SHADOW",
+      "title": "同名类型遮蔽后恢复",
+      "source": "struct A {x int}\nfn main(){\n let a=A{x:1}\n {struct A {x string}\n let b=A{x:\"inner\"}\n print(a.x,b.x)}\n print(A{x:2}.x)\n}\n",
+      "phase": "execute",
+      "output": "1 inner\n2\n"
+    },
+    {
+      "id": "B2_CAPTURE",
+      "title": "局部结构参数和只读捕获快照",
+      "source": "fn main(){\n struct P{x int}\n var p=P{x:7}\n fn sum(q P) int {return p.x+q.x}\n p.x=10\n print(sum(P{x:2}),p.x)\n}\n",
+      "phase": "execute",
+      "output": "9 10\n"
+    },
+    {
+      "id": "B2_TYPE",
+      "title": "同形异名义类型拒绝混用",
+      "source": "fn main(){struct P{x int}\nvar a=P{x:1}\n{struct P{x int}\na=P{x:2}}}\n",
+      "phase": "static",
+      "error": "E3004"
+    },
+    {
+      "id": "B2_ESCAPE",
+      "title": "块外不能构造局部结构",
+      "source": "fn main(){{struct P{x int}}\nprint(P{x:1})}\n",
+      "phase": "static",
+      "error": "E3004"
+    },
+    {
+      "id": "B2_DUP",
+      "title": "同一作用域重复声明",
+      "source": "fn main(){struct P{x int}\nstruct P{x int}}\n",
+      "phase": "static",
+      "error": "E3002"
+    },
+    {
+      "id": "B2_FORWARD",
+      "title": "局部类型先声明再使用",
+      "source": "fn main(){print(P{x:2}.x)\nstruct P{x int}}\n",
+      "phase": "static",
+      "error": "E3004"
+    },
+    {
+      "id": "B2_RECUR",
+      "title": "递归分支返回推断",
+      "source": "fn main(){fn f(i int){if i==0{return 1}\nreturn i*f(i-1)}\nprint(f(5))}\n",
+      "phase": "execute",
+      "output": "120\n"
+    },
+    {
+      "id": "B2_BRANCH",
+      "title": "捕获变量和分支推断",
+      "source": "fn main(){let base=9\nfn f(i int){let v=base+i\nif i>0{return v}\nreturn 0}\nprint(f(1),f(-1))}\n",
+      "phase": "execute",
+      "output": "10 0\n"
+    },
+    {
+      "id": "B2_RECORD",
+      "title": "推断局部结构返回",
+      "source": "fn main(){struct P{x int}\nfn make(x int){return P{x:x}}\nprint(make(7).x)}\n",
+      "phase": "execute",
+      "output": "7\n"
+    },
+    {
+      "id": "B2_PACK",
+      "title": "推断多返回",
+      "source": "fn main(){fn pair(n int){return n,n+1}\nlet a,b=pair(3)\nprint(a,b)}\n",
+      "phase": "execute",
+      "output": "3 4\n"
+    },
+    {
+      "id": "B2_NUM",
+      "title": "精确有符号边界与浮点扩宽",
+      "source": "let a [2]i16=[i16(-32768),i16(32767)]\nprint(int(a[0]),int(a[1]),float(f32(1.25)))\n",
+      "phase": "execute",
+      "output": "-32768 32767 1.25\n"
+    },
+    {
+      "id": "B2_CAST",
+      "title": "无符号正溢出",
+      "source": "print(u8(256))\n",
+      "phase": "runtime",
+      "error": "E4002"
+    },
+    {
+      "id": "B2_WIDTH",
+      "title": "精确类型绑定溢出",
+      "source": "let a u8=256\nprint(a)\n",
+      "phase": "runtime",
+      "error": "E4002"
+    },
+    {
+      "id": "B2_LEN",
+      "title": "固定数组长度不符",
+      "source": "let a [2]int=[1]\nprint(a)\n",
+      "phase": "static",
+      "error": "E3004"
+    },
+    {
+      "id": "B2_ZERO",
+      "title": "零长固定数组",
+      "source": "let a [0]int=[]\nprint(len(a))\n",
+      "phase": "execute",
+      "output": "0\n"
+    },
+    {
+      "id": "B2_INDEX",
+      "title": "固定数组越界",
+      "source": "let a [2]int=[4,5]\nprint(a[2])\n",
+      "phase": "runtime",
+      "error": "E4006"
+    },
+    {
+      "id": "B2_LEAD",
+      "title": "数组长度拒绝前导零",
+      "source": "let a [02]int=[1,2]\n",
+      "phase": "parse",
+      "error": "E2006"
+    },
+    {
+      "id": "B2_SEP",
+      "title": "数组长度拒绝分隔符",
+      "source": "let a [0_2]int=[1,2]\n",
+      "phase": "parse",
+      "error": "E2006"
+    },
+    {
+      "id": "B2_F32",
+      "title": "单精度舍入",
+      "source": "print(float(f32(16777217)))\n",
+      "phase": "execute",
+      "output": "16777216\n"
+    },
+    {
+      "id": "B2_OVER",
+      "title": "精确整数运算下溢",
+      "source": "let n=i8(-128)\nprint(n-i8(1))\n",
+      "phase": "runtime",
+      "error": "E4002"
+    },
+    {
+      "id": "B2_RECUR_TYPED",
+      "title": "显式类型递归",
+      "source": "fn main(){fn f(i int) int {if i==0{return 1}\nreturn i*f(i-1)}\nprint(f(5))}\n",
+      "phase": "execute",
+      "output": "120\n"
+    },
+    {
+      "id": "B2_DUAL",
+      "title": "局部结构组合",
+      "source": "fn main(){struct A{x int}\nstruct B{a A}\nvar b=B{a:A{x:8}}\nprint(b.a.x)}\n",
+      "phase": "execute",
+      "output": "8\n"
+    },
+    {
+      "id": "B2_RECUR_MISS",
+      "title": "递归缺返回路径",
+      "source": "fn main(){\n fn loop(n int) int {\n  if n>0 {return loop(n-1)}\n }\n print(loop(2))\n}\n",
+      "phase": "static",
+      "error": "E3006"
+    },
+    {
+      "id": "B2_RECUR_ARITY",
+      "title": "递归调用实参数量",
+      "source": "fn main(){fn f(n int) int{return f()}\nprint(f(2))}\n",
+      "phase": "static",
+      "error": "E3005"
+    },
+    {
+      "id": "B2_F_OVER",
+      "title": "单精度转换溢出",
+      "source": "print(f32(1e39))\n",
+      "phase": "runtime",
+      "error": "E4002"
+    },
+    {
+      "id": "B2_NEG_U",
+      "title": "无符号转换拒绝负数",
+      "source": "print(u8(-1))\n",
+      "phase": "runtime",
+      "error": "E4002"
+    },
+    {
+      "id": "B2_CAP_MUT",
+      "title": "捕获结构写入拒绝",
+      "source": "fn main(){struct T{x int}\nvar a=T{x:1}\nfn bad(){a.x=2}\nbad()}\n",
+      "phase": "static",
+      "error": "E3003"
+    },
+    {
+      "id": "B2_BLOCK",
+      "title": "模块语句块局部结构",
+      "source": "{struct P{x int}\nprint(P{x:1}.x)}\n",
+      "phase": "execute",
+      "output": "1\n"
+    },
+    {
+      "id": "B2_NEST",
+      "title": "两层局部函数返回推断",
+      "source": "fn main(){fn outer(n int){fn inner(){return n+3}\nreturn inner()}\nprint(outer(2))}\n",
+      "phase": "execute",
+      "output": "5\n"
+    },
+    {
+      "id": "B2_BAD_RET",
+      "title": "显式局部返回类型不匹配",
+      "source": "fn main(){fn f(n int) int{return \"x\"}\nprint(f(2))}\n",
+      "phase": "static",
+      "error": "E3004"
+    },
+    {
+      "id": "B2_F_ARRAY",
+      "title": "固定数组赋值复制",
+      "source": "var a [2]i16=[1,2]\nvar b=a\nb[1]=i16(8)\nprint(int(a[1]),int(b[1]))\n",
+      "phase": "execute",
+      "output": "2 8\n"
+    },
+    {
+      "id": "B2_NAMED",
+      "title": "类型与变量同作用域重名",
+      "source": "fn main(){struct P{x int}\nlet P=3\nprint(P,P{x:4}.x)}\n",
+      "phase": "static",
+      "error": "E3002"
+    },
+    {
+      "id": "B2_INT_MAX",
+      "title": "精确整型上界",
+      "source": "print(int(i32(2147483647)),int(u16(65535)))\n",
+      "phase": "execute",
+      "output": "2147483647 65535\n"
+    },
+    {
+      "id": "B2_FLOAT_NARROW",
+      "title": "浮点运算及向零截断",
+      "source": "let x=f32(1.5)\nprint(float(x+x),int(f64(-2.75)))\n",
+      "phase": "execute",
+      "output": "3 -2\n"
+    },
+    {
+      "id": "B2_REVERSE",
+      "title": "递归调用早于基础分支",
+      "source": "fn main(){fn f(n int){if n>0{return f(n-1)}\nreturn 3}\nprint(f(3))}\n",
+      "phase": "execute",
+      "output": "3\n"
+    },
+    {
+      "id": "B2_ANCHORED",
+      "title": "先递归运算再返回基础值",
+      "source": "fn main(){\n fn f(n int){if n>0{return n*f(n-1)}\n return 1}\n print(f(5))\n}\n",
+      "output": "120\n",
+      "phase": "execute"
+    },
+    {
+      "id": "B2_RECUR_PARAM",
+      "title": "递归基础分支返回参数",
+      "source": "fn main(){\n fn f(n int){if n>0{return f(n-1)}\n return n}\n print(f(4))\n}\n",
+      "output": "0\n",
+      "phase": "execute"
+    },
+    {
+      "id": "B2_NOANCHOR",
+      "title": "未调用且只有自递归的无注解局部函数",
+      "source": "fn main(){fn f(n int){return f(n)}}\n",
+      "output": "",
+      "phase": "execute"
+    },
+    {
+      "id": "C_BATCH",
+      "title": "分批顺序与捕获",
+      "source": "fn main(){let factor=3\nvar a []int=[0,1,2,3,4,5,6,7,8,9]\nparallel for i in 0..10 {a[i]=a[i]+factor*i}\nprint(a)}\n",
+      "phase": "execute",
+      "output": "[0, 4, 8, 12, 16, 20, 24, 28, 32, 36]\n"
+    },
+    {
+      "id": "C_BACK",
+      "title": "并行加 SIMD 逆序闭区间",
+      "source": "fn main(){var a [3]int=[1,2,3]\nparallel simd for i in 2..=0 by -2 {a[i]=a[i]*2}\nprint(a)}\n",
+      "phase": "execute",
+      "output": "[2, 2, 6]\n"
+    },
+    {
+      "id": "C_EMPTY",
+      "title": "空区间没有任务写回",
+      "source": "fn main(){var a [3]int=[1,2,3]\nparallel for i in 1..1 {a[i]=7}\nprint(a)}\n",
+      "phase": "execute",
+      "output": "[1, 2, 3]\n"
+    },
+    {
+      "id": "C_TYPED",
+      "title": "窄整数上下文常量",
+      "source": "fn main(){var a [3]u8=[1,2,3]\nparallel for i in 0..3 {a[i]=7}\nprint(a)}\n",
+      "phase": "execute",
+      "output": "[7, 7, 7]\n"
+    },
+    {
+      "id": "C_ZERO",
+      "title": "并行零步长",
+      "source": "fn main(){var a [3]int=[1,2,3]\nparallel for i in 0..3 by 0 {a[i]=i}\nprint(a)}\n",
+      "phase": "runtime",
+      "output": "",
+      "error": "E4005"
+    },
+    {
+      "id": "C_INDEX",
+      "title": "并行输出预检",
+      "source": "fn main(){var a [3]int=[1,2,3]\nparallel for i in 0..4 {a[i]=i}\nprint(a)}\n",
+      "phase": "runtime",
+      "output": "",
+      "error": "E4006"
+    },
+    {
+      "id": "C_SIDE",
+      "title": "内核禁止外部副作用",
+      "source": "fn main(){var a [3]int=[1,2,3]\nparallel for i in 0..3 {a[i]=print(i)}\nprint(a)}\n",
+      "phase": "static",
+      "output": "",
+      "error": "E3011"
+    },
+    {
+      "id": "C_CROSS",
+      "title": "禁止跨迭代读",
+      "source": "fn main(){var a [3]int=[1,2,3]\nsimd for i in 0..3 {a[i]=a[i+1]}\nprint(a)}\n",
+      "phase": "static",
+      "output": "",
+      "error": "E3011"
+    },
+    {
+      "id": "C_BODY",
+      "title": "禁止多个写入",
+      "source": "fn main(){var a [3]int=[1,2,3]\nparallel for i in 0..3 {a[i]=i\na[i]=0}\nprint(a)}\n",
+      "phase": "static",
+      "output": "",
+      "error": "E3011"
+    },
+    {
+      "id": "C_BOOL",
+      "title": "拒绝布尔数组",
+      "source": "fn main(){var a [3]bool=[true,true,false]\nsimd for i in 0..3 {a[i]=true}\nprint(a)}\n",
+      "phase": "static",
+      "output": "",
+      "error": "E3004"
+    },
+    {
+      "id": "C_TYPE",
+      "title": "并行输出类型",
+      "source": "fn main(){var a [3]int=[1,2,3]\nparallel for i in 0..3 {a[i]=1.5}\nprint(a)}\n",
+      "phase": "static",
+      "output": "",
+      "error": "E3004"
+    },
+    {
+      "id": "C_READONLY",
+      "title": "禁止写入只读数组",
+      "source": "fn main(){let a [3]int=[1,2,3]\nparallel for i in 0..3 {a[i]=i}\nprint(a)}\n",
+      "phase": "static",
+      "output": "",
+      "error": "E3003"
+    },
+    {
+      "id": "C_ORDER",
+      "title": "边界仅求值一次",
+      "source": "fn mark(n int) int{print(n)\nreturn n}\nfn main(){var a [3]int=[0,0,0]\nparallel for i in mark(0)..mark(3) by mark(1) {a[i]=i+1}\nprint(a)}\n",
+      "phase": "execute",
+      "output": "0\n3\n1\n[1, 2, 3]\n"
+    },
+    {
+      "id": "C_FAIL",
+      "title": "内核异常不执行后续语句",
+      "source": "fn main(){var a [3]int=[7,8,9]\nprint(\"ready\")\nparallel for i in 0..3 {a[i]=6//(2-i)}\nprint(a)}\n",
+      "phase": "runtime",
+      "output": "ready\n",
+      "error": "E4004"
+    },
+    {
+      "id": "C_PRIVATE",
+      "title": "私有函数不可跨模块调用",
+      "source": "import lib\nprint(lib.hidden())\n",
+      "phase": "static",
+      "output": "",
+      "modules": {
+        "lib.hua": "fn hidden() int{return 1}\n"
+      },
+      "error": "E5003"
+    },
+    {
+      "id": "C_PUB",
+      "title": "公有函数属性与初始化",
+      "source": "import lib\n@entry\nfn go(){print(lib.value())}\n",
+      "phase": "execute",
+      "output": "init\n42\n",
+      "modules": {
+        "lib.hua": "print(\"init\")\n@inline\npub fn value() int{return 42}\n"
+      }
+    },
+    {
+      "id": "C_ATTR",
+      "title": "冲突的内联属性",
+      "source": "@inline\n@noinline\nfn f(){}\n",
+      "phase": "parse",
+      "output": "",
+      "error": "E2002"
+    },
+    {
+      "id": "C_RECUR",
+      "title": "无基例也要检查递归实参",
+      "source": "fn main(){fn f(n int){return f()}}\n",
+      "phase": "static",
+      "output": "",
+      "error": "E3005"
+    },
+    {
+      "id": "C_CLEAN",
+      "title": "入口传播与嵌套清理",
+      "source": "fn f() Result<int>{defer print(\"inner\")\nreturn err(\"x\")}\nfn g() Result<int>{defer print(\"outer\")\nlet x=f()?\nreturn ok(x)}\n@entry\nfn go(){print(is_err(g()))}\n",
+      "phase": "execute",
+      "output": "inner\nouter\ntrue\n"
+    },
+    {
+      "id": "C_FIELD",
+      "title": "字段右值重绑保留目标",
+      "source": "fn main(){struct P{x int}\nvar p=P{x:4}\nlet q=p\np.x=q.x+3\nprint(p.x,q.x)}\n",
+      "phase": "execute",
+      "output": "7 4\n"
+    },
+    {
+      "id": "C_FN_VALUE",
+      "title": "无捕获函数逃逸保留间接调用",
+      "source": "fn main(){fn add(x int){return x+1}\nlet f=add\nprint(add(1),f(2))}\n",
+      "phase": "execute",
+      "output": "2 3\n"
+    },
+    {
+      "id": "C_INNER",
+      "title": "嵌套无捕获调用",
+      "source": "fn main(){fn add(x int){return x+1}\nfn use(x int){return add(x)}\nprint(use(2))}\n",
+      "phase": "execute",
+      "output": "3\n"
+    },
+    {
+      "id": "C_TOP",
+      "title": "顶层并行块",
+      "source": "var a [2]int=[1,2]\nparallel for i in 0..2 {a[i]=i}\nprint(a)\n",
+      "phase": "execute",
+      "output": "[0, 1]\n"
+    },
+    {
+      "id": "C_DOC",
+      "title": "运行时文档的顶层 f32",
+      "source": "var out [4]f32 = [0, 0, 0, 0]\nlet data [4]f32 = [1, 2, 3, 4]\nparallel simd for i in 0..4 {\n    out[i] = data[i] * f32(2)\n}\nprint(out)\n",
+      "phase": "execute",
+      "output": "[2, 4, 6, 8]\n"
+    },
+    {
+      "id": "C_EXIT",
+      "title": "并行错误先清理再退出",
+      "source": "fn main(){var a [3]int=[2,4,6]\ndefer print(\"end\")\nparallel for i in 0..3 {a[i]=2//(i-1)}\nprint(a)}\n",
+      "phase": "runtime",
+      "output": "end\n",
+      "error": "E4004"
+    },
+    {
+      "id": "C_NARROW",
+      "title": "并行窄值越界",
+      "source": "fn main(){var a [2]u8=[1,2]\nparallel for i in 0..2 {a[i]=256}\nprint(a)}\n",
+      "phase": "runtime",
+      "output": "",
+      "error": "E4002"
+    },
+    {
+      "id": "C_GUARD",
+      "title": "函数调用深度保护",
+      "source": "fn main(){fn f(n int){return f(n)}\nf(1)}\n",
+      "phase": "runtime",
+      "output": "",
+      "error": "E4099"
+    },
+    {
+      "id": "C_REL",
+      "title": "连续嵌套多返回",
+      "source": "fn main(){fn f(n int){return n,n+1}\nlet a,b=f(1)\nprint(a,b)}\n",
+      "phase": "execute",
+      "output": "1 2\n"
+    },
+    {
+      "id": "C_STEP",
+      "title": "SIMD 逆序",
+      "source": "fn main(){var a [3]int=[1,2,3]\nsimd for i in 2..=0 by -1 {a[i]=max(2,a[i])}\nprint(a)}\n",
+      "phase": "execute",
+      "output": "[2, 2, 3]\n"
+    },
+    {
+      "id": "C_MUT",
+      "title": "局部字段重绑副作用",
+      "source": "struct P{x int}\nvar p=P{x:1}\nfn change() int{p=P{x:9}\nreturn 3}\nfn main(){p.x=change()\nprint(p.x)}\n",
+      "phase": "execute",
+      "output": "9\n"
+    },
+    {
+      "id": "C_PRIV_TYPE",
+      "title": "模块私有结构体",
+      "source": "import lib\nlet x=lib.Hidden{x:1}\nprint(x.x)\n",
+      "phase": "static",
+      "output": "",
+      "modules": {
+        "lib.hua": "struct Hidden{x int}\n"
+      },
+      "error": "E5003"
+    },
+    {
+      "id": "C_CANCEL",
+      "title": "计算循环响应取消",
+      "source": "import std.task as task\nasync fn work() int{var i=0\nwhile i<50000000 {i+=1}\nreturn i}\nfn main(){let t=work()\nprint(is_err(task.timeout(t,1)))\ntask.cancel(t)}\n",
+      "phase": "execute",
+      "output": "true\n"
+    },
+    {
+      "id": "D16_LIB",
+      "title": "泛型与结果组合 · 跨模块多实例与切片",
+      "source": "import box as b\nfn main(){let a=b.id(3)\nprint(b.id(a),b.id(\"hi\"),b.head([4,5]))}\n",
+      "output": "3 hi 4\n",
+      "phase": "execute",
+      "modules": {
+        "box.hua": "pub fn id<T>(v T) T{return v}\npub fn same<T>(a T,b T) T{return b}\npub fn head<T>(xs []T) T{return xs[0]}\n"
+      }
+    },
+    {
+      "id": "D16_LOCAL",
+      "title": "泛型与结果组合 · 局部变量和字面量",
+      "source": "fn id<T>(v T) T{return v}\nfn main(){let v=7\nprint(id(v),id(\"s\"))}\n",
+      "output": "7 s\n",
+      "phase": "execute"
+    },
+    {
+      "id": "D16_BAD",
+      "title": "泛型与结果组合 · 冲突实参拒绝",
+      "source": "import box\nfn main(){print(box.same(1,\"s\"))}\n",
+      "output": "",
+      "phase": "static",
+      "modules": {
+        "box.hua": "pub fn id<T>(v T) T{return v}\npub fn same<T>(a T,b T) T{return b}\npub fn head<T>(xs []T) T{return xs[0]}\n"
+      },
+      "error": "E3010"
+    },
+    {
+      "id": "D16_NAMED",
+      "title": "泛型与结果组合 · 命名函数推断",
+      "source": "import std.result as r\nimport std.error as e\nfn twice(x int) int{return x*2}\nfn main(){let a Result<int,e.Value>=ok(2)\nlet g fn(int) -> int=twice\nprint(unwrap(r.map(a,twice)))}\n",
+      "output": "4\n",
+      "phase": "execute"
+    },
+    {
+      "id": "D16_LAMBDA",
+      "title": "泛型与结果组合 · 匿名函数推断",
+      "source": "import std.result as r\nimport std.error as e\nfn twice(x int) int{return x*2}\nfn main(){let a Result<int,e.Value>=ok(2)\nlet g fn(int) -> int=twice\nprint(unwrap(r.map(a,fn(x int) int{return x*2})))}\n",
+      "output": "4\n",
+      "phase": "execute"
+    },
+    {
+      "id": "D16_TYPED",
+      "title": "泛型与结果组合 · 已声明函数值",
+      "source": "import std.result as r\nimport std.error as e\nfn twice(x int) int{return x*2}\nfn main(){let a Result<int,e.Value>=ok(2)\nlet g fn(int) -> int=twice\nprint(unwrap(r.map(a,g)))}\n",
+      "output": "4\n",
+      "phase": "execute"
+    },
+    {
+      "id": "D16_CHAIN",
+      "title": "泛型与结果组合 · 嵌套组合返回类型",
+      "source": "import std.result as r\nimport std.error as e\nfn twice(x int) int{return x*2}\nfn next(n int) Result<int,e.Value>{return ok(n+1)}\nfn main(){let a Result<int,e.Value>=ok(2)\nprint(unwrap(r.and_then(r.map(a,twice),next)))}\n",
+      "output": "5\n",
+      "phase": "execute"
+    },
+    {
+      "id": "D16_SIMPLE",
+      "title": "泛型与结果组合 · 默认字符串错误",
+      "source": "import std.result as r\nfn main(){let a Result<int>=ok(4)\nlet g fn(int) -> int=fn(x int) int{return x*2}\nprint(unwrap(r.map(a,g)))}\n",
+      "output": "8\n",
+      "phase": "execute"
+    },
+    {
+      "id": "D16_RECORD",
+      "title": "泛型与结果组合 · 调用方结构体",
+      "source": "import box\nstruct P{x int}\nfn main(){let a=box.id(P{x:7})\nprint(a.x)}\n",
+      "output": "7\n",
+      "phase": "execute",
+      "modules": {
+        "box.hua": "pub fn id<T>(v T) T{return v}\npub fn same<T>(a T,b T) T{return b}\npub fn head<T>(xs []T) T{return xs[0]}\n"
+      }
+    },
+    {
+      "id": "D16_NESTED",
+      "title": "泛型与结果组合 · 嵌套同型特化",
+      "source": "import box\nfn get() int{return 3}\nfn main(){print(box.id(box.id(get())))}\n",
+      "output": "3\n",
+      "phase": "execute",
+      "modules": {
+        "box.hua": "pub fn id<T>(v T) T{return v}\npub fn same<T>(a T,b T) T{return b}\npub fn head<T>(xs []T) T{return xs[0]}\n"
+      }
+    },
+    {
+      "id": "D16_FILE",
+      "title": "泛型与结果组合 · 读取解析校验与短路",
+      "source": "import config as cfg\nimport std.result as r\nimport std.error as e\nimport std.fs as fs\nfn process(path string){\n    let parsed=r.and_then(cfg.load(path),cfg.parse)\n    let checked=r.ensure(parsed,cfg.valid,cfg.invalid)\n    let answer=r.with_context(r.map(checked,cfg.scale),path)\n    if is_ok(answer){print(unwrap(answer))\n        return}\n    let problem=unwrap_err(answer)\n    print(e.code(problem),e.contexts(problem)[0],is_some(e.cause(problem)))\n}\nfn main(){\n    unwrap(fs.write_text(\"ok.txt\",\"21\"))\n    unwrap(fs.write_text(\"bad.txt\",\"x\"))\n    unwrap(fs.write_text(\"range.txt\",\"0\"))\n    process(\"missing.txt\")\n    process(\"ok.txt\")\n    process(\"bad.txt\")\n    process(\"range.txt\")\n}\n",
+      "output": "read missing.txt true\nparse 21\ncheck 21\n42\nparse x\nsyntax bad.txt false\nparse 0\ncheck 0\nreject 0\nrange range.txt false\n",
+      "phase": "execute",
+      "modules": {
+        "config.hua": "import std.fs as fs\nimport std.strings as s\nimport std.error as e\npub fn load(path string) Result<string,e.Value>{\n    let raw=fs.read_text(path)\n    if is_err(raw) { return err(unwrap(e.wrap(\"config\",\"read\",\"read failed\",e.from_string(unwrap_err(raw),\"config.read\")))) }\n    return ok(unwrap(raw))\n}\npub fn parse(text string) Result<int,e.Value>{\n    print(\"parse\",text)\n    let n=s.parse_int(text,10)\n    if is_err(n) { return err(unwrap(e.make(\"config\",\"syntax\",\"not an integer\"))) }\n    return ok(unwrap(n))\n}\npub fn valid(n int) bool { print(\"check\",n)\n    return n>0 }\npub fn invalid(n int) e.Value { print(\"reject\",n)\n    return unwrap(e.make(\"config\",\"range\",\"positive required\")) }\npub fn scale(n int) int { return n*2 }\n"
+      }
+    },
+    {
+      "id": "D16_CTX",
+      "title": "泛型与结果组合 · 空成功值与错误元数据",
+      "source": "import std.error as e\nimport std.result as r\nfn main(){\n    let leaf=unwrap(e.make(\"io\",\"read\",\"missing\"))\n    let outer=unwrap(e.wrap(\"cfg\",\"load\",\"bad\",leaf))\n    let raw Result<void,e.Value>=err(e.with_native(e.with_origin(outer,\"loader\"),\"os\",7))\n    let result=r.with_context(r.with_context(raw,\"read\"),\"app\")\n    let x=unwrap_err(result)\n    print(e.domain(x),e.code(x),unwrap(e.origin(x)),unwrap(e.native_domain(x)),unwrap(e.native_code(x)),r.is_error(x,\"io\",\"read\"))\n    print(e.contexts(x)[0],e.contexts(x)[1],len(e.contexts(unwrap_err(raw))))\n    let good Result<void,e.Value>=ok()\n    print(is_ok(r.with_context(good,\"ignored\")))\n}\n",
+      "output": "cfg load loader os 7 true\nread app 0\ntrue\n",
+      "phase": "execute"
+    },
+    {
+      "id": "D16_AMBIG",
+      "title": "泛型与结果组合 · 无证据拒绝",
+      "source": "fn make<T>() T {return 1}\nfn main(){print(make())}\n",
+      "output": "",
+      "phase": "static",
+      "error": "E3010"
+    },
+    {
+      "id": "D16_FULL",
+      "title": "泛型与结果组合 · 完整模块名调用",
+      "source": "import std.result\nfn twice(n int) int{return n*2}\nfn main(){let x Result<int>=ok(3)\nprint(unwrap(std.result.map(x,twice)))}\n",
+      "output": "6\n",
+      "phase": "execute"
+    },
+    {
+      "id": "D16_PRIVATE",
+      "title": "泛型与结果组合 · 私有泛型拒绝",
+      "source": "import box\nfn main(){print(box.hide(1))}\n",
+      "output": "",
+      "phase": "static",
+      "modules": {
+        "box.hua": "fn hide<T>(a T) T{return a}\n"
+      },
+      "error": "E5003"
+    },
+    {
+      "id": "D16_CAPTURE",
+      "title": "泛型与结果组合 · 捕获外部变量",
+      "source": "import std.result as r\nimport std.error as e\nfn twice(x int) int{return x*2}\nfn main(){let n=7\nlet x Result<int>=ok(2)\nprint(unwrap(r.map(x,fn(v int) int{return v+n})))}\n",
+      "output": "9\n",
+      "phase": "execute"
+    },
+    {
+      "id": "D16_WIDTH",
+      "title": "泛型与结果组合 · 精确尺寸值",
+      "source": "import box\nfn main(){let n i16=7\nlet k i16=box.id(n)\nprint(k)}\n",
+      "output": "7\n",
+      "phase": "execute",
+      "modules": {
+        "box.hua": "pub fn id<T>(v T) T{return v}\npub fn same<T>(a T,b T) T{return b}\npub fn head<T>(xs []T) T{return xs[0]}\n"
+      }
+    },
+    {
+      "id": "D16_EXPLICIT",
+      "title": "泛型与结果组合 · 显式指定类型",
+      "source": "fn make<T>(x T) T{return x}\nfn main(){print(make<int>(1+2))}\n",
+      "output": "3\n",
+      "phase": "execute"
+    },
+    {
+      "id": "D16_ALIAS",
+      "title": "泛型与结果组合 · 跨别名错误类型",
+      "source": "import std.result as r\nimport std.error as e\nimport config as cfg\nfn main(){\n    let raw Result<int,e.Value>=ok(2)\n    print(unwrap(r.and_then(raw,cfg.inc)))\n}\n",
+      "output": "3\n",
+      "phase": "execute",
+      "modules": {
+        "config.hua": "import std.error as problem\npub fn inc(n int) Result<int,problem.Value>{return ok(n+1)}\n"
+      }
+    },
+    {
+      "id": "D16_SHADOW",
+      "title": "泛型与结果组合 · 同名参数遮蔽泛型",
+      "source": "fn id<T>(n T) T{return n}\nfn inc(n int) int{return n+1}\nfn run(id fn(int) -> int) int{return id(3)}\nfn main(){print(run(inc),id(7))}\n",
+      "output": "4 7\n",
+      "phase": "execute"
+    },
+    {
+      "id": "D16_OPT",
+      "title": "泛型与结果组合 · 可选类型解构",
+      "source": "fn value<T>(x T?) T{return unwrap(x)}\nfn main(){let a int?=3\nprint(value(a))}\n",
+      "output": "3\n",
+      "phase": "execute"
+    },
+    {
+      "id": "D16_LOCALTYPE",
+      "title": "泛型与结果组合 · 调用方结构体连续传递",
+      "source": "import box\nstruct P{x int}\nfn main(){let a=box.id(P{x:7})\nlet b=box.same(a,P{x:8})\nprint(b.x)}\n",
+      "output": "8\n",
+      "phase": "execute",
+      "modules": {
+        "box.hua": "pub fn id<T>(v T) T{return v}\npub fn same<T>(a T,b T) T{return b}\npub fn head<T>(xs []T) T{return xs[0]}\n"
+      }
+    },
+    {
+      "id": "D16_FNCHAIN",
+      "title": "泛型与结果组合 · 惰性恢复闭包",
+      "source": "import std.result as r\nfn main(){let x Result<int>=err(\"oops\")\nlet fallback=fn(s string) Result<int>{return ok(len(s))}\nprint(unwrap(r.or_else(x,fallback)))}\n",
+      "output": "4\n",
+      "phase": "execute"
+    },
+    {
+      "id": "D16_EXAMPLE",
+      "title": "泛型与结果组合 · 三库流水线",
+      "phase": "execute",
+      "fixture": "examples/iter_group_result.hua",
+      "output": "info 2\nwarn 1\nerror 0\n"
+    },
+    {
+      "id": "D16_COLLECTION",
+      "title": "泛型与结果组合 · 切片成功值",
+      "source": "import std.result as result\nfn main(){\n    let v Result<[]int>=ok([2,3])\n    let x=result.map(v,fn(a []int) int{return a[0]+a[1]})\n    print(unwrap(x))\n}\n",
+      "output": "5\n",
+      "phase": "execute"
+    },
+    {
+      "id": "D16_READ",
+      "title": "泛型与结果组合 · 内建文件读取",
+      "source": "import std.result as r\nimport std.fs as fs\nfn size(text string) int{return len(text)}\nfn main(){\n    unwrap(fs.write_text(\"x.txt\",\"hi\"))\n    let x=r.map(fs.read_text(\"x.txt\"),size)\n    print(unwrap(x))\n}\n",
+      "output": "2\n",
+      "phase": "execute"
+    },
+    {
+      "id": "D16_PARSE",
+      "title": "泛型与结果组合 · 内建整数解析",
+      "source": "import std.result as r\nimport std.strings as s\nfn twice(n int) int{return n*2}\nfn main(){\n    print(unwrap(r.map(s.parse_int(\"21\",10),twice)))\n    print(is_err(r.map(s.parse_int(\"x\",10),twice)))\n}\n",
+      "output": "42\ntrue\n",
+      "phase": "execute"
+    },
+    {
+      "id": "D16_SHAPE",
+      "title": "泛型与结果组合 · 跨模块结构还原",
+      "source": "import box as b\nfn main(){\n    let pair=b.Pair<int>{first:3,second:4}\n    print(b.pick(pair))\n}\n",
+      "output": "4\n",
+      "phase": "execute",
+      "modules": {
+        "box.hua": "pub struct Pair<T>{first T\nsecond T}\npub fn pick<T>(p Pair<T>) T{return p.second}\n"
+      }
+    },
+    {
+      "id": "D12_PATHS",
+      "phase": "execute",
+      "title": "路由优先级、参数、方法与注册拒绝",
+      "fixture": "tests/fixtures/d012/paths.hua"
+    },
+    {
+      "id": "D12_LAYERS",
+      "phase": "execute",
+      "title": "中间件顺序与短路",
+      "fixture": "tests/fixtures/d012/middleware.hua"
+    },
+    {
+      "id": "D12_HTTP",
+      "phase": "execute",
+      "title": "HTTP 回环、断连、取消与清理",
+      "fixture": "tests/fixtures/d012/loopback.hua"
+    },
+    {
+      "id": "D12_EXAMPLE",
+      "title": "纯 Hua 路由示例",
+      "phase": "execute",
+      "fixture": "examples/router.hua",
+      "output": "before /hello/Hua?lang=zh\nafter 200\nHello, Hua\n"
     }
   ],
   "locations": {
@@ -143,7 +1023,47 @@
     "RESULT_VOID": "main.hua:4:12",
     "EXACT_OVERFLOW": "main.hua:2:7",
     "VOID_TYPED": "main.hua:2:1",
-    "VOID_DISCARD": "main.hua:4:1"
+    "VOID_DISCARD": "main.hua:4:1",
+    "B1_ERROR": "main.hua:5:8",
+    "B1_DEFER_FAIL": "main.hua:4:8",
+    "B1_BOUNDS": "main.hua:5:7",
+    "B2_TYPE": "main.hua:7:3",
+    "B2_ESCAPE": "main.hua:5:7",
+    "B2_DUP": "main.hua:5:1",
+    "B2_FORWARD": "main.hua:4:17",
+    "B2_CAST": "main.hua:1:7",
+    "B2_WIDTH": "main.hua:1:1",
+    "B2_LEN": "main.hua:4:14",
+    "B2_INDEX": "main.hua:2:7",
+    "B2_LEAD": "main.hua:4:8",
+    "B2_SEP": "main.hua:4:8",
+    "B2_OVER": "main.hua:2:7",
+    "B2_RECUR_MISS": "main.hua:5:2",
+    "B2_RECUR_ARITY": "main.hua:4:34",
+    "B2_F_OVER": "main.hua:1:7",
+    "B2_NEG_U": "main.hua:1:7",
+    "B2_CAP_MUT": "main.hua:6:10",
+    "B2_BAD_RET": "main.hua:4:34",
+    "B2_NAMED": "main.hua:5:1",
+    "C_ZERO": "main.hua:2:1",
+    "C_INDEX": "main.hua:2:1",
+    "C_SIDE": "main.hua:5:25",
+    "C_CROSS": "main.hua:5:21",
+    "C_BODY": "main.hua:5:24",
+    "C_BOOL": "main.hua:5:1",
+    "C_TYPE": "main.hua:5:30",
+    "C_READONLY": "main.hua:5:25",
+    "C_FAIL": "main.hua:3:30",
+    "C_PRIVATE": "main.hua:5:7",
+    "C_ATTR": "main.hua:6:9",
+    "C_RECUR": "main.hua:4:30",
+    "C_EXIT": "main.hua:3:30",
+    "C_NARROW": "main.hua:2:1",
+    "C_GUARD": "main.hua:1:30",
+    "C_PRIV_TYPE": "main.hua:5:7",
+    "D16_BAD": "main.hua:5:17",
+    "D16_AMBIG": "main.hua:5:17",
+    "D16_PRIVATE": "main.hua:5:17"
   },
   "files": {
     "F34": {
@@ -151,132 +1071,18 @@
     },
     "F35": {
       "data.bin": ""
+    },
+    "B1_IO": {
+      "deferred.txt": "done"
+    },
+    "D16_FILE": {
+      "ok.txt": "21",
+      "bad.txt": "x",
+      "range.txt": "0"
+    },
+    "D16_READ": {
+      "x.txt": "hi"
     }
   },
-  "known": {
-    "F15": {
-      "task": "D024-B1",
-      "routes": [
-        "exe"
-      ],
-      "code": "E8001",
-      "location": "main.hua:5:1"
-    },
-    "F22": {
-      "task": "D024-B2",
-      "routes": [
-        "seed",
-        "archive",
-        "exe"
-      ],
-      "code": "E8201",
-      "location": "main.hua:4:2"
-    },
-    "F24": {
-      "task": "D024-B1",
-      "routes": [
-        "exe"
-      ],
-      "code": "E8001",
-      "location": "main.hua:1:18"
-    },
-    "F26": {
-      "task": "D024-B1",
-      "routes": [
-        "exe"
-      ],
-      "code": "E8001",
-      "location": "main.hua:1:27"
-    },
-    "F27": {
-      "task": "D024-C",
-      "routes": [
-        "seed",
-        "archive",
-        "exe"
-      ],
-      "code": "E8201",
-      "location": "main.hua:2:1"
-    },
-    "F28": {
-      "task": "D024-C",
-      "routes": [
-        "seed",
-        "archive",
-        "exe"
-      ],
-      "code": "E8201",
-      "location": "main.hua:2:1"
-    },
-    "LOCAL_INFER": {
-      "task": "D024-B2",
-      "routes": [
-        "seed",
-        "archive",
-        "exe"
-      ],
-      "code": "E3006",
-      "location": "main.hua:2:17"
-    },
-    "F40": {
-      "task": "D024-C",
-      "routes": [
-        "seed",
-        "archive",
-        "exe"
-      ],
-      "code": "E8201",
-      "location": "main.hua:4:1"
-    },
-    "N08": {
-      "task": "D024-C",
-      "routes": [
-        "seed",
-        "archive",
-        "exe"
-      ],
-      "code": "E8201",
-      "location": "main.hua:4:1"
-    },
-    "N12": {
-      "task": "D024-C",
-      "routes": [
-        "seed",
-        "archive",
-        "exe"
-      ],
-      "code": "E8201",
-      "location": "main.hua:2:1"
-    },
-    "N14": {
-      "task": "D024-C",
-      "routes": [
-        "seed",
-        "archive",
-        "exe"
-      ],
-      "code": "E2001",
-      "location": "main.hua:5:7"
-    },
-    "N15": {
-      "task": "D024-C",
-      "routes": [
-        "seed",
-        "archive",
-        "exe"
-      ],
-      "code": "E8201",
-      "location": "main.hua:4:8"
-    },
-    "N16": {
-      "task": "D024-C",
-      "routes": [
-        "seed",
-        "archive",
-        "exe"
-      ],
-      "code": "E8201",
-      "location": "main.hua:4:1"
-    }
-  }
+  "known": {}
 }

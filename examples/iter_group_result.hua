@@ -4,11 +4,11 @@ import std.group as group
 import std.result as result
 
 fn main() {
-    let rows = iter.from_slice<string>(["info", "", "warn", "info", "error"])
-    let valid = iter.filter<string>(rows, fn(s string) bool { return s != "" })
-    let page = iter.take<string>(valid, 3)
-    let summary = result.map<[]string,map[string]int,string>(page, fn(items []string) map[string]int {
-        return group.count_by<string,string>(items, fn(s string) string { return s })
+    let rows = iter.from_slice(["info", "", "warn", "info", "error"])
+    let valid = iter.filter(rows, fn(s string) bool { return s != "" })
+    let page = iter.take(valid, 3)
+    let summary = result.map(page, fn(items []string) map[string]int {
+        return group.count_by(items, fn(s string) string { return s })
     })
     if is_err(summary) {
         print(unwrap_err(summary))

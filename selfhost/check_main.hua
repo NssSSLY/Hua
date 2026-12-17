@@ -1,0 +1,119 @@
+# D024-D: Pure Hua `hua check` CLI entry point.
+import types as types
+import std.encoding as encoding
+import std.fs as fs
+import std.io as io
+import std.json as json
+import std.list as list
+import std.os as os
+import std.path as path
+import std.strings as strings
+
+import cli_diagnostics as diag
+
+fn usage() string {
+    return "Hua language\n" +
+        "Usage: hua version\n" +
+        "       hua help | --help | --version\n" +
+        "       hua env [HUA_HOME|HUA_EXE|HUA_HOME_SOURCE|HUA_PLATFORM|HUA_DOC]\n" +
+        "       hua doctor\n" +
+        "       hua check <file.hua|file.huab>\n" +
+        "       hua ast <file.hua>\n" +
+        "       hua run <file.hua|file.huab> [--execution-profile default|compiler] [--report-budget] [--profile-cpu] [-- args...]\n" +
+        "       hua run --release <file.hua> [-- args...]\n" +
+        "       hua interpret <file.hua> [--execution-profile default|compiler] [--report-budget] [-- args...]\n" +
+        "       hua bytecode <file.hua|file.huab>\n" +
+        "       hua build <file.hua> [-o file.huab]\n" +
+        "       hua build --release <file.hua> [-o file.exe]\n" +
+        "       hua test <file.hua> [--filter text]\n" +
+        "       hua bench <file.hua> [--filter text] [--warmup N] [--samples N] [--iterations N] [--execution-profile default|compiler]\n" +
+        "       hua fmt [--check|--write] <file.hua>\n" +
+        "       hua pkg <lock|check> [dir]\n" +
+        "       hua pkg bind <python|cpp> ...\n" +
+        "       hua debug\n" +
+        "       hua lsp\n"
+}
+
+fn write_stderr(text string) {
+    let written = io.write_err(text)
+    if is_err(written) { os.exit(1) }
+}
+
+fn invalid_cli() {
+    write_stderr("error[E0004]: invalid command arguments\n" + usage())
+    os.exit(2)
+}
+
+fn main() {
+    let args = os.args()
+    if len(args) != 1 { invalid_cli() }
+    let file = args[0]
+    let info = fs.stat(file)
+    if is_err(info) {
+        write_stderr("error[E0001]: cannot read source file: " + file + "\n")
+        os.exit(1)
+    }
+    let data = unwrap(info)
+    let kind_v = json.get(data, "kind")
+    if is_err(kind_v) || unwrap_or(json.as_string(unwrap(kind_v)), "") != "file" {
+        write_stderr("error[E0001]: cannot read source file: " + file + "\n")
+        os.exit(1)
+    }
+    let size_v = json.get(data, "size_bytes")
+    if is_err(size_v) || unwrap_or(json.as_int(unwrap(size_v)), -1) > 16777216 {
+        write_stderr("error[E0001]: source file is unreadable or exceeds 16 MiB\n")
+        os.exit(1)
+    }
+    let blob = fs.read_bytes(file)
+    if is_err(blob) {
+        write_stderr("error[E0001]: cannot read source file: " + file + "\n")
+        os.exit(1)
+    }
+    if !encoding.utf8_valid(unwrap(blob)) {
+        write_stderr("error[E1009]: invalid UTF-8 byte sequence\n --> " + file + ":1:1\n")
+        os.exit(1)
+    }
+    let entry_dir = unwrap_or(path.dirname(file), ".")
+    let checked = types.check_report(file)
+    var line_cache = map[string][]string{}
+    let empty_sources = map[string]string{}
+    if is_err(checked) {
+        let d = diag.parse_diag(unwrap_err(checked), file)
+        write_stderr(diag.render_diag(d, false, file, entry_dir, empty_sources, line_cache))
+        os.exit(1)
+    }
+    let report = unwrap(checked)
+    # Return before printing anything. Host-only constructs must be checked by
+    # the same frontend that will handle them during ordinary builds.
+    if len(report.errors)==1 {
+        let detail=report.errors[0]
+        if strings.starts_with(detail,"E8201@") ||
+            (strings.starts_with(detail,"E5005@") && strings.ends_with(detail,"module byte budget")) {
+            os.exit(80)
+        }
+    }
+    for w in report.warnings {
+        let d = diag.parse_diag(w, file)
+        write_stderr(diag.render_diag(d, true, file, entry_dir, report.sources, line_cache))
+    }
+    if len(report.errors) > 0 {
+        let empty_p []diag.ParsedDiag = []
+        var parsed = list.from_slice(empty_p)
+        var seen = map[string]bool{}
+        var cap = 0
+        for e in report.errors {
+            if !has(seen, e) {
+                seen[e] = true
+                let appended = list.append(parsed, diag.parse_diag(e, file))
+                if is_err(appended) { os.exit(1) }
+                cap += 1
+                if cap >= 32 { break }
+            }
+        }
+        for d in diag.sort_diags(list.snapshot(parsed)) {
+            write_stderr(diag.render_diag(d, false, file, entry_dir, report.sources, line_cache))
+        }
+        os.exit(1)
+    }
+    print("OK")
+}

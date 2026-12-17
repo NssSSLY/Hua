@@ -23,7 +23,7 @@ def source_of(case):
     if "fixture" in case:
         path = ROOT / case["fixture"]
         out = path.with_suffix(".stdout")
-        return path.read_text(encoding="utf-8"), out.read_text(encoding="utf-8") if out.exists() else ""
+        return path.read_text(encoding="utf-8"), out.read_text(encoding="utf-8") if out.exists() else case.get("output", "")
     return case["source"], case.get("output", "")
 
 
@@ -69,13 +69,18 @@ def build(route, sdk, src, target, work, env):
             return "reject", 0, data["error"]
     else:
         flags = ["--release"] if route == "exe" else []
-        proc = invoke([host, "build", *flags, src, "-o", target], work, env, limit=120)
+        # Keep the C++ oracle independent of the SDK's default Hua driver.
+        build_env = dict(env, HUA_BUILD_BACKEND="host") if route == "host" else env
+        if route == "build":
+            build_env = env.copy()
+            build_env.pop("HUA_BUILD_BACKEND", None)
+        proc = invoke([host, "build", *flags, src, "-o", target], work, build_env, limit=120)
         if proc.returncode:
             return "reject", proc.returncode, proc.stderr + proc.stdout
     return "ok", 0, ""
 
 
-def verify_case(case, sdk, folder):
+def verify_case(case, sdk, folder, routes=ROUTES):
     source, expected = source_of(case)
     reject = case["phase"] in REJECT
     src_dir = folder / "sources"
@@ -123,7 +128,7 @@ def verify_case(case, sdk, folder):
             row["diagnostic"] = errors[:1200]
         results[route] = row
 
-    for route in ROUTES:
+    for route in routes:
         work = folder / route
         work.mkdir()
         args = ["--", *case["arguments"]] if case.get("arguments") else []
@@ -172,6 +177,8 @@ def main():
     parser.add_argument("--sdk", type=Path, default=ROOT / "huaBin")
     parser.add_argument("--report", type=Path, default=ROOT / "tests/build/language-coverage.json")
     parser.add_argument("--strict", action="store_true", help="Fail also on tracked gaps")
+    parser.add_argument("--build-parity", action="store_true",
+                        help="Compare the public default build against the C++ host on the same fixtures")
     parser.add_argument("ids", nargs="*")
     args = parser.parse_args()
     sdk = args.sdk.resolve()
@@ -195,9 +202,10 @@ def main():
             known[key][route] = ["reject", status, gap["code"], gap["location"], issues]
     if any(set(group) - set(ROUTES) for group in known.values()):
         parser.error("stale case or route in known gaps")
+    routes = ("host", "build") if args.build_parity else ROUTES
     report = dict(schema="hua.language.coverage.v1", baseline=baseline["version"],
                   sdk_sha256=hashlib.sha256((sdk / "manifest.json").read_bytes()).hexdigest(),
-                  routes=ROUTES, complete=False, rows=[])
+                  routes=routes, complete=False, rows=[])
     args.report.parent.mkdir(parents=True, exist_ok=True)
 
     def save():
@@ -212,7 +220,7 @@ def main():
                 case["location"] = coverage["locations"][key]
             case["files"] = coverage["files"].get(key, {})
             try:
-                result = verify_case(case, sdk, Path(tmp) / key)
+                result = verify_case(case, sdk, Path(tmp) / key, routes)
             except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
                 report.update(stopped_at=key, reason=str(exc))
                 save()
