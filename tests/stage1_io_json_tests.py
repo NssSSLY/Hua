@@ -287,7 +287,7 @@ fn main() {
 
 
 def run_cmd(cmd, env=None, cwd=None, timeout=120):
-    p = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=cwd, timeout=timeout)
+    p = subprocess.run(cmd, capture_output=True, encoding="utf-8", env=env, cwd=cwd, timeout=timeout)
     if p.returncode != 0:
         raise RuntimeError(f"Command failed ({p.returncode}): {cmd}\nSTDOUT:\n{p.stdout}\nSTDERR:\n{p.stderr}")
     return p.stdout
@@ -349,6 +349,16 @@ def main():
         rej = subprocess.run([str(hua), "check", str(bad_huab)], capture_output=True, text=True, env=env)
         assert rej.returncode != 0 and "E6002" in rej.stderr, (rej.returncode, rej.stderr)
         print("PASS 3.1 IO/bufio/fsx + HUAB 40 gate + E6002 negative")
+
+        readonly = tmp / "readonly.hua"
+        readonly.write_text(STAGE1_IO_PROGRAM.replace("var sr = ShortReader", "let sr = ShortReader"), encoding="utf-8")
+        for backend in (["host", "hua"] if os.name == "nt" and sdk and (sdk / "bin/hua.exe") == hua else ["host"]):
+            rejected = subprocess.run([hua, "build", readonly, "-o", tmp / "readonly.huab"],
+                                      capture_output=True, encoding="utf-8", timeout=30,
+                                      env=dict(env, HUA_BUILD_BACKEND=backend))
+            assert rejected.returncode == 1 and "E3003" in rejected.stderr, rejected
+            assert not (tmp / "readonly.huab").exists()
+        print("PASS 3.1 readonly ByteReader rejected before execution")
 
         # 2. Stage 1 JSONX (RFC 6901 / RFC 7396 / diff)
         jx_src = tmp / "jsonx_suite.hua"

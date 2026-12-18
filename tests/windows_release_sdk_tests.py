@@ -23,12 +23,43 @@ def stack_reserve(path):
         return int.from_bytes(binary.read(8), "little")
 
 
+def verify_inventory(sdk):
+    manifest = json.loads((sdk / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["schema"] == "hua.sdk.v1" and manifest["target"] == "windows-x86_64"
+    files = manifest["files"].copy()
+    assert manifest["compiler_seed"]["producer_sha256"] == files["bin/hua.exe"]["sha256"]
+    release = manifest.get("native_release")
+    if release:
+        inventory = release["toolchain_inventory"]
+        assert inventory == "toolchain/files.json"
+        assert sha(sdk / inventory) == files[inventory]["sha256"]
+        tools = json.loads((sdk / inventory).read_text(encoding="utf-8"))
+        assert not files.keys() & tools.keys()
+        files.update(tools)
+    paths = {p.relative_to(sdk).as_posix() for p in sdk.rglob("*") if p.is_file()}
+    expected = set(files) | {"manifest.json"}
+    assert paths == expected, sorted(paths ^ expected)[:10]
+    for relative, info in files.items():
+        file = sdk / relative
+        assert file.stat().st_size == info["bytes"] and sha(file) == info["sha256"], relative
+    if release:
+        for tool in ("generator", "archive", "check"):
+            assert files[release[tool]]["role"] == "native_compiler"
+            assert stack_reserve(sdk / release[tool]) >= 64 * 1024 * 1024
+        pch = json.loads((sdk / release["pch_manifest"]).read_text(encoding="utf-8"))
+        assert pch["sha256"] == files["include/hua/release_runtime.pch"]["sha256"]
+        assert "include/hua/native_rt.hpp" in {item["path"] for item in pch["inputs"]}
+        for item in pch["inputs"]:
+            assert files[item["path"]]["sha256"] == item["sha256"], item["path"]
+    return files
+
+
 def verify(sdk, work, readobj, rebuild):
     env = os.environ.copy()
     env["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32")
-    env.pop("HUA_HOME", None)
-    env.pop("HUA_PATH", None)
-    env.pop("HUA_SDK_COMPILER_BUILD", None)
+    for name in list(env):
+        if name.startswith("HUA_"):
+            del env[name]
     work.mkdir()
     public = work / "源码 多模块"
     public.mkdir()
@@ -39,12 +70,7 @@ def verify(sdk, work, readobj, rebuild):
     manifest_path = copied / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     release = manifest["native_release"]
-    inventory = copied / release["toolchain_inventory"]
-    assert sha(inventory) == manifest["files"][release["toolchain_inventory"]]["sha256"]
-    installer_files = manifest["files"] | json.loads(inventory.read_text(encoding="utf-8"))
-    for relative, info in installer_files.items():
-        file = copied / relative
-        assert file.stat().st_size == info["bytes"] and sha(file) == info["sha256"], relative
+    installer_files = verify_inventory(copied)
     host = copied / "bin/hua.exe"
     report = {"files": len(installer_files), "sdk_bytes": sum(v["bytes"] for v in installer_files.values()),
               "host_sha256": sha(host), "generator_sha256": sha(copied / release["generator"]),
@@ -86,7 +112,7 @@ def verify(sdk, work, readobj, rebuild):
         shutil.copyfile(file, shipped)
         imports = run(f"{name}-imports", [readobj, "--coff-imports", shipped], cwd=standalone)
         dlls = [line.strip()[6:] for line in imports.splitlines() if line.startswith("  Name: ")]
-        system = {"kernel32.dll", "user32.dll", "bcrypt.dll", "shell32.dll", "ucrtbase.dll"}
+        system = {"kernel32.dll", "user32.dll", "bcrypt.dll", "shell32.dll", "ucrtbase.dll", "ws2_32.dll"}
         assert dlls and all(d.lower() in system or d.lower().startswith("api-ms-win-crt-") for d in dlls), dlls
         assert run(name, [shipped], cwd=standalone).strip() == expected
         report["commands"][name].update({"bytes": shipped.stat().st_size, "sha256": sha(shipped), "imports": dlls})

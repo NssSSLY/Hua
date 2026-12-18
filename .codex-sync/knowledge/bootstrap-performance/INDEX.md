@@ -1,5 +1,9 @@
 # Hua自举性能项目记忆索引
 
+- [D024-D / D034 完整方案与复现](designs/2026-12-18-d024-d-d034.md)
+
+- 2026-12-18 · [Windows 统一发行设计](designs/2026-12-18-windows-unified-sdk.md) · [构建、回归与实际交付](runs/2026-12-18-windows-unified-sdk.md)
+
 - [2026-12-18 · main 与 master 合并检查](../../checkpoints/2026-12-18-main-master.md)
 
 - 2026-12-07 [阶段 1（步骤 3.1 I/O & 文件系统 + 步骤 3.2 JSON 深化）双端验收](runs/2026-12-07-stage1-io-json.md)：完成 `std.stream.copy_n`/`std.fs.temp_dir`（HUAB 40）、纯 Hua `std.bufio`/`std.fsx`/`std.jsonx` 与 `hua gen json` 语义模型代码生成器（`Buffer` 直出较中间树提速 Win `1.42×` / Linux `1.63×`），Windows（6/6）与 Ubuntu Linux（12/12 + 便携 SDK 116 文件）全过。

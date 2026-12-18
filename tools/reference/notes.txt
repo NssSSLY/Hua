@@ -179,3 +179,84 @@ table 按对应的键和值构造表。
 with_key 返回写入指定键后的表。
 document 从根值构造文档。
 encode 将文档编码为 TOML 文本。
+[fs]
+temp_dir 在指定父目录下独占创建临时目录，返回路径。使用后由调用者清理。
+[stream]
+copy_n 最多复制 n 字节。提前遇到 EOF 返回实际复制量，不额外读取下一字节。
+[dns]
+lookup_host 解析主机地址，保序去重。超时单位为毫秒。
+lookup_v4 仅返回 IPv4 地址。
+lookup_v6 仅返回 IPv6 地址。
+reverse_lookup 按 IP 地址反查主机名。
+[bufio]
+from_stream_reader 将标准流读取端适配为 ByteReader。
+StreamReader.read 最多读取指定字节数，EOF 返回空可选值。
+from_stream_writer 将标准流写入端适配为 ByteWriter。
+StreamWriter.write 写入字节并返回实际写入量。
+new_stream_reader 在标准流读取端上创建缓冲读取器。
+new_stream_writer 在标准流写入端上创建缓冲写入器。
+new_reader 需要可写的 ByteReader，使用 var 绑定以推进读取位置。容量为零时使用 8192 字节。
+new_writer 需要可写的 ByteWriter。完成写入后显式调用 flush。
+BufReader.buffered 返回尚未消费的缓冲字节数。
+BufReader.peek 读取缓冲前缀的独立副本，不移动读取位置。
+BufReader.read_until 有界读取到分隔字节，EOF 无剩余时返回空可选值。
+BufReader.read_line 按 UTF-8 读取一行，去除行尾换行符。
+BufWriter.buffered 返回待写出的字节数。
+BufWriter.flush 写出剩余数据。部分写入失败时保留未成功写出的尾部。
+BufWriter.write_bytes 追加字节，达到容量时触发写出。
+BufWriter.write_str 按 UTF-8 追加文本。
+[fsx]
+atomic_write_bytes 使用同目录临时文件替换目标，不保证断电持久性。
+atomic_write_text 以 UTF-8 写入并替换目标文件。
+glob_match_segment 匹配单个路径段。
+glob_match 判断相对路径是否符合通配模式。
+glob 在指定根下有界查找匹配项，不跟随符号链接。
+[jsonx]
+pointer_get 用 JSON Pointer 读取节点，区分缺失与 JSON null。
+pointer_set 返回设置目标节点后的文档，不自动创建缺失的父节点。
+pointer_remove 删除指定节点，禁止删除根。
+get_string_opt 按指针读取可选字符串，类型不符时报错。
+get_string_or 字符串缺失或为 null 时取默认值。
+get_int_opt 按指针读取可选整数，类型不符时报错。
+get_int_or 整数缺失或为 null 时取默认值。
+get_float_opt 按指针读取可选浮点数，类型不符时报错。
+get_float_or 浮点数缺失或为 null 时取默认值。
+get_bool_opt 按指针读取可选布尔值，类型不符时报错。
+get_bool_or 布尔值缺失或为 null 时取默认值。
+merge_patch 按 RFC 7396 合并文档，补丁中对象成员的 null 表示删除。
+diff 按路径列出两个 JSON 文档的差异。
+[ip]
+from_v4 用四个八位整数构造 IPv4 地址。
+from_bytes 从 4 或 16 字节构造地址。
+parse_v4 严格解析 IPv4 文本。
+parse_v6 解析 IPv6 文本。
+parse 解析 IPv4 或 IPv6 文本。
+IpAddr.family 返回地址族。
+IpAddr.is_v4 判断是否为 IPv4。
+IpAddr.is_v6 判断是否为 IPv6。
+IpAddr.to_v4_mapped 将 IPv4 表示为 IPv6 映射地址。
+IpAddr.unmap 将映射地址还原为 IPv4。
+IpAddr.to_bytes 返回地址的字节表示。
+IpAddr.to_string 输出规范地址文本。
+IpAddr.compare 比较两个地址的顺序。
+IpAddr.is_unspecified 判断是否为未指定地址。
+IpAddr.is_loopback 判断是否为回环地址。
+IpAddr.is_private 判断是否为私有地址。
+IpAddr.is_link_local 判断是否为链路本地地址。
+IpAddr.is_multicast 判断是否为多播地址。
+IpAddr.is_documentation 判断是否为文档示例地址。
+IpAddr.is_shared 判断是否处于共享地址段。
+IpAddr.is_global 判断是否为全局地址。
+cidr_from 用地址与前缀长度构造网段。
+parse_cidr 解析 CIDR，允许主机位非零。
+parse_cidr_strict 解析 CIDR，拒绝主机位非零的输入。
+Cidr.addr 读取原始地址。
+Cidr.prefix_len 读取前缀长度。
+Cidr.network 取得网络地址。
+Cidr.broadcast 取得地址区间末端。
+Cidr.masked 返回主机位清零后的网段。
+Cidr.contains 判断网段是否包含给定地址。
+Cidr.overlaps 判断两个网段是否相交。
+Cidr.to_string 输出 CIDR 文本。
+parse_socket_addr 解析地址和端口，IPv6 地址须用方括号括起。
+SocketAddr.to_string 将地址和端口格式化为文本。

@@ -77,9 +77,9 @@ def clean_environment():
     env = os.environ.copy()
     system_root = os.environ["SystemRoot"]
     env["PATH"] = os.path.join(system_root, "System32")
-    env.pop("HUA_HOME", None)
-    env.pop("HUA_BUILD_BACKEND", None)
-    env.pop("HUA_PATH", None)
+    for name in list(env):
+        if name.startswith("HUA_"):
+            del env[name]
     return env
 
 
@@ -200,7 +200,11 @@ def assemble(build, destination, toolchain=None):
             file = sdk / relative
             file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, file)
-            origin = source.relative_to(ROOT) if source.is_relative_to(ROOT) else Path(source.name)
+            # Temporary build directory names are not part of a portable SDK.
+            if source.is_relative_to(build):
+                origin = source.relative_to(build)
+            else:
+                origin = source.relative_to(ROOT) if source.is_relative_to(ROOT) else Path(source.name)
             record(file, origin.as_posix(), role)
 
         copy(build / "hua.exe", "bin/hua.exe", "host")
@@ -320,6 +324,14 @@ def assemble(build, destination, toolchain=None):
             message = run("build", entry, "-o", cli_probe, backend="hua")
             if message != f"Built {cli_probe}" or (sdk / cli_probe).read_bytes() != (sdk / probe).read_bytes():
                 raise ValueError("Hua build driver differs from the archive compiler")
+            # Each executable embeds its own usage text. Exercise the installed entry points.
+            usage = "error[E0004]: invalid command arguments\n" + run("help") + "\n"
+            for command in ("check", "fmt"):
+                invalid = subprocess.run(
+                    [sdk / "bin/hua.exe", command], cwd=sdk, env=clean_environment(),
+                    capture_output=True, text=True, encoding="utf-8", timeout=30)
+                if invalid.returncode != 2 or invalid.stdout or invalid.stderr != usage:
+                    raise ValueError(f"SDK {command} usage differs from the CLI")
             (sdk / cli_probe).unlink()
             (sdk / probe).unlink()
             run("build", "--release", entry, "-o", "native-probe.exe")

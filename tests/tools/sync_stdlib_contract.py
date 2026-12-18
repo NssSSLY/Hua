@@ -541,7 +541,7 @@ def render_sdk_modules_inc(manifest: dict[str, object]) -> str:
 def check_compiler_sources(repo: Path, sdk: Path, manifest: dict) -> list[str]:
     """Check every installed source plus the compiler import closure, even if a file was omitted."""
     expected = {"stdlib_manifest.json", "contract.json"}
-    pending = ["archive_main.hua", "format_main.hua", "cli_main.hua"]
+    pending = ["archive_main.hua", "format_main.hua", "cli_main.hua", "check_main.hua"]
     if "native_release" in manifest:
         pending.extend(["native_main.hua", "release_main.hua"])
     errors = []
@@ -569,7 +569,7 @@ def check_compiler_sources(repo: Path, sdk: Path, manifest: dict) -> list[str]:
     return errors
 
 
-def validate_manifest_and_repo(repo: Path, check_sdk: bool) -> list[str]:
+def validate_manifest_and_repo(repo: Path, check_sdk: bool, sdk_root: Path | None = None) -> list[str]:
     errors: list[str] = []
     manifest_path = repo / "selfhost/stdlib_manifest.json"
     if not manifest_path.is_file():
@@ -683,10 +683,10 @@ def validate_manifest_and_repo(repo: Path, check_sdk: bool) -> list[str]:
 
     # 4. Optional huaBin SDK sync check
     if check_sdk:
-        sdk = repo / "huaBin"
+        sdk = sdk_root or repo / "huaBin"
         sdk_manifest_path = sdk / "manifest.json"
-        if sdk.is_dir() and not sdk_manifest_path.is_file():
-            errors.append("SDK missing huaBin/manifest.json")
+        if (sdk_root or sdk.is_dir()) and not sdk_manifest_path.is_file():
+            errors.append(f"SDK missing {sdk_manifest_path}")
         if sdk_manifest_path.is_file():
             sdk_manifest = json.loads(sdk_manifest_path.read_text(encoding="utf-8"))
             errors.extend(check_compiler_sources(repo, sdk, sdk_manifest))
@@ -794,10 +794,11 @@ def run_negative_self_tests(repo: Path) -> None:
         sdk = stage / "huaBin"
         compiler = sdk / "src/compiler"
         compiler.mkdir(parents=True)
-        for rel in ("archive_main.hua", "format_main.hua", "parser.hua", "cli_main.hua", "contract.json"):
+        entries = ("archive_main.hua", "format_main.hua", "parser.hua", "cli_main.hua", "check_main.hua", "contract.json")
+        for rel in entries:
             value = "import parser as parser\n" if rel == "archive_main.hua" else ""
             (stage / "selfhost" / rel).write_text(value, encoding="utf-8")
-        for rel in ("archive_main.hua", "format_main.hua", "parser.hua", "cli_main.hua", "contract.json", "stdlib_manifest.json"):
+        for rel in (*entries, "stdlib_manifest.json"):
             shutil.copyfile(stage / "selfhost" / rel, compiler / rel)
         assert not check_compiler_sources(stage, sdk, {})
         (compiler / "parser.hua").write_text("# drift", encoding="utf-8")
@@ -813,7 +814,9 @@ def main() -> None:
     parser.add_argument("--write", action="store_true", help="Regenerate selfhost tables from selfhost/stdlib_manifest.json")
     parser.add_argument("--check", action="store_true", help="Validate manifest and generated tables")
     parser.add_argument("--self-test", action="store_true", help="Run negative drift tests in a temp directory")
-    parser.add_argument("--skip-sdk", action="store_true", help="Skip huaBin SDK synchronization check")
+    sdk_options = parser.add_mutually_exclusive_group()
+    sdk_options.add_argument("--skip-sdk", action="store_true", help="Skip huaBin SDK synchronization check")
+    sdk_options.add_argument("--sdk", type=Path, help="Check a staged SDK instead of the repository huaBin")
     args = parser.parse_args()
 
     repo = Path(args.repo).resolve()
@@ -836,7 +839,7 @@ def main() -> None:
         print("Regenerated selfhost/catalog.hua, signatures.hua, archive.hua, native_cpp.hua, include/hua/generated_sdk_modules.inc")
 
     if args.check:
-        errs = validate_manifest_and_repo(repo, check_sdk=not args.skip_sdk)
+        errs = validate_manifest_and_repo(repo, check_sdk=not args.skip_sdk, sdk_root=args.sdk)
         if errs:
             for e in errs:
                 print(f"ERROR: {e}", file=sys.stderr)

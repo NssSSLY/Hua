@@ -125,8 +125,9 @@ for item in manifest["core_builtins"]:
     params, result = sig[len(name)+1:].split(") ",1)
     entries.append(dict(id="core."+name,group="core",name=name,args=split_args(params),result=result,desc=note))
 
-for path in sorted((ROOT/"huaBin/src/std").glob("*.hua")):
-    module = "std."+path.stem
+for item in sorted(manifest["source_modules"], key=lambda item: item["module"]):
+    module = item["module"]
+    path = ROOT / item["repo_path"]
     code = read(path)
     for m in re.finditer(r"^pub fn ([\w.]+)(<[^>]+>)?\((.*?)\)\s*(?=(?:fn\(|[\w\[]|\{))([^{}\n]*)\{",code,re.M):
         name, generic, params, result = m.groups()
@@ -143,6 +144,8 @@ for path in sorted((ROOT/"huaBin/src/std").glob("*.hua")):
     assert sum(e["group"] == module and e.get("src",False) for e in entries) == len(re.findall("^pub fn ",code,re.M)), module
 
 purposes.update({"core":"无需导入即可使用的全局函数","std.signal":"信号订阅和停机通知"})
+purposes.update({"std.ip":"IP 地址和网段", "std.bufio":"缓冲读写", "std.fsx":"原子替换和通配",
+                 "std.jsonx":"JSON 指针、差异与合并补丁"})
 topics = {
     "basic": ("语言基础", [
         ("入口与导入", "用 import 引入模块并指定别名。默认入口是 fn main()。保存为 main.hua，在文件所在目录执行 hua run main.hua。", "import std.strings as strings\n\nfn main() {\n    print(strings.upper_ascii(\"Hua\"))\n}"),
@@ -301,6 +304,10 @@ stream.write,write_all writer data
 signal.wait subscription timeout_ms
 signal.subscribe names
 signal.raise name
+dns.lookup_host,lookup_v4,lookup_v6 host timeout_ms
+dns.reverse_lookup ip timeout_ms
+fs.temp_dir parent prefix
+stream.copy_n dst src n buf_size
 compress.gzip_decompress data limit
 compress.gzip_reader reader limit
 regex.compile pattern
@@ -449,7 +456,7 @@ for e in entries:
 
 
 for e in entries:
-    if e.get("args"):
+    if e.get("args") and not e.get("src"):
         e["args"]=[re.sub(r"^(\w+) mut ",r"mut \1 ",t) for t in e["args"]]
     if e["id"]=="std.math.asin":
         e["desc"]="反正弦，结果为弧度。输入超出 [-1, 1] 时返回 MATH_DOMAIN。"

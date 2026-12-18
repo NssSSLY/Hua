@@ -134,6 +134,7 @@ fn load_format(text string) int {
     }
     if strings.starts_with(text,"$core$$std$fs$") {
         let name=rules.cut(text,14,len(text))
+        if alg.contains(["temp_dir"],name) { return 40 }
         if alg.contains(["walk","copy_file","copy_dir","remove_all","canonical"],name) { return 17 }
         return 6
     }
@@ -197,7 +198,11 @@ fn load_format(text string) int {
         return 10
     }
     if strings.starts_with(text,"$core$$std$signal$") { return 38 }
-    if strings.starts_with(text,"$core$$std$stream$") { return 31 }
+    if strings.starts_with(text,"$core$$std$stream$") {
+        let name=rules.cut(text,18,len(text))
+        if alg.contains(["copy_n"],name) { return 40 }
+        return 31
+    }
     if strings.starts_with(text,"$core$$std$strings$") {
         let name=rules.cut(text,19,len(text))
         if alg.contains(["cut","cut_last","strip_prefix","strip_suffix","rsplit","rsplit_n","splitlines","trim_chars","trim_start_chars","trim_end_chars","is_blank","is_ascii","is_ascii_digit","is_ascii_alpha","is_ascii_alnum","reverse_runes"],name) { return 35 }
@@ -225,6 +230,7 @@ fn load_format(text string) int {
         return 6
     }
     if strings.starts_with(text,"$core$$std$url$") { return 31 }
+    if strings.starts_with(text,"$core$$std$dns$") { return 39 }
     return 6
 }
 # END GENERATED: stdlib_load_format

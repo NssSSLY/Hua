@@ -251,7 +251,7 @@ fn main() {
 
 
 def run_cmd(cmd, env=None, timeout=120):
-    p = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=timeout)
+    p = subprocess.run(cmd, capture_output=True, encoding="utf-8", env=env, timeout=timeout)
     if p.returncode != 0:
         raise RuntimeError(
             f"Command failed ({p.returncode}): {cmd}\nSTDOUT:\n{p.stdout}\nSTDERR:\n{p.stderr}"
@@ -304,7 +304,7 @@ def verify_five_paths(hua: Path, sdk: Path | None, mini_sdk: Path, tmp: Path, na
     assert out_vm == expected_out, (name, "VM", out_vm)
 
     # Path 3: Host HUAB build + check + run
-    run_cmd([str(hua), "build", str(src), "-o", str(host_huab)], env=env)
+    run_cmd([str(hua), "build", str(src), "-o", str(host_huab)], env=dict(env, HUA_BUILD_BACKEND="host"))
     fmt = huab_format(host_huab)
     if expect_huab_39:
         assert fmt == 39, f"Expected HUAB 39 for {name}, got {fmt}"
@@ -318,6 +318,8 @@ def verify_five_paths(hua: Path, sdk: Path | None, mini_sdk: Path, tmp: Path, na
     if sdk is not None:
         sh_huab = tmp / f"{name}_selfhost.huab"
         archive_bin = sdk / "lib" / "compiler" / ("hua-archive.exe" if os.name == "nt" else "hua-archive")
+        if not archive_bin.is_file() and os.name == "nt":
+            raise FileNotFoundError(archive_bin)
         if archive_bin.is_file():
             receipt = run_cmd([str(archive_bin), str(src), str(sh_huab)], env=env)
             assert sh_huab.is_file(), f"Selfhost archive failed for {name}: {receipt}"

@@ -165,6 +165,7 @@ pub fn signature(target string) Signature? {
         if name == "rename" { return Signature{parameters:["string","string"],result:"Result<bool,string>",mutates:false,writable:false} }
         if name == "replace" { return Signature{parameters:["string","string"],result:"Result<bool,string>",mutates:false,writable:false} }
         if name == "temp_file" { return Signature{parameters:["string","string"],result:"Result<string,string>",mutates:false,writable:false} }
+        if name == "temp_dir" { return Signature{parameters:["string","string"],result:"Result<string,string>",mutates:false,writable:false} }
         if name == "walk" { return Signature{parameters:["string"],result:"Result<[]string,string>",mutates:false,writable:false} }
         if name == "copy_file" { return Signature{parameters:["string","string"],result:"Result<bool,string>",mutates:false,writable:false} }
         if name == "copy_dir" { return Signature{parameters:["string","string"],result:"Result<int,string>",mutates:false,writable:false} }
@@ -470,6 +471,7 @@ pub fn signature(target string) Signature? {
         if name == "close_reader" { return Signature{parameters:["std.stream.Reader"],result:"Result<void,std.error.Value>",mutates:false,writable:false} }
         if name == "close_writer" { return Signature{parameters:["std.stream.Writer"],result:"Result<void,std.error.Value>",mutates:false,writable:false} }
         if name == "copy" { return Signature{parameters:["std.stream.Writer","std.stream.Reader","int"],result:"Result<int,std.error.Value>",mutates:false,writable:false} }
+        if name == "copy_n" { return Signature{parameters:["std.stream.Writer","std.stream.Reader","int","int"],result:"Result<int,std.error.Value>",mutates:false,writable:false} }
         return nil
     }
     if module == "builtin:std.strings" {
@@ -602,6 +604,13 @@ pub fn signature(target string) Signature? {
         if name == "encode" { return Signature{parameters:["string"],result:"string",mutates:false,writable:false} }
         if name == "decode" { return Signature{parameters:["string"],result:"Result<string,std.error.Value>",mutates:false,writable:false} }
         if name == "build_query" { return Signature{parameters:["map<string,string>"],result:"string",mutates:false,writable:false} }
+        return nil
+    }
+    if module == "builtin:std.dns" {
+        if name == "lookup_host" { return Signature{parameters:["string","int"],result:"Result<[]string,std.error.Value>",mutates:false,writable:false} }
+        if name == "lookup_v4" { return Signature{parameters:["string","int"],result:"Result<[]string,std.error.Value>",mutates:false,writable:false} }
+        if name == "lookup_v6" { return Signature{parameters:["string","int"],result:"Result<[]string,std.error.Value>",mutates:false,writable:false} }
+        if name == "reverse_lookup" { return Signature{parameters:["string","int"],result:"Result<string,std.error.Value>",mutates:false,writable:false} }
         return nil
     }
     return nil

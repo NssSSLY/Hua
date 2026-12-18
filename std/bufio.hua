@@ -61,7 +61,7 @@ pub struct BufReader {
     eof bool
 }
 
-pub fn new_reader(src ByteReader, cap int) Result<BufReader, error.Value> {
+pub fn new_reader(src mut ByteReader, cap int) Result<BufReader, error.Value> {
     var actual = cap
     if actual == 0 {
         actual = DEFAULT_BUF_CAP
@@ -82,25 +82,19 @@ pub fn BufReader.buffered() int {
     return bytes.len(self.buf) - self.pos
 }
 
-fn BufReader.compact() {
-    if self.pos == 0 {
-        return
-    }
-    let total = bytes.len(self.buf)
-    if self.pos >= total {
-        self.buf = bytes.from_text("")
-        self.pos = 0
-        return
-    }
-    self.buf = unwrap(bytes.slice(self.buf, self.pos, total))
-    self.pos = 0
-}
-
 fn BufReader.fill() Result<bool, error.Value> {
     if self.eof {
         return ok(false)
     }
-    self.compact()
+    if self.pos > 0 {
+        let total = bytes.len(self.buf)
+        if self.pos >= total {
+            self.buf = bytes.from_text("")
+        } else {
+            self.buf = unwrap(bytes.slice(self.buf, self.pos, total))
+        }
+        self.pos = 0
+    }
     let avail = bytes.len(self.buf)
     let space = self.cap - avail
     if space <= 0 {
@@ -246,23 +240,28 @@ pub fn BufWriter.buffered() int {
     return bytes.len(self.pending)
 }
 
+fn BufWriter.flush_once() Result<void, error.Value> {
+    let res = self.dst.write(self.pending)
+    if is_err(res) {
+        return err(unwrap_err(res))
+    }
+    let written = unwrap(res)
+    let total = bytes.len(self.pending)
+    if written <= 0 || written > total {
+        return err(bufio_err("zero_progress", "underlying writer made invalid or zero progress"))
+    }
+    if written == total {
+        self.pending = bytes.from_text("")
+    } else {
+        self.pending = unwrap(bytes.slice(self.pending, written, total))
+    }
+    return ok()
+}
+
 ## 将全部待写字节刷入底层 Writer；部分写后若出错，仅保留未写尾部以便重试不重复写出。
 pub fn BufWriter.flush() Result<void, error.Value> {
     while bytes.len(self.pending) > 0 {
-        let res = self.dst.write(self.pending)
-        if is_err(res) {
-            return err(unwrap_err(res))
-        }
-        let written = unwrap(res)
-        let total = bytes.len(self.pending)
-        if written <= 0 || written > total {
-            return err(bufio_err("zero_progress", "underlying writer made invalid or zero progress"))
-        }
-        if written == total {
-            self.pending = bytes.from_text("")
-        } else {
-            self.pending = unwrap(bytes.slice(self.pending, written, total))
-        }
+        self.flush_once()?
     }
     return ok()
 }

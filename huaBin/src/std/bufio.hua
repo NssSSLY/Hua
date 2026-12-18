@@ -1,0 +1,287 @@
+#**
+std.bufio: 纯 Hua 缓冲流与 ByteReader/ByteWriter 接口（步骤 3.1 + HUA-D046 片 1）
+支持 std.stream 适配器及任意自定义流；严格定义短读、EOF、peek 独立副本与 flush 部分写重试。
+**#
+
+import std.buffer as buffer
+import std.bytes as bytes
+import std.error as error
+import std.stream as stream
+
+const DEFAULT_BUF_CAP int = 8192
+const MAX_BUF_CAP int = 1048576
+
+pub interface ByteReader {
+    mut fn read(max_bytes int) Result<Bytes?, error.Value>
+}
+
+pub interface ByteWriter {
+    mut fn write(data Bytes) Result<int, error.Value>
+}
+
+pub struct StreamReader {
+    inner stream.Reader
+}
+
+pub fn from_stream_reader(r stream.Reader) StreamReader {
+    return StreamReader{inner: r}
+}
+
+pub fn StreamReader.read(max_bytes int) Result<Bytes?, error.Value> {
+    return stream.read(self.inner, max_bytes)
+}
+
+pub struct StreamWriter {
+    inner stream.Writer
+}
+
+pub fn from_stream_writer(w stream.Writer) StreamWriter {
+    return StreamWriter{inner: w}
+}
+
+pub fn new_stream_reader(r stream.Reader, cap int) Result<BufReader, error.Value> {
+    var sr = from_stream_reader(r)
+    return new_reader(sr, cap)
+}
+
+pub fn new_stream_writer(w stream.Writer, cap int) Result<BufWriter, error.Value> {
+    var sw = from_stream_writer(w)
+    return new_writer(sw, cap)
+}
+
+fn bufio_err(code string, msg string) error.Value {
+    return unwrap(error.make("bufio", code, msg))
+}
+
+pub struct BufReader {
+    src ByteReader
+    buf Bytes
+    pos int
+    cap int
+    eof bool
+}
+
+pub fn new_reader(src mut ByteReader, cap int) Result<BufReader, error.Value> {
+    var actual = cap
+    if actual == 0 {
+        actual = DEFAULT_BUF_CAP
+    }
+    if actual < 1 || actual > MAX_BUF_CAP {
+        return err(bufio_err("invalid_argument", "BufReader capacity must be in 1..1048576"))
+    }
+    return ok(BufReader{
+        src: src,
+        buf: bytes.from_text(""),
+        pos: 0,
+        cap: actual,
+        eof: false
+    })
+}
+
+pub fn BufReader.buffered() int {
+    return bytes.len(self.buf) - self.pos
+}
+
+fn BufReader.fill() Result<bool, error.Value> {
+    if self.eof {
+        return ok(false)
+    }
+    if self.pos > 0 {
+        let total = bytes.len(self.buf)
+        if self.pos >= total {
+            self.buf = bytes.from_text("")
+        } else {
+            self.buf = unwrap(bytes.slice(self.buf, self.pos, total))
+        }
+        self.pos = 0
+    }
+    let avail = bytes.len(self.buf)
+    let space = self.cap - avail
+    if space <= 0 {
+        return ok(false)
+    }
+    let chunk_opt = self.src.read(space)?
+    if chunk_opt == nil {
+        self.eof = true
+        return ok(false)
+    }
+    let chunk = unwrap(chunk_opt)
+    if bytes.len(chunk) == 0 {
+        self.eof = true
+        return ok(false)
+    }
+    if avail == 0 {
+        self.buf = chunk
+    } else {
+        self.buf = unwrap(bytes.concat(self.buf, chunk))
+    }
+    return ok(true)
+}
+
+## 返回最多 n 字节的独立 Bytes 副本而不消费缓冲游标；n > cap 返回 bufio.buffer_full。
+pub fn BufReader.peek(n int) Result<Bytes, error.Value> {
+    if n < 0 {
+        return err(bufio_err("invalid_argument", "peek length must be non-negative"))
+    }
+    if n > self.cap {
+        return err(bufio_err("buffer_full", "peek length exceeds BufReader capacity"))
+    }
+    if n == 0 {
+        return ok(bytes.from_text(""))
+    }
+    while self.buffered() < n && !self.eof {
+        let got = self.fill()?
+        if !got {
+            break
+        }
+    }
+    let avail = self.buffered()
+    var take = n
+    if avail < take {
+        take = avail
+    }
+    return ok(unwrap(bytes.slice(self.buf, self.pos, self.pos + take)))
+}
+
+## 读取直到遇到单字节分隔符 delim（包含该字节）或 EOF；超过 max_bytes 返回 bufio.limit。
+pub fn BufReader.read_until(delim int, max_bytes int) Result<Bytes?, error.Value> {
+    if delim < 0 || delim > 255 {
+        return err(bufio_err("invalid_argument", "delimiter must be in 0..255"))
+    }
+    if max_bytes < 1 {
+        return err(bufio_err("invalid_argument", "max_bytes must be >= 1"))
+    }
+    var out = buffer.new()
+    while true {
+        let total = bytes.len(self.buf)
+        var i = self.pos
+        while i < total {
+            let b = unwrap(bytes.at(self.buf, i))
+            if b == delim {
+                let seg_len = (i - self.pos) + 1
+                if buffer.len(out) + seg_len > max_bytes {
+                    return err(bufio_err("limit", "read_until exceeded max_bytes"))
+                }
+                let seg = unwrap(bytes.slice(self.buf, self.pos, i + 1))
+                unwrap(buffer.append(out, seg))
+                self.pos = i + 1
+                return ok(buffer.bytes(out))
+            }
+            i = i + 1
+        }
+        let rem = total - self.pos
+        if rem > 0 {
+            if buffer.len(out) + rem > max_bytes {
+                return err(bufio_err("limit", "read_until exceeded max_bytes"))
+            }
+            let seg = unwrap(bytes.slice(self.buf, self.pos, total))
+            unwrap(buffer.append(out, seg))
+            self.pos = total
+        }
+        let got = self.fill()?
+        if !got {
+            if buffer.len(out) == 0 {
+                return ok(nil)
+            }
+            return ok(buffer.bytes(out))
+        }
+    }
+    return ok(nil)
+}
+
+## 读取一行文本（去除末尾 \n 与可选 \r），EOF 无剩余字节时返回 ok(nil)。
+pub fn BufReader.read_line(max_bytes int) Result<string?, error.Value> {
+    let raw_opt = self.read_until(10, max_bytes)?
+    if raw_opt == nil {
+        return ok(nil)
+    }
+    var raw = unwrap(raw_opt)
+    var n = bytes.len(raw)
+    if n > 0 && unwrap(bytes.at(raw, n - 1)) == 10 {
+        n = n - 1
+    }
+    if n > 0 && unwrap(bytes.at(raw, n - 1)) == 13 {
+        n = n - 1
+    }
+    let trimmed = unwrap(bytes.slice(raw, 0, n))
+    let decoded = bytes.to_text(trimmed)
+    if is_err(decoded) {
+        return err(bufio_err("invalid_utf8", unwrap_err(decoded)))
+    }
+    return ok(unwrap(decoded))
+}
+
+pub struct BufWriter {
+    dst ByteWriter
+    pending Bytes
+    cap int
+}
+
+pub fn StreamWriter.write(data Bytes) Result<int, error.Value> {
+    return stream.write(self.inner, data)
+}
+
+pub fn new_writer(dst mut ByteWriter, cap int) Result<BufWriter, error.Value> {
+    var actual = cap
+    if actual == 0 {
+        actual = DEFAULT_BUF_CAP
+    }
+    if actual < 1 || actual > MAX_BUF_CAP {
+        return err(bufio_err("invalid_argument", "BufWriter capacity must be in 1..1048576"))
+    }
+    return ok(BufWriter{
+        dst: dst,
+        pending: bytes.from_text(""),
+        cap: actual
+    })
+}
+
+pub fn BufWriter.buffered() int {
+    return bytes.len(self.pending)
+}
+
+fn BufWriter.flush_once() Result<void, error.Value> {
+    let res = self.dst.write(self.pending)
+    if is_err(res) {
+        return err(unwrap_err(res))
+    }
+    let written = unwrap(res)
+    let total = bytes.len(self.pending)
+    if written <= 0 || written > total {
+        return err(bufio_err("zero_progress", "underlying writer made invalid or zero progress"))
+    }
+    if written == total {
+        self.pending = bytes.from_text("")
+    } else {
+        self.pending = unwrap(bytes.slice(self.pending, written, total))
+    }
+    return ok()
+}
+
+## 将全部待写字节刷入底层 Writer；部分写后若出错，仅保留未写尾部以便重试不重复写出。
+pub fn BufWriter.flush() Result<void, error.Value> {
+    while bytes.len(self.pending) > 0 {
+        self.flush_once()?
+    }
+    return ok()
+}
+
+pub fn BufWriter.write_bytes(data Bytes) Result<int, error.Value> {
+    let n = bytes.len(data)
+    if n == 0 {
+        return ok(0)
+    }
+    if bytes.len(self.pending) == 0 {
+        self.pending = data
+    } else {
+        self.pending = unwrap(bytes.concat(self.pending, data))
+    }
+    if bytes.len(self.pending) >= self.cap {
+        self.flush()?
+    }
+    return ok(n)
+}
+
+pub fn BufWriter.write_str(s string) Result<int, error.Value> {
+    return self.write_bytes(bytes.from_text(s))
+}

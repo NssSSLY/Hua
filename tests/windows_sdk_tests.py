@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 import time
 
+from windows_release_sdk_tests import verify_inventory
+
 
 def verify(package, evidence, external):
     sdk = external / "Relocated Hua SDK"
@@ -20,8 +22,9 @@ def verify(package, evidence, external):
     manifest = json.loads((sdk / "manifest.json").read_text(encoding="utf-8"))
     env = os.environ.copy()
     env["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32")
-    env.pop("HUA_HOME", None)
-    env.pop("HUA_PATH", None)
+    for name in list(env):
+        if name.startswith("HUA_"):
+            del env[name]
     powershell = Path(env["PATH"]) / "WindowsPowerShell/v1.0/powershell.exe"
     report = {"status": "running", "sdk": str(sdk), "cwd": str(work),
               "timeout_seconds_per_command": 600, "commands": {}}
@@ -72,12 +75,7 @@ def verify(package, evidence, external):
         return receipt
 
     try:
-        assert manifest["target"] == "windows-x86_64"
-        paths = {p.relative_to(sdk).as_posix() for p in sdk.rglob("*") if p.is_file()}
-        assert paths == set(manifest["files"]) | {"manifest.json"}
-        for relative, item in manifest["files"].items():
-            file = sdk / relative
-            assert file.stat().st_size == item["bytes"] and sha(file) == item["sha256"], relative
+        report["files"] = len(verify_inventory(sdk))
         seed = sdk / manifest["compiler_seed"]["path"]
         source = sdk / manifest["compiler_entry"]
         example_sources = sdk / "examples/frontend_modules"

@@ -29,6 +29,7 @@ fn usage() string {
         "       hua bench <file.hua> [--filter text] [--warmup N] [--samples N] [--iterations N] [--execution-profile default|compiler]\n" +
         "       hua fmt [--check|--write] <file.hua>\n" +
         "       hua pkg <lock|check> [dir]\n" +
+        "       hua gen json <file.hua> [-o out.hua]\n" +
         "       hua pkg bind <python|cpp> ...\n" +
         "       hua debug\n" +
         "       hua lsp\n"
